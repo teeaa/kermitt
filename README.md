@@ -15,10 +15,10 @@
 ### What makes this special?
 
 - Stream logs from multiple pods
-<video src="https://github.com/user-attachments/assets/d3ac1c22-9599-45c4-9a3c-ff3a5b4c7430" autoplay loop muted playsinline width="100%"></video>
+<video src="https://github.com/user-attachments/assets/e02b8ae2-4368-46ad-bdd2-48048d30b290" autoplay loop muted playsinline width="100%"></video>
 
 - Filter logs by excluding and including log lines
-<video src="https://github.com/user-attachments/assets/36335082-35a4-43cb-be6e-f279607f67ea" autoplay loop muted playsinline width="100%"></video>
+<video src="https://github.com/user-attachments/assets/83ebd296-0773-4652-a34f-581fdc86e084" autoplay loop muted playsinline width="100%"></video>
 
 ### Other features include
 - Pin a pod to favourites - jumps to the context and namespace the pod is in

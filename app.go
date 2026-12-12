@@ -26,11 +26,15 @@ func NewApp() *App {
 }
 
 // SetKubeBridge attaches the live KubeBridge instance.
+//
+//wails:ignore
 func (a *App) SetKubeBridge(bridge *ipc.KubeBridge) {
 	a.kubeBridge = bridge
 }
 
 // SetNotificationService attaches the native notifications service.
+//
+//wails:ignore
 func (a *App) SetNotificationService(ns *notifications.NotificationService) {
 	a.notifier = ns
 }

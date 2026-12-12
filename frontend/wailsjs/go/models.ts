@@ -12,12 +12,10 @@ export namespace ipc {
     export type ContainerStateWaiting = models.ContainerStateWaiting;
     export type CronJobSummary = models.CronJobSummary;
     export type DeploymentSummary = models.DeploymentSummary;
-    export type EventEmitter = models.EventEmitter;
     export type ExecRequestType = models.ExecRequest;
     export type IngressSummary = models.IngressSummary;
     export type InitialBootstrapStateType = models.InitialBootstrapState;
     export type JobSummary = models.JobSummary;
-    export type KubeBridge = models.KubeBridge;
     export type KubeContext = models.KubeContext;
     export type LogStreamRequestType = models.LogStreamRequest;
     export type NamespaceType = models.Namespace;
@@ -26,7 +24,6 @@ export namespace ipc {
     export type SecretSummary = models.SecretSummary;
     export type ServiceSummary = models.ServiceSummary;
     export type StatefulSetSummary = models.StatefulSetSummary;
-    export type WorkloadCache = models.WorkloadCache;
 
     // Helper classes for instantiation compatibility
     export class Namespace implements models.Namespace {

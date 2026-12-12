@@ -114,12 +114,6 @@ export interface NotificationSchedule {
 }
 
 /**
- * Service represents the notifications service
- */
-export interface NotificationService {
-}
-
-/**
  * NotificationSound configures audio playback for a notification.
  */
 export interface NotificationSound {

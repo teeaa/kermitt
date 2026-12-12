@@ -13,9 +13,6 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as ipc$0 from "./pkg/ipc/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
-import * as notifications$0 from "../../wailsapp/wails/v3/pkg/services/notifications/models.js";
 
 /**
  * CopyToClipboard copies text to the system clipboard using Wails v3 application clipboard.
@@ -73,18 +70,4 @@ export function PlayNotificationSound(): $CancellablePromise<void> {
  */
 export function SendNotification(title: string, message: string, playSound: boolean): $CancellablePromise<void> {
     return $Call.ByID(2207617336, title, message, playSound);
-}
-
-/**
- * SetKubeBridge attaches the live KubeBridge instance.
- */
-export function SetKubeBridge(bridge: ipc$0.KubeBridge | null): $CancellablePromise<void> {
-    return $Call.ByID(2978089167, bridge);
-}
-
-/**
- * SetNotificationService attaches the native notifications service.
- */
-export function SetNotificationService(ns: notifications$0.NotificationService | null): $CancellablePromise<void> {
-    return $Call.ByID(2256727191, ns);
 }

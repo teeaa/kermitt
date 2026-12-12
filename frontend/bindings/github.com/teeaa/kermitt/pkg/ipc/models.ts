@@ -134,11 +134,6 @@ export interface DeploymentSummary {
 }
 
 /**
- * EventEmitter is an optional callback interface used to broadcast IPC events.
- */
-export type EventEmitter = any;
-
-/**
  * ExecRequest defines the parameters required to establish an interactive pod exec session.
  */
 export interface ExecRequest {
@@ -182,12 +177,6 @@ export interface JobSummary {
     "duration": string;
     "age": string;
     "image": string;
-}
-
-/**
- * KubeBridge provides the live IPC bridge connecting Wails to Kubernetes via client-go.
- */
-export interface KubeBridge {
 }
 
 /**
@@ -343,10 +332,4 @@ export interface StatefulSetSummary {
     "totalReplicas": number;
     "age": string;
     "serviceName": string;
-}
-
-/**
- * WorkloadCache caches auxiliary workloads and counts in memory.
- */
-export interface WorkloadCache {
 }

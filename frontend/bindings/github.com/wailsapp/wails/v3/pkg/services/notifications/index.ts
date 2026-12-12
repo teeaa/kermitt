@@ -12,6 +12,5 @@ export type {
     NotificationCategory,
     NotificationOptions,
     NotificationSchedule,
-    NotificationService,
     NotificationSound
 } from "./models.js";

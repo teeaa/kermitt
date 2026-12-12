@@ -23,12 +23,10 @@ export type {
     ContainerStateWaiting,
     CronJobSummary,
     DeploymentSummary,
-    EventEmitter,
     ExecRequest,
     IngressSummary,
     InitialBootstrapState,
     JobSummary,
-    KubeBridge,
     KubeContext,
     LogStreamRequest,
     Namespace,
@@ -36,6 +34,5 @@ export type {
     PodSummary,
     SecretSummary,
     ServiceSummary,
-    StatefulSetSummary,
-    WorkloadCache
+    StatefulSetSummary
 } from "./models.js";

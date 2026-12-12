@@ -91,16 +91,22 @@ func SetWailsContext(bridge *KubeBridge, ctx context.Context) {
 }
 
 // SetWailsContext stores the Wails application context on the bridge instance.
+//
+//wails:ignore
 func (b *KubeBridge) SetWailsContext(ctx context.Context) {
 	SetWailsContext(b, ctx)
 }
 
 // GetWorkloadCache returns the attached WorkloadCache.
+//
+//wails:ignore
 func (b *KubeBridge) GetWorkloadCache() *WorkloadCache {
 	return b.workloadCache
 }
 
 // SetCustomEmitter configures an external EventEmitter (useful for unit testing).
+//
+//wails:ignore
 func (b *KubeBridge) SetCustomEmitter(emitter EventEmitter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

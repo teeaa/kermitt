@@ -259,13 +259,6 @@ export function GetStatefulSets($namespace: string): $CancellablePromise<$models
 }
 
 /**
- * GetWorkloadCache returns the attached WorkloadCache.
- */
-export function GetWorkloadCache(): $CancellablePromise<$models.WorkloadCache | null> {
-    return $Call.ByID(3044086532);
-}
-
-/**
  * RerunJob clones and triggers re-execution of an existing Job.
  */
 export function RerunJob($namespace: string, jobName: string): $CancellablePromise<$models.JobSummary | null> {
@@ -281,24 +274,10 @@ export function RestartPod($namespace: string, podName: string): $CancellablePro
 }
 
 /**
- * SetCustomEmitter configures an external EventEmitter (useful for unit testing).
- */
-export function SetCustomEmitter(emitter: $models.EventEmitter): $CancellablePromise<void> {
-    return $Call.ByID(3951638650, emitter);
-}
-
-/**
  * SetNamespace updates the active namespace in session memory and triggers change notifications.
  */
 export function SetNamespace($namespace: string): $CancellablePromise<void> {
     return $Call.ByID(3020284674, $namespace);
-}
-
-/**
- * SetWailsContext stores the Wails application context on the bridge instance.
- */
-export function SetWailsContext(): $CancellablePromise<void> {
-    return $Call.ByID(1918085390);
 }
 
 /**

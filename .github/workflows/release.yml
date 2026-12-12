@@ -4,6 +4,15 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -45,7 +54,7 @@ jobs:
         if: matrix.goos == 'darwin'
         shell: bash
         run: |
-          wails3 task darwin:package ARCH=${{ matrix.arch }} VERSION=${{ github.ref_name }}
+          wails3 task darwin:package ARCH=${{ matrix.arch }} VERSION=${{ env.RELEASE_TAG }}
           cd bin
           ditto -c -k --keepParent kermitt.app kermitt-darwin-${{ matrix.arch }}.zip
 
@@ -53,11 +62,12 @@ jobs:
         if: matrix.goos == 'windows'
         shell: bash
         run: |
-          wails3 task windows:build ARCH=${{ matrix.arch }} VERSION=${{ github.ref_name }}
+          wails3 task windows:build ARCH=${{ matrix.arch }} VERSION=${{ env.RELEASE_TAG }}
 
       - name: Upload Binaries to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: |
             bin/*.zip
             bin/*.exe

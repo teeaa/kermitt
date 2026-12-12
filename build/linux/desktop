@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=kermitt
+Comment=Kubernetes desktop management tool
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/kermitt %u
+Terminal=false
+Type=Application
+Icon=kermitt
+Categories=Utility;
+StartupWMClass=kermitt
+
+ 

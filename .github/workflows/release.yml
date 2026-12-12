@@ -11,9 +11,11 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            platform: darwin/arm64
+            goos: darwin
+            arch: arm64
           - os: windows-latest
-            platform: windows/amd64
+            goos: windows
+            arch: amd64
 
     runs-on: ${{ matrix.os }}
     permissions:
@@ -26,33 +28,36 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
+          go-version-file: 'go.mod'
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
 
-      - name: Install Wails CLI
-        shell: bash
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
-
-      - name: Build Wails App
+      - name: Install Wails v3 CLI
         shell: bash
         run: |
-          wails build -platform ${{ matrix.platform }} -clean \
-            -ldflags "-s -w -X 'main.version=${{ github.ref_name }}'"
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: Package macOS App Bundle
-        if: matrix.os == 'macos-latest'
+      - name: Build & Package macOS App
+        if: matrix.goos == 'darwin'
         shell: bash
         run: |
-          cd build/bin
-          ditto -c -k --keepParent *.app kermitt-darwin-arm64.zip
+          wails3 task darwin:package ARCH=${{ matrix.arch }} VERSION=${{ github.ref_name }}
+          cd bin
+          ditto -c -k --keepParent kermitt.app kermitt-darwin-${{ matrix.arch }}.zip
+
+      - name: Build Windows App
+        if: matrix.goos == 'windows'
+        shell: bash
+        run: |
+          wails3 task windows:build ARCH=${{ matrix.arch }} VERSION=${{ github.ref_name }}
 
       - name: Upload Binaries to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            build/bin/*.zip
-            build/bin/*.exe
+            bin/*.zip
+            bin/*.exe

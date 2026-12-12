@@ -15,7 +15,12 @@ import {
   Terminal,
   Minus,
   Plus,
+  Bell,
+  Volume2,
+  AppWindow,
+  Radio,
 } from "lucide-react";
+import { useAlertSettings } from "../../hooks/useAlertSettings";
 import { useTheme, ThemeMode, ThemePreset } from "../../hooks/useTheme";
 import { useQuickTools, QuickToolId } from "../../hooks/useQuickTools";
 import { useTableDensity } from "../../context/TableDensityContext";
@@ -36,7 +41,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<"appearance" | "quickTools">("appearance");
+  const [activeTab, setActiveTab] = useState<"appearance" | "quickTools" | "alerts">("appearance");
+  const {
+    settings: alertSettings,
+    updateSettings: updateAlertSettings,
+    resetSettings: resetAlertSettings,
+    testAlert,
+  } = useAlertSettings();
+  const [testAlertSent, setTestAlertSent] = useState(false);
   const { mode, setMode, preset, setPreset, presets } = useTheme();
   const { density, setDensity } = useTableDensity();
   const {
@@ -127,6 +139,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Wrench className="w-3.5 h-3.5" />
             <span>Quick Tools ({enabledToolIds.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("alerts")}
+            className={`py-2.5 px-3 border-b-2 font-medium flex items-center space-x-1.5 transition-colors ${
+              activeTab === "alerts"
+                ? "border-cyan-400 text-cyan-300"
+                : "border-transparent text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>Alerts & Focus</span>
           </button>
         </div>
 
@@ -528,6 +552,182 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {activeTab === "alerts" && (
+            <div className="space-y-5">
+              {/* Master Alerts Switch */}
+              <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-lg flex items-center justify-between">
+                <div>
+                  <div className="font-semibold text-slate-100 flex items-center space-x-2">
+                    <Radio className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>Real-Time Workload Alerts</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Monitor pod lifecycle events and trigger configured desktop actions
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateAlertSettings((p) => ({ ...p, enabled: !p.enabled }))}
+                  className={`w-10 h-5 rounded-full p-0.5 transition-colors cursor-pointer ${
+                    alertSettings.enabled ? "bg-cyan-500" : "bg-slate-700"
+                  }`}
+                >
+                  <div
+                    className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                      alertSettings.enabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Section 1: Triggers */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-200 mb-2">
+                  Event Triggers
+                </label>
+                <div className="space-y-2">
+                  {/* Pod Restarted */}
+                  <label className="p-3 bg-slate-950/40 border border-slate-800 rounded-lg flex items-start space-x-3 cursor-pointer hover:border-slate-700 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={alertSettings.onPodRestarted}
+                      onChange={(e) => updateAlertSettings({ onPodRestarted: e.target.checked })}
+                      className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
+                    />
+                    <div className="flex-1">
+                      <span className="font-medium text-slate-200">Pod Restarted</span>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Fires when a pod's restart count increments (+1 or more restarts)
+                      </p>
+                    </div>
+                  </label>
+
+                  {/* Pod Recreated */}
+                  <label className="p-3 bg-slate-950/40 border border-slate-800 rounded-lg flex items-start space-x-3 cursor-pointer hover:border-slate-700 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={alertSettings.onPodRecreated}
+                      onChange={(e) => updateAlertSettings({ onPodRecreated: e.target.checked })}
+                      className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
+                    />
+                    <div className="flex-1">
+                      <span className="font-medium text-slate-200">Pod Recreated / Replaced</span>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Fires when a pod is deleted and recreated (e.g. by Deployments, DaemonSets, or rollout restarts)
+                      </p>
+                    </div>
+                  </label>
+
+                  {/* Pod Failed / CrashLoop */}
+                  <label className="p-3 bg-slate-950/40 border border-slate-800 rounded-lg flex items-start space-x-3 cursor-pointer hover:border-slate-700 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={alertSettings.onPodFailed}
+                      onChange={(e) => updateAlertSettings({ onPodFailed: e.target.checked })}
+                      className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
+                    />
+                    <div className="flex-1">
+                      <span className="font-medium text-slate-200">Pod Failed or CrashLoopBackOff</span>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Fires when a pod enters an error phase, CrashLoopBackOff, or OOMKilled state
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* Section 2: Actions */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-200 mb-2">
+                  Notification Actions
+                </label>
+                <div className="space-y-2">
+                  {/* Take Window Focus */}
+                  <label className="p-3 bg-slate-950/40 border border-slate-800 rounded-lg flex items-start space-x-3 cursor-pointer hover:border-slate-700 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={alertSettings.actionFocusWindow}
+                      onChange={(e) => updateAlertSettings({ actionFocusWindow: e.target.checked })}
+                      className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
+                    />
+                    <div className="flex-1">
+                      <div className="flex items-center space-x-1.5 font-medium text-slate-200">
+                        <AppWindow className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>Take Window Focus</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Automatically bring Kermitt to the front and focus the application when a configured event occurs
+                      </p>
+                    </div>
+                  </label>
+
+                  {/* Native OS Notification */}
+                  <label className="p-3 bg-slate-950/40 border border-slate-800 rounded-lg flex items-start space-x-3 cursor-pointer hover:border-slate-700 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={alertSettings.actionNativeNotification}
+                      onChange={(e) => updateAlertSettings({ actionNativeNotification: e.target.checked })}
+                      className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
+                    />
+                    <div className="flex-1">
+                      <div className="flex items-center space-x-1.5 font-medium text-slate-200">
+                        <Bell className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Native Desktop Notification</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Send a native system banner notification in macOS Notification Center or Windows Action Center
+                      </p>
+                    </div>
+                  </label>
+
+                  {/* Sound Chime */}
+                  <label className="p-3 bg-slate-950/40 border border-slate-800 rounded-lg flex items-start space-x-3 cursor-pointer hover:border-slate-700 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={alertSettings.actionSound}
+                      onChange={(e) => updateAlertSettings({ actionSound: e.target.checked })}
+                      className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
+                    />
+                    <div className="flex-1">
+                      <div className="flex items-center space-x-1.5 font-medium text-slate-200">
+                        <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Play Notification Sound</span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Play an alert sound chime (can be enabled independently without visual popups)
+                      </p>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              {/* Section 3: Test and Reset Controls */}
+              <div className="pt-2 flex items-center justify-between border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await testAlert();
+                    setTestAlertSent(true);
+                    setTimeout(() => setTestAlertSent(false), 2500);
+                  }}
+                  className="px-3 py-1.5 rounded-md text-xs font-semibold bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-200 flex items-center space-x-1.5 transition-colors cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>{testAlertSent ? "Alert Triggered!" : "Test Alert Actions"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={resetAlertSettings}
+                  className="px-2.5 py-1 text-slate-400 hover:text-slate-200 text-xs flex items-center space-x-1 hover:underline cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset Alert Settings</span>
+                </button>
               </div>
             </div>
           )}

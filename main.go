@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"embed"
 	"encoding/json"
 	"log/slog"
@@ -10,17 +9,13 @@ import (
 	"runtime"
 	goRuntime "runtime"
 	"strings"
-	"sync"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/teeaa/kermitt/pkg/logger"
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/menu"
-	"github.com/wailsapp/wails/v2/pkg/menu/keys"
-	"github.com/wailsapp/wails/v2/pkg/options"
-	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 //go:embed all:frontend/dist
@@ -71,13 +66,13 @@ func saveWindowSize(w, h int) {
 func main() {
 	// Initialize standard log/slog logger writing to os.Stdout and in-memory ring buffer
 	logger.InitDefaultLogger()
-	slog.Debug("Starting Kermitt application...")
+	slog.Debug("Starting Kermitt application with Wails v3...")
 
 	// Fix PATH for macOS
 	fixPath()
 
 	// Create an instance of the app structure
-	app := NewApp()
+	appService := NewApp()
 
 	// Initialize live Kubernetes ClientManager
 	clientMgr, err := kube.NewClientManager()
@@ -87,152 +82,127 @@ func main() {
 
 	// Initialize live IPC bridge
 	kubeBridge := ipc.NewKubeBridge(clientMgr)
-	app.SetKubeBridge(kubeBridge)
+	appService.SetKubeBridge(kubeBridge)
 
-	// Thread-safe Wails application context reference for native menu callbacks
-	var appCtx context.Context
-	var appCtxMu sync.RWMutex
+	// Initialize native notification service
+	notificationService := notifications.New()
+	appService.SetNotificationService(notificationService)
 
-	setContext := func(ctx context.Context) {
-		appCtxMu.Lock()
-		defer appCtxMu.Unlock()
-		appCtx = ctx
-	}
-
-	getContext := func() context.Context {
-		appCtxMu.RLock()
-		defer appCtxMu.RUnlock()
-		return appCtx
-	}
-
-	emitEvent := func(name string, optionalData ...interface{}) {
-		ctx := getContext()
-		if ctx != nil {
-			wailsRuntime.EventsEmit(ctx, name, optionalData...)
-		}
-	}
-
-	// ========================================================================
-	// Native macOS Application Menu
-	// ========================================================================
-	appMenu := menu.NewMenu()
-
-	// 1. Kermitt App Menu (Becomes Application Menu on macOS)
-	kermittMenu := appMenu.AddSubmenu("Kermitt")
-	kermittMenu.AddText("About Kermitt", nil, func(_ *menu.CallbackData) {
-		emitEvent("menu:open-about")
-	})
-	kermittMenu.AddSeparator()
-	kermittMenu.AddText("Settings...", keys.CmdOrCtrl(","), func(_ *menu.CallbackData) {
-		emitEvent("menu:open-settings")
-	})
-	kermittMenu.AddSeparator()
-	kermittMenu.AddText("Hide Kermitt", keys.CmdOrCtrl("h"), func(_ *menu.CallbackData) {
-		ctx := getContext()
-		if ctx != nil {
-			wailsRuntime.WindowHide(ctx)
-		}
-	})
-	kermittMenu.AddSeparator()
-	kermittMenu.AddText("Quit Kermitt", keys.CmdOrCtrl("q"), func(_ *menu.CallbackData) {
-		ctx := getContext()
-		if ctx != nil {
-			wailsRuntime.Quit(ctx)
-		}
-	})
-
-	// 2. Edit Menu (Standard macOS Clipboard, Undo/Redo)
-	appMenu.Append(menu.EditMenu())
-
-	// 3. View Menu (Zoom In, Zoom Out, Actual Size, Fullscreen)
-	viewMenu := appMenu.AddSubmenu("View")
-	viewMenu.AddText("Zoom In", keys.CmdOrCtrl("plus"), func(_ *menu.CallbackData) {
-		emitEvent("menu:zoom-in")
-	})
-	viewMenu.AddText("Zoom Out", keys.CmdOrCtrl("-"), func(_ *menu.CallbackData) {
-		emitEvent("menu:zoom-out")
-	})
-	viewMenu.AddText("Actual Size", keys.CmdOrCtrl("0"), func(_ *menu.CallbackData) {
-		emitEvent("menu:zoom-reset")
-	})
-	viewMenu.AddSeparator()
-	viewMenu.AddText("Toggle Full Screen", keys.CmdOrCtrl("f"), func(_ *menu.CallbackData) {
-		ctx := getContext()
-		if ctx != nil {
-			if wailsRuntime.WindowIsFullscreen(ctx) {
-				wailsRuntime.WindowUnfullscreen(ctx)
-			} else {
-				wailsRuntime.WindowFullscreen(ctx)
-			}
-		}
-	})
-	viewMenu.AddSeparator()
-	var devToolsShortcut *keys.Accelerator
-	if goRuntime.GOOS == "darwin" {
-		devToolsShortcut = keys.Combo("i", keys.CmdOrCtrlKey, keys.OptionOrAltKey)
-	} else {
-		devToolsShortcut = keys.Combo("i", keys.CmdOrCtrlKey, keys.ShiftKey)
-	}
-	viewMenu.AddText("Developer Tools", devToolsShortcut, func(_ *menu.CallbackData) {
-		emitEvent("menu:toggle-devtools")
-	})
-
-	// 4. Window Menu (Minimize, Zoom, Application Logs)
-	windowMenu := appMenu.AddSubmenu("Window")
-	windowMenu.AddText("Minimize", keys.CmdOrCtrl("m"), func(_ *menu.CallbackData) {
-		ctx := getContext()
-		if ctx != nil {
-			wailsRuntime.WindowMinimise(ctx)
-		}
-	})
-	windowMenu.AddText("Zoom", nil, func(_ *menu.CallbackData) {
-		ctx := getContext()
-		if ctx != nil {
-			wailsRuntime.WindowToggleMaximise(ctx)
-		}
-	})
-	windowMenu.AddSeparator()
-	windowMenu.AddText("Show Application Log", keys.CmdOrCtrl("l"), func(_ *menu.CallbackData) {
-		emitEvent("menu:open-app-logs")
+	// Create Wails v3 Application
+	app := application.New(application.Options{
+		Name:        "kermitt",
+		Description: "Kubernetes desktop management tool",
+		Services: []application.Service{
+			application.NewService(appService),
+			application.NewService(kubeBridge),
+			application.NewService(notificationService),
+		},
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(assets),
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
 	})
 
 	startWidth, startHeight := loadWindowSize(1350, 850)
 
-	// Create application with options
-	err = wails.Run(&options.App{
-		Title:     "kermitt",
-		Width:     startWidth,
-		Height:    startHeight,
-		MinWidth:  1024,
-		MinHeight: 700,
-		Menu:      appMenu,
-		AssetServer: &assetserver.Options{
-			Assets: assets,
-		},
-		BackgroundColour: &options.RGBA{R: 27, G: 38, B: 54, A: 1},
-		OnStartup: func(ctx context.Context) {
-			setContext(ctx)
-			app.startup(ctx)
-			logger.SetWailsContext(ctx)
-			ipc.SetWailsContext(kubeBridge, ctx)
-			wailsRuntime.EventsOn(ctx, "menu:toggle-devtools", func(optionalData ...interface{}) {
-				wailsRuntime.WindowExecJS(ctx, "if (window.WailsInvoke) { window.WailsInvoke('wails:openInspector'); }")
-			})
-		},
-		OnBeforeClose: func(ctx context.Context) (prevent bool) {
-			if !wailsRuntime.WindowIsFullscreen(ctx) && !wailsRuntime.WindowIsMinimised(ctx) {
-				w, h := wailsRuntime.WindowGetSize(ctx)
-				saveWindowSize(w, h)
-			}
-			return false
-		},
-		Bind: []interface{}{
-			app,
-			kubeBridge,
-		},
+	// Create Main Window
+	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "main",
+		Title:            "kermitt",
+		Width:            startWidth,
+		Height:           startHeight,
+		MinWidth:         1024,
+		MinHeight:        700,
+		URL:              "/",
+		BackgroundColour: application.NewRGBA(27, 38, 54, 255),
+		DevToolsEnabled:  true,
 	})
+
+	// Save window size on closing
+	mainWindow.OnWindowEvent(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if !mainWindow.IsFullscreen() && !mainWindow.IsMinimised() {
+			w, h := mainWindow.Size()
+			saveWindowSize(w, h)
+		}
+	})
+
+	// ========================================================================
+	// Native Application Menu
+	// ========================================================================
+	appMenu := app.NewMenu()
+
+	// 1. Kermitt App Menu (macOS)
+	if goRuntime.GOOS == "darwin" {
+		kermittMenu := appMenu.AddSubmenu("Kermitt")
+		kermittMenu.Add("About Kermitt").OnClick(func(ctx *application.Context) {
+			if mainWindow != nil {
+				mainWindow.Focus()
+			}
+			app.Event.Emit("menu:open-about", nil)
+		})
+		kermittMenu.AddSeparator()
+		kermittMenu.Add("Settings...").SetAccelerator("CmdOrCtrl+,").OnClick(func(ctx *application.Context) {
+			if mainWindow != nil {
+				mainWindow.Focus()
+			}
+			app.Event.Emit("menu:open-settings", nil)
+		})
+		kermittMenu.AddSeparator()
+		kermittMenu.AddRole(application.Hide)
+		kermittMenu.AddRole(application.HideOthers)
+		kermittMenu.AddRole(application.UnHide)
+		kermittMenu.AddSeparator()
+		kermittMenu.AddRole(application.Quit)
+	}
+
+	// 2. Edit Menu (Standard Clipboard, Undo/Redo)
+	appMenu.AddRole(application.EditMenu)
+
+	// 3. View Menu (Zoom In, Zoom Out, Actual Size, Fullscreen, DevTools)
+	viewMenu := appMenu.AddSubmenu("View")
+	viewMenu.Add("Zoom In").SetAccelerator("CmdOrCtrl+plus").OnClick(func(ctx *application.Context) {
+		app.Event.Emit("menu:zoom-in", nil)
+	})
+	viewMenu.Add("Zoom Out").SetAccelerator("CmdOrCtrl+-").OnClick(func(ctx *application.Context) {
+		app.Event.Emit("menu:zoom-out", nil)
+	})
+	viewMenu.Add("Actual Size").SetAccelerator("CmdOrCtrl+0").OnClick(func(ctx *application.Context) {
+		app.Event.Emit("menu:zoom-reset", nil)
+	})
+	viewMenu.AddSeparator()
+	viewMenu.Add("Toggle Full Screen").SetAccelerator("CmdOrCtrl+f").OnClick(func(ctx *application.Context) {
+		if mainWindow != nil {
+			mainWindow.ToggleFullscreen()
+		}
+	})
+	viewMenu.AddSeparator()
+	devToolsShortcut := "CmdOrCtrl+Shift+i"
+	if goRuntime.GOOS == "darwin" {
+		devToolsShortcut = "CmdOrCtrl+Option+i"
+	}
+	viewMenu.Add("Developer Tools").SetAccelerator(devToolsShortcut).OnClick(func(ctx *application.Context) {
+		if mainWindow != nil {
+			mainWindow.OpenDevTools()
+		}
+	})
+
+	// 4. Window Menu (Minimize, Zoom, Application Logs)
+	windowMenu := appMenu.AddSubmenu("Window")
+	windowMenu.AddRole(application.Minimise)
+	windowMenu.AddRole(application.Zoom)
+	windowMenu.AddSeparator()
+	windowMenu.Add("Show Application Log").SetAccelerator("CmdOrCtrl+l").OnClick(func(ctx *application.Context) {
+		app.Event.Emit("menu:open-app-logs", nil)
+	})
+
+	app.Menu.Set(appMenu)
+
+	// Run the application
+	err = app.Run()
 	if err != nil {
-		println("Error:", err.Error())
+		slog.Error("Application exited with error", "error", err)
 	}
 }
 

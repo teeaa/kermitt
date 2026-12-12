@@ -55,7 +55,7 @@ export function AboutModal({
   // Listen for native menu "About Kermitt" event
   useEffect(() => {
     try {
-      if (typeof window !== "undefined" && (window as any).runtime) {
+      if (typeof window !== "undefined") {
         return EventsOn("menu:open-about", () => {
           setInternalOpen(true);
         });

@@ -44,7 +44,7 @@ If you have an error or want to see the console logs the best way to accomplish 
 
 - Go 1.27 or newer  
 Download from https://go.dev/doc/install
-- Wails 2.15.0 or newer  
+- Wails 3.0.0 or newer  
 Download from https://wails.io/
 
 ### Running the dev version

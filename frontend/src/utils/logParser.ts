@@ -304,6 +304,8 @@ export interface ProcessedLogLine {
   isSystemBanner?: boolean;
 }
 
+let nextProcessedLogLineSeq = 0;
+
 /**
  * Normalizes an incoming log line once at ingestion time, eliminating repeated
  * lowercasing, log level parsing, and JSON checks during subsequent filter and render loops.
@@ -330,7 +332,7 @@ export function createProcessedLogLine(params: {
     (raw.indexOf("{") !== -1 && raw.lastIndexOf("}") > raw.indexOf("{"));
 
   return {
-    id: params.id || `${params.streamId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: params.id || `${params.streamId}-${++nextProcessedLogLineSeq}`,
     streamId: params.streamId,
     namespace: params.namespace,
     podName: params.podName,

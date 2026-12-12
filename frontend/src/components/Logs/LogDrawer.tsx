@@ -31,8 +31,9 @@ import {
   Radio,
   Plus,
   AlertTriangle,
-  Braces,
+  ExternalLink,
 } from "lucide-react";
+import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
 import {
@@ -42,12 +43,6 @@ import {
 } from "../../hooks/useLogFilters";
 import { copyText } from "../../utils/clipboard";
 import {
-  parseLogLevel,
-  getLogLevelStyles,
-  extractJsonPayload,
-  tokenizeJson,
-  ExtractedJsonPayload,
-  LogLevel,
   ProcessedLogLine,
   createProcessedLogLine,
 } from "../../utils/logParser";
@@ -55,34 +50,16 @@ import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
 import { AddStreamPopover } from "./AddStreamPopover";
 import { ExecTerminalView } from "./ExecTerminalView";
+import {
+  LogLineItem,
+  STREAM_COLORS,
+  getDeterministicColor,
+  formatErrorMessage,
+} from "./LogLineItem";
+
+export { STREAM_COLORS, getDeterministicColor, formatErrorMessage };
 
 const STORAGE_KEY_DRAWER_HEIGHT = "kermitt_log_drawer_height";
-
-// Vibrant terminal colors for multiplexed pod tagging
-export const STREAM_COLORS = [
-  "#38bdf8", // sky-400
-  "#34d399", // emerald-400
-  "#fbbf24", // amber-400
-  "#a78bfa", // violet-400
-  "#f472b6", // pink-400
-  "#2dd4bf", // teal-400
-  "#fb923c", // orange-400
-  "#c084fc", // purple-400
-  "#4ade80", // green-400
-  "#60a5fa", // blue-400
-  "#e879f9", // fuchsia-400
-  "#f87171", // red-400
-];
-
-export const getDeterministicColor = (name: string): string => {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    hash = (hash << 5) - hash + name.charCodeAt(i);
-    hash |= 0;
-  }
-  const index = Math.abs(hash) % STREAM_COLORS.length;
-  return STREAM_COLORS[index];
-};
 
 export type LogLine = ProcessedLogLine;
 
@@ -133,14 +110,6 @@ export const deriveTabTitle = (streams: LogStreamTarget[]): string => {
     return `Combined (${uniquePods} pods)`;
   }
   return `${streams[0].podName || "Pod"} (${streams.length} containers)`;
-};
-
-export const formatErrorMessage = (rawError?: string): string => {
-  if (!rawError) return "An unexpected error occurred while opening the log stream.";
-  let cleaned = rawError;
-  cleaned = cleaned.replace(/^failed to open log stream:\s*/i, "");
-  cleaned = cleaned.replace(/^failed to open log stream for pod [^:]+:\s*/i, "");
-  return cleaned.trim();
 };
 
 export interface WorkloadTarget {
@@ -277,20 +246,21 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   // High-throughput stream ingestion batching: flush queued logs every 60ms into React state
   useEffect(() => {
     const interval = setInterval(() => {
-      let hasItems = false;
-      incomingQueuesRef.current.forEach((queue) => {
-        if (queue.length > 0) hasItems = true;
+      const drainedByTab = new Map<string, ProcessedLogLine[]>();
+      incomingQueuesRef.current.forEach((queue, tabId) => {
+        if (queue.length > 0) {
+          drainedByTab.set(tabId, queue.splice(0, queue.length));
+        }
       });
-      if (!hasItems) return;
+      if (drainedByTab.size === 0) return;
 
       setTabs((prevTabs) => {
         let changed = false;
         const nextTabs = prevTabs.map((t) => {
-          const queue = incomingQueuesRef.current.get(t.id);
-          if (!queue || queue.length === 0) return t;
+          const drained = drainedByTab.get(t.id);
+          if (!drained || drained.length === 0) return t;
 
           changed = true;
-          const drained = queue.splice(0, queue.length);
           const combined = t.lines.concat(drained);
           const MAX_BUFFER = 10000;
           const capped =
@@ -383,7 +353,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       );
 
       try {
-        const streamId = await kubeApi.startLogStream(
+        let resolvedStreamId = "";
+        const { streamId, unsubscribe } = await kubeApi.startAndSubscribeLogStream(
           new ipc.LogStreamRequest({
             namespace,
             podName,
@@ -391,18 +362,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             follow: !previous,
             previous,
             timestamps: true,
-          })
-        );
-
-        if (!streamId) {
-          throw new Error(`Failed to initialize stream session for ${podName}`);
-        }
-
-        const unsubscribe = kubeApi.subscribeToStream(
-          streamId,
+          }),
           (payload) => {
+            const sid = payload.streamId || resolvedStreamId;
             const line = createProcessedLogLine({
-              streamId,
+              streamId: sid,
               namespace,
               podName,
               containerName: payload.containerName || containerName,
@@ -414,8 +378,9 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             });
             appendLogLine(tabId, line);
           },
-          (reason) => {
-            console.debug("[LOGS] Stream concluded:", { streamId, reason });
+          (reason, sid) => {
+            const targetSid = sid || resolvedStreamId;
+            console.debug("[LOGS] Stream concluded:", { streamId: targetSid, reason });
             setTabs((prev) =>
               prev.map((t) => {
                 if (t.id !== tabId) return t;
@@ -423,14 +388,18 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                   ...t,
                   status: t.lines.length > 0 ? "ended" : t.status,
                   activeStreams: t.activeStreams.map((s) =>
-                    s.streamId === streamId ? { ...s, status: "ended" } : s
+                    s.streamId === targetSid ? { ...s, status: "ended" } : s
                   ),
                 };
               })
             );
           },
-          (streamErr) => {
-            console.warn("[LOGS] Stream error event received:", { streamId, streamErr });
+          (streamErr, sid) => {
+            const targetSid = sid || resolvedStreamId;
+            console.warn("[LOGS] Stream error event received:", {
+              streamId: targetSid,
+              streamErr,
+            });
             const errMsg =
               streamErr?.error || streamErr?.message || String(streamErr) || "Stream encountered an error";
             setTabs((prev) =>
@@ -441,7 +410,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                   status: "error",
                   errorMessage: errMsg,
                   activeStreams: t.activeStreams.map((s) =>
-                    s.streamId === streamId
+                    s.streamId === targetSid
                       ? { ...s, status: "error", errorMessage: errMsg }
                       : s
                   ),
@@ -450,6 +419,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             );
           }
         );
+        resolvedStreamId = streamId;
 
         const stop = () => {
           kubeApi.stopLogStream(streamId).catch(() => {});
@@ -1384,7 +1354,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     if (isSearchOpen && totalSearchMatches > 0 && matchRowIndices.length > 0) {
       const targetRow = matchRowIndices[activeMatchIndex];
       if (targetRow !== undefined && logContainerRef.current) {
-        const rowHeight = 22;
+        const rowHeight = 26;
         const targetScrollTop = Math.max(
           0,
           targetRow * rowHeight - logContainerRef.current.clientHeight / 2
@@ -1441,6 +1411,26 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
     }
   };
+
+  const handlePopoutWindow = useCallback(async () => {
+    if (!activeTab || activeTab.kind === "Exec") return;
+    try {
+      const activeStream = activeTab.activeStreams[0];
+      const streamIdToUse = activeStream?.streamId || `tab-${activeTab.id}`;
+      const podNameToUse = activeStream?.podName || activeTab.targetName;
+      const namespaceToUse = activeStream?.namespace || activeTab.namespace;
+      const containerToUse = activeStream?.containerName || activeTab.containerName || "";
+
+      await AppService.OpenLogWindow(
+        streamIdToUse,
+        podNameToUse,
+        namespaceToUse,
+        containerToUse
+      );
+    } catch (err) {
+      console.error("[LOGS] Failed to open dedicated log window:", err);
+    }
+  }, [activeTab]);
 
   const handleCopyAllLogs = async () => {
     if (!activeTab || visibleLines.length === 0) return;
@@ -1540,154 +1530,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, [activeTab]);
-
-  const renderSearchHighlighted = (
-    text: string,
-    colorClass: string,
-    q: string,
-    tracker?: { current: number; activeTarget: number }
-  ): React.ReactNode => {
-    if (!q) {
-      return <span className={colorClass}>{text}</span>;
-    }
-
-    const textLower = text.toLowerCase();
-    const parts: React.ReactNode[] = [];
-    let lastIndex = 0;
-    let pos = 0;
-
-    while ((pos = textLower.indexOf(q, lastIndex)) !== -1) {
-      if (pos > lastIndex) {
-        parts.push(text.slice(lastIndex, pos));
-      }
-
-      const isCurrentMatch = tracker ? tracker.current === tracker.activeTarget : false;
-      if (tracker) {
-        tracker.current++;
-      }
-
-      parts.push(
-        <mark
-          key={`m-${pos}`}
-          className={
-            isCurrentMatch
-              ? "bg-amber-400 text-slate-950 font-bold px-0.5 rounded-xs ring-2 ring-amber-300 shadow-sm"
-              : "bg-amber-500/35 text-amber-200 px-0.5 rounded-xs font-semibold"
-          }
-        >
-          {text.slice(pos, pos + q.length)}
-        </mark>
-      );
-
-      lastIndex = pos + q.length;
-    }
-
-    if (lastIndex < text.length) {
-      parts.push(text.slice(lastIndex));
-    }
-
-    return <span className={colorClass}>{parts}</span>;
-  };
-
-  const renderFormattedJsonCode = (
-    parsed: any,
-    q: string,
-    tracker?: { current: number; activeTarget: number }
-  ) => {
-    const formattedStr = JSON.stringify(parsed, null, 2);
-    const lines = formattedStr.split("\n");
-
-    return lines.map((lineText, lineIdx) => {
-      const tokens = tokenizeJson(lineText);
-      return (
-        <div key={`json-line-${lineIdx}`} className="whitespace-pre">
-          {tokens.map((token, tokenIdx) => {
-            let colorClass = "text-slate-400";
-            if (token.type === "key") colorClass = "text-sky-300/90 font-medium";
-            else if (token.type === "string") colorClass = "text-emerald-300/90";
-            else if (token.type === "number") colorClass = "text-amber-300";
-            else if (token.type === "boolean") colorClass = "text-violet-300 font-medium";
-            else if (token.type === "null") colorClass = "text-violet-400/90 italic";
-            else if (token.type === "punctuation") colorClass = "text-slate-500";
-
-            return (
-              <React.Fragment key={`token-${tokenIdx}`}>
-                {renderSearchHighlighted(token.value, colorClass, q, tracker)}
-              </React.Fragment>
-            );
-          })}
-        </div>
-      );
-    });
-  };
-
-  const renderLogLineContent = (
-    entry: LogLine,
-    jsonPayload: ExtractedJsonPayload | null,
-    level: LogLevel,
-    isExpanded: boolean,
-    tracker?: { current: number; activeTarget: number }
-  ) => {
-    const q = isSearchOpen ? deferredQuery.trim().toLowerCase() : "";
-    const levelStyles = getLogLevelStyles(level);
-
-    if (!jsonPayload) {
-      return renderSearchHighlighted(entry.line, levelStyles.textClass, q, tracker);
-    }
-
-    // Colors for prefix and suffix based on line level
-    const prefixColor =
-      level === "ERROR"
-        ? "text-rose-400 font-semibold"
-        : level === "WARN"
-        ? "text-amber-400 font-medium"
-        : levelStyles.textClass;
-    const suffixColor = prefixColor;
-
-    if (isExpanded) {
-      return (
-        <span className="inline-flex items-center gap-1.5 flex-wrap">
-          {jsonPayload.prefix && renderSearchHighlighted(jsonPayload.prefix, prefixColor, q, tracker)}
-          <span className="text-cyan-400/80 italic font-mono text-[11px]">
-            {jsonPayload.jsonStr.length > 80 ? `${jsonPayload.jsonStr.slice(0, 80)}...` : jsonPayload.jsonStr}
-          </span>
-          {jsonPayload.suffix && renderSearchHighlighted(jsonPayload.suffix, suffixColor, q, tracker)}
-        </span>
-      );
-    }
-
-    // Single-line mode: render prefix, tokenized JSON, and suffix
-    const tokens = tokenizeJson(jsonPayload.jsonStr);
-
-    return (
-      <span>
-        {jsonPayload.prefix && renderSearchHighlighted(jsonPayload.prefix, prefixColor, q, tracker)}
-        {tokens.map((token, idx) => {
-          let tokenClass = "text-slate-400";
-          if (token.type === "key") {
-            tokenClass = "text-sky-300/90 font-medium";
-          } else if (token.type === "string") {
-            tokenClass = "text-emerald-300/90";
-          } else if (token.type === "number") {
-            tokenClass = "text-amber-300";
-          } else if (token.type === "boolean") {
-            tokenClass = "text-violet-300 font-medium";
-          } else if (token.type === "null") {
-            tokenClass = "text-violet-400/90 italic";
-          } else if (token.type === "punctuation") {
-            tokenClass = "text-slate-400";
-          }
-
-          return (
-            <React.Fragment key={`tok-${idx}`}>
-              {renderSearchHighlighted(token.value, tokenClass, q, tracker)}
-            </React.Fragment>
-          );
-        })}
-        {jsonPayload.suffix && renderSearchHighlighted(jsonPayload.suffix, suffixColor, q, tracker)}
-      </span>
-    );
-  };
 
   if (!tabs || tabs.length === 0 || !activeTab) return null;
 
@@ -2267,6 +2109,16 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
+
+          {/* Pop out to independent window */}
+          <button
+            type="button"
+            onClick={handlePopoutWindow}
+            title="Pop out logs into a new dedicated window"
+            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-cyan-300 hover:border-cyan-700 hover:bg-cyan-950/40 transition-colors cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </div>
@@ -2368,27 +2220,34 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             </div>
           ) : (
             (() => {
-              const ROW_HEIGHT = 22;
-              const OVERSCAN = 30;
+              const ROW_HEIGHT = 26;
+              const OVERSCAN = 40;
               const totalCount = visibleLines.length;
+              const shouldVirtualize =
+                totalCount > 1000 && !wrapLines && expandedLines.size === 0;
 
-              const startIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-              const visibleCount = Math.ceil(
-                Math.max(200, drawerHeightPx - 88) / ROW_HEIGHT
-              );
-              const endIndex = Math.min(totalCount, startIndex + visibleCount + 2 * OVERSCAN);
+              let startIndex = 0;
+              let endIndex = totalCount;
+              let topPadding = 0;
+              let bottomPadding = 0;
 
-              let extraTopPadding = 0;
-              if (expandedLines.size > 0) {
-                for (let i = 0; i < startIndex; i++) {
-                  if (expandedLines.has(visibleLines[i]?.id)) {
-                    extraTopPadding += 160;
-                  }
+              if (shouldVirtualize) {
+                const visibleCount = Math.ceil(
+                  Math.max(200, drawerHeightPx - 88) / ROW_HEIGHT
+                );
+                if (activeTab.autoScroll && !isSearchOpen) {
+                  endIndex = totalCount;
+                  startIndex = Math.max(0, totalCount - visibleCount - 2 * OVERSCAN);
+                } else {
+                  const rawStart = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+                  const maxStart = Math.max(0, totalCount - visibleCount - OVERSCAN);
+                  startIndex = Math.min(rawStart, maxStart);
+                  endIndex = Math.min(totalCount, startIndex + visibleCount + 2 * OVERSCAN);
                 }
+                topPadding = startIndex * ROW_HEIGHT;
+                bottomPadding = Math.max(0, (totalCount - endIndex) * ROW_HEIGHT);
               }
 
-              const topPadding = startIndex * ROW_HEIGHT + extraTopPadding;
-              const bottomPadding = Math.max(0, (totalCount - endIndex) * ROW_HEIGHT);
               const renderedLines = visibleLines.slice(startIndex, endIndex);
 
               return (
@@ -2400,162 +2259,24 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                   }}
                 >
                   {renderedLines.map((entry, localIdx) => {
-                    if (entry.isSystemBanner) {
-                      return (
-                        <div
-                          key={entry.id}
-                          className="my-2 px-3 py-2.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-xs shadow-xs select-text leading-relaxed"
-                        >
-                          <div className="text-amber-400 font-semibold mb-0.5 flex items-center space-x-1.5">
-                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-                            <span>[SYSTEM] Pod "{entry.podName}" terminated / deleted from cluster.</span>
-                          </div>
-                          <div className="text-amber-300/80 text-[11px]">
-                            Log stream disconnected at {entry.timestamp || new Date().toISOString()}.
-                          </div>
-                        </div>
-                      );
-                    }
-
                     const actualIndex = startIndex + localIdx;
-                    const isRowActiveMatch = actualIndex === activeMatchRow;
-                    const activeOccurrence = isRowActiveMatch ? activeMatchOccurrenceInRow : -1;
-                    const tracker = isRowActiveMatch
-                      ? { current: 0, activeTarget: activeOccurrence }
-                      : undefined;
-
-                    const level = entry.level;
-                    const jsonPayload = entry.isJson
-                      ? extractJsonPayload(entry.raw ?? entry.line)
-                      : null;
-                    const isExpanded = expandedLines.has(entry.id);
+                    const activeOccurrence =
+                      actualIndex === activeMatchRow ? activeMatchOccurrenceInRow : -1;
 
                     return (
-                      <div
+                      <LogLineItem
                         key={entry.id}
-                        className={`flex flex-col px-1.5 py-0.5 rounded transition-colors border-l-2 ${
-                          level === "ERROR"
-                            ? "bg-rose-950/25 hover:bg-rose-950/35 border-rose-500/80"
-                            : level === "WARN"
-                            ? "bg-amber-950/15 hover:bg-amber-950/25 border-amber-500/80"
-                            : "hover:bg-slate-900/60 border-transparent"
-                        }`}
-                      >
-                        <div
-                          className={`flex items-start ${
-                            wrapLines ? "break-all whitespace-pre-wrap" : "whitespace-pre"
-                          }`}
-                        >
-                          {/* Colored Pod/Container Prefix Tag */}
-                          {activeTab.showPrefixes && (
-                            <span
-                              className="select-none mr-2 font-bold flex-shrink-0"
-                              style={{
-                                color: entry.color,
-                                fontSize: "calc(var(--log-font-size, 12px) - 1px)",
-                              }}
-                            >
-                              [{entry.podName}{entry.containerName ? `/${entry.containerName}` : ""}]
-                            </span>
-                          )}
-
-                          {/* Timestamps */}
-                          {showTimestamps && entry.timestamp && (
-                            <span
-                              className="text-zinc-500 select-none mr-3 flex-shrink-0"
-                              style={{
-                                fontFamily: "var(--log-font-family, ui-monospace, monospace)",
-                                fontSize: "calc(var(--log-font-size, 12px) - 1px)",
-                              }}
-                            >
-                              {entry.timestamp}
-                            </span>
-                          )}
-
-                          {/* Inline Expand Toggle for JSON Payload */}
-                          {jsonPayload && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleLineExpanded(entry.id);
-                              }}
-                              title={isExpanded ? "Collapse JSON payload" : "Pretty-print JSON payload"}
-                              className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[10px] font-mono select-none flex-shrink-0 mr-1.5 transition-colors cursor-pointer border ${
-                                isExpanded
-                                  ? "bg-cyan-950 text-cyan-300 border-cyan-700 shadow-xs"
-                                  : "bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-cyan-300 border-slate-700/80"
-                              }`}
-                            >
-                              <Braces className="w-2.5 h-2.5" />
-                              <span>{isExpanded ? "collapse" : "{}"}</span>
-                            </button>
-                          )}
-
-                          {/* Log Line Payload */}
-                          <div className="flex-1 min-w-0">
-                            {renderLogLineContent(entry, jsonPayload, level, isExpanded, tracker)}
-                          </div>
-                        </div>
-
-                        {/* Expanded Formatted JSON View */}
-                        {jsonPayload && isExpanded && (
-                          <div className="mt-1.5 mb-1 ml-4 p-2 rounded bg-slate-950/90 border border-slate-800/90 font-mono text-xs select-text shadow-lg">
-                            <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-slate-800/80 text-[10px] text-slate-400">
-                              <div className="flex items-center space-x-1.5 font-medium text-slate-300">
-                                <Braces className="w-3.5 h-3.5 text-cyan-400" />
-                                <span>Formatted JSON</span>
-                                <span className="text-slate-500">
-                                  ({typeof jsonPayload.parsed === "object" && jsonPayload.parsed ? Object.keys(jsonPayload.parsed).length : 0} fields)
-                                </span>
-                              </div>
-                              <div className="flex items-center space-x-1.5">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleCopyJson(entry.id, JSON.stringify(jsonPayload.parsed, null, 2));
-                                  }}
-                                  title="Copy JSON to clipboard"
-                                  className="flex items-center space-x-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                                >
-                                  {copiedJsonLineId === entry.id ? (
-                                    <>
-                                      <Check className="w-3 h-3 text-emerald-400" />
-                                      <span className="text-emerald-300 font-medium">Copied!</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy className="w-3 h-3" />
-                                      <span>Copy JSON</span>
-                                    </>
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleLineExpanded(entry.id);
-                                  }}
-                                  title="Collapse formatted view"
-                                  className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-                                >
-                                  <ChevronUp className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {/* Indentation guide and formatted syntax highlighted code */}
-                            <div className="pl-3 border-l-2 border-cyan-500/30 overflow-x-auto space-y-0.5 font-mono text-xs leading-relaxed">
-                              {renderFormattedJsonCode(
-                                jsonPayload.parsed,
-                                isSearchOpen ? deferredQuery.trim().toLowerCase() : "",
-                                tracker
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </div>
+                        entry={entry}
+                        searchQuery={isSearchOpen ? deferredQuery.trim().toLowerCase() : ""}
+                        activeOccurrence={activeOccurrence}
+                        showPrefixes={activeTab.showPrefixes}
+                        showTimestamps={showTimestamps}
+                        wrapLines={wrapLines}
+                        isExpanded={expandedLines.has(entry.id)}
+                        isJsonCopied={copiedJsonLineId === entry.id}
+                        onToggleExpand={toggleLineExpanded}
+                        onCopyJson={handleCopyJson}
+                      />
                     );
                   })}
                   {activeTab.status === "error" && activeTab.errorMessage && (

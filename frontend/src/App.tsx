@@ -26,6 +26,8 @@ import { workloadsStore } from "./hooks/useWorkloadsStore";
 import { kubeApi } from "./services/kubeApi";
 import { ipc } from "../wailsjs/go/models";
 import { EventsOn } from "../wailsjs/runtime/runtime";
+import { DedicatedLogWindow } from "./components/Logs/DedicatedLogWindow";
+import { usePodAlertMonitor } from "./hooks/usePodAlertMonitor";
 import {
   AlertCircle,
   Server,
@@ -37,6 +39,19 @@ import {
 export function App() {
   // Theme management hook (applies CSS variables to document root)
   useTheme();
+
+  // Check if this window was opened as a dedicated log streaming window
+  const isLogWindow = useMemo(() => {
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      return p.get("window") === "log";
+    }
+    return false;
+  }, []);
+
+  if (isLogWindow) {
+    return <DedicatedLogWindow />;
+  }
 
   // Quick tools configuration hook
   const { enabledTools } = useQuickTools();
@@ -156,6 +171,9 @@ export function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [podSearchTerm, setPodSearchTerm] = useState<string>("");
 
+  // Live monitor for configured pod alerts (restart, recreate, failure -> sound, focus, notification)
+  usePodAlertMonitor(pods, activeNamespace);
+
   // Selected pod, controller workload, or multi-selected pods for log drawer
   const [selectedPod, setSelectedPod] = useState<ipc.PodSummary | null>(null);
   const [selectedPodIsPrevious, setSelectedPodIsPrevious] = useState<boolean>(false);
@@ -234,7 +252,7 @@ export function App() {
   useEffect(() => {
     const unsubs: Array<() => void> = [];
     try {
-      if (typeof window !== "undefined" && (window as any).runtime) {
+      if (typeof window !== "undefined") {
         unsubs.push(EventsOn("menu:open-settings", () => setIsSettingsOpen(true)));
         unsubs.push(EventsOn("menu:open-about", () => setIsAboutOpen(true)));
         unsubs.push(

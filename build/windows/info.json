@@ -1,15 +1,15 @@
 {
 	"fixed": {
-		"file_version": "{{.Info.ProductVersion}}"
+		"file_version": "0.2.0"
 	},
 	"info": {
-		"0000": {
-			"ProductVersion": "{{.Info.ProductVersion}}",
-			"CompanyName": "{{.Info.CompanyName}}",
-			"FileDescription": "{{.Info.ProductName}}",
-			"LegalCopyright": "{{.Info.Copyright}}",
-			"ProductName": "{{.Info.ProductName}}",
-			"Comments": "{{.Info.Comments}}"
+		"0409": {
+			"ProductVersion": "0.2.0",
+			"CompanyName": "Teea Alarto",
+			"FileDescription": "Kubernetes desktop management tool",
+			"LegalCopyright": "(c) 2026, Teea Alarto",
+			"ProductName": "kermitt",
+			"Comments": "Kubernetes desktop management tool"
 		}
 	}
 }

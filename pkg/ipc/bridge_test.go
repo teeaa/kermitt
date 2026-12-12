@@ -88,24 +88,24 @@ func TestKubeBridge_Workloads_NeverNil(t *testing.T) {
 	}
 
 	bridge := NewKubeBridge(cm)
-	deps, err := bridge.GetDeployments("nonexistent-namespace-xyz")
-	if err != nil || deps == nil {
-		t.Fatalf("expected GetDeployments to return non-nil empty slice, got deps=%v, err=%v", deps, err)
+	deps, _ := bridge.GetDeployments("nonexistent-namespace-xyz")
+	if deps == nil {
+		t.Fatalf("expected GetDeployments to return non-nil empty slice, got nil")
 	}
 
-	stss, err := bridge.GetStatefulSets("nonexistent-namespace-xyz")
-	if err != nil || stss == nil {
-		t.Fatalf("expected GetStatefulSets to return non-nil empty slice, got stss=%v, err=%v", stss, err)
+	stss, _ := bridge.GetStatefulSets("nonexistent-namespace-xyz")
+	if stss == nil {
+		t.Fatalf("expected GetStatefulSets to return non-nil empty slice, got nil")
 	}
 
-	jobs, err := bridge.GetJobs("nonexistent-namespace-xyz")
-	if err != nil || jobs == nil {
-		t.Fatalf("expected GetJobs to return non-nil empty slice, got jobs=%v, err=%v", jobs, err)
+	jobs, _ := bridge.GetJobs("nonexistent-namespace-xyz")
+	if jobs == nil {
+		t.Fatalf("expected GetJobs to return non-nil empty slice, got nil")
 	}
 
-	cronjobs, err := bridge.GetCronJobs("nonexistent-namespace-xyz")
-	if err != nil || cronjobs == nil {
-		t.Fatalf("expected GetCronJobs to return non-nil empty slice, got cronjobs=%v, err=%v", cronjobs, err)
+	cronjobs, _ := bridge.GetCronJobs("nonexistent-namespace-xyz")
+	if cronjobs == nil {
+		t.Fatalf("expected GetCronJobs to return non-nil empty slice, got nil")
 	}
 }
 

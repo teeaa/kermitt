@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // RingBuffer is a thread-safe circular buffer that stores up to a fixed capacity of log lines.
@@ -120,12 +120,8 @@ func (w *BroadcastWriter) Write(p []byte) (n int, err error) {
 	if line != "" {
 		w.buffer.Add(line)
 
-		w.appCtxMu.RLock()
-		ctx := w.appCtx
-		w.appCtxMu.RUnlock()
-
-		if ctx != nil {
-			runtime.EventsEmit(ctx, "app:log:entry", line)
+		if app := application.Get(); app != nil {
+			app.Event.Emit("app:log:entry", line)
 		}
 	}
 

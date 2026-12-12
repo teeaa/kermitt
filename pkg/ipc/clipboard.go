@@ -1,18 +1,18 @@
 package ipc
 
 import (
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // CopyToClipboard copies text to the native system clipboard using Wails runtime.
 func (b *KubeBridge) CopyToClipboard(text string) error {
-	b.mu.RLock()
-	ctx := b.ctx
-	b.mu.RUnlock()
-
-	if ctx == nil || ctx.Value("frontend") == nil {
-		return NewAppError(ErrCodeInternalError, "Wails context not initialized", "", false)
+	app := application.Get()
+	if app == nil || app.Clipboard == nil {
+		return NewAppError(ErrCodeInternalError, "Wails application not initialized", "", false)
 	}
 
-	return wailsRuntime.ClipboardSetText(ctx, text)
+	if !app.Clipboard.SetText(text) {
+		return NewAppError(ErrCodeInternalError, "Failed to copy to clipboard", "", false)
+	}
+	return nil
 }

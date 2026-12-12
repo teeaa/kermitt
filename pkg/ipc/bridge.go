@@ -12,7 +12,7 @@ import (
 
 	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/teeaa/kermitt/pkg/logger"
-	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -124,20 +124,23 @@ func (b *KubeBridge) getContext() context.Context {
 // emit dispatches an event to the custom emitter (if any) and Wails runtime (if context available).
 func (b *KubeBridge) emit(eventName string, optionalData ...interface{}) {
 	b.mu.RLock()
-	ctx := b.ctx
 	em := b.emitter
 	b.mu.RUnlock()
 
 	if em != nil {
 		em.Emit(eventName, optionalData...)
 	}
-	if ctx != nil {
+	if app := application.Get(); app != nil {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Debug("[IPC] Recovered from EventsEmit", "error", r)
 			}
 		}()
-		wailsRuntime.EventsEmit(ctx, eventName, optionalData...)
+		var data interface{}
+		if len(optionalData) > 0 {
+			data = optionalData[0]
+		}
+		app.Event.Emit(eventName, data)
 	}
 }
 
@@ -282,9 +285,8 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 		return NewAppError(ErrCodeContextNotFound, fmt.Sprintf("Failed to switch context to %q", contextName), err.Error(), false)
 	}
 
-	if b.logManager != nil {
-		b.logManager.StopAll()
-	}
+	// Notice: Log streams are preserved across context switches so dedicated
+	// streaming log windows continue updating even if main context changes.
 	if b.execManager != nil {
 		b.execManager.StopAll()
 	}
@@ -745,21 +747,13 @@ func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 				ContainerName: targetContainer,
 				IsStderr:      false,
 			}
-			b.emit("k8s:log:"+streamID, payload)
 			b.emit(EventLogStreamData, payload)
 		},
 		func(reason string) {
-			b.emit("k8s:log:end:"+streamID, StreamEndPayload{StreamID: streamID, Reason: reason})
 			b.emit(EventLogStreamEnd, StreamEndPayload{StreamID: streamID, Reason: reason})
 		},
 		func(streamErr error) {
 			slog.Warn("[LOGS] Log stream reader encountered error", "streamId", streamID, "pod", req.PodName, "error", streamErr)
-			errorMap := map[string]string{
-				"streamId": streamID,
-				"podName":  req.PodName,
-				"error":    streamErr.Error(),
-			}
-			b.emit("k8s:log:error:"+streamID, errorMap)
 			b.emit(EventLogStreamError, StreamErrorPayload{
 				StreamID: streamID,
 				Error:    NewAppError(ErrCodeInternalError, "log stream error", streamErr.Error(), false),
@@ -785,10 +779,6 @@ func (b *KubeBridge) StopLogStream(streamID string) error {
 	}
 	_ = b.logManager.StopStream(streamID)
 
-	b.emit("k8s:log:end:"+streamID, StreamEndPayload{
-		StreamID: streamID,
-		Reason:   "stopped",
-	})
 	b.emit(EventLogStreamEnd, StreamEndPayload{
 		StreamID: streamID,
 		Reason:   "stopped",

@@ -16,7 +16,9 @@ import {
   Trash2,
   Lock,
   Layers,
+  ExternalLink,
 } from "lucide-react";
+import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
 import { ipc } from "../../../wailsjs/go/models";
 
 export interface PodContextMenuProps {
@@ -186,6 +188,19 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
         >
           <FileText className="w-3.5 h-3.5 text-cyan-400" />
           <span>View Live Logs</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const streamId = `stream-${pod.namespace}-${pod.name}-${Date.now()}`;
+            AppService.OpenLogWindow(streamId, pod.name, pod.namespace, "");
+            onClose();
+          }}
+          className="w-full px-3 py-1.5 text-left flex items-center space-x-2 hover:bg-zinc-800 hover:text-cyan-300 transition-colors cursor-pointer"
+        >
+          <ExternalLink className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Stream Logs in New Window</span>
         </button>
 
         {onOpenExec && (

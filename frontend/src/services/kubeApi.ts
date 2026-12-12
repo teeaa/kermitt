@@ -22,16 +22,138 @@ export interface ResourceChangeEvent {
 // Helper to resolve active Wails IPC bridge
 const getBridge = () => {
   if (typeof window !== "undefined") {
-    const go = (window as any).go?.ipc;
-    if (go?.KubeBridge) return KubeBridge;
+    return KubeBridge;
   }
   return null;
 };
 
 // Helper to detect if running within the Wails desktop WebView environment
 const isWailsEnvironment = (): boolean => {
-  return getBridge() !== null;
+  return typeof window !== "undefined";
 };
+
+// ============================================================================
+// Centralized Lossless Log Stream Dispatcher
+// Buffers early events emitted while StartLogStream is in-flight so no initial
+// tail lines are lost between backend stream start and frontend subscription.
+// ============================================================================
+
+type LogStreamHandlers = {
+  onLine: (payload: LogPayload) => void;
+  onEnd?: (reason: string, streamId?: string) => void;
+  onError?: (err: any, streamId?: string) => void;
+};
+
+type BufferedLogStreamEvent =
+  | { kind: "line"; payload: LogPayload }
+  | { kind: "end"; reason: string }
+  | { kind: "error"; err: any };
+
+const logStreamSubscribers = new Map<string, Set<LogStreamHandlers>>();
+const earlyLogEventBuffer = new Map<string, BufferedLogStreamEvent[]>();
+let pendingLogStreamStarts = 0;
+let globalLogDispatcherUnsubs: (() => void)[] | null = null;
+
+function ensureGlobalLogDispatcher() {
+  if (globalLogDispatcherUnsubs || !isWailsEnvironment()) return;
+
+  const pushEarly = (streamId: string, ev: BufferedLogStreamEvent) => {
+    if (pendingLogStreamStarts <= 0) return;
+    let buf = earlyLogEventBuffer.get(streamId);
+    if (!buf) {
+      buf = [];
+      earlyLogEventBuffer.set(streamId, buf);
+    }
+    buf.push(ev);
+  };
+
+  const unsubs: (() => void)[] = [];
+
+  unsubs.push(
+    EventsOn("k8s:log:data", (data: any) => {
+      const payload = data as LogPayload;
+      if (!payload || !payload.streamId) return;
+      const handlers = logStreamSubscribers.get(payload.streamId);
+      if (handlers && handlers.size > 0) {
+        handlers.forEach((h) => h.onLine(payload));
+      } else {
+        pushEarly(payload.streamId, { kind: "line", payload });
+      }
+    })
+  );
+
+  unsubs.push(
+    EventsOn("k8s:log:end", (data: any) => {
+      const streamId = data?.streamId;
+      if (!streamId) return;
+      const reason = data?.reason || "ended";
+      const handlers = logStreamSubscribers.get(streamId);
+      if (handlers && handlers.size > 0) {
+        handlers.forEach((h) => h.onEnd?.(reason, streamId));
+      } else {
+        pushEarly(streamId, { kind: "end", reason });
+      }
+    })
+  );
+
+  unsubs.push(
+    EventsOn("k8s:log:error", (data: any) => {
+      const streamId = data?.streamId;
+      if (!streamId) return;
+      const rawErr = data?.error;
+      const errMsg =
+        typeof rawErr === "string"
+          ? rawErr
+          : rawErr?.details || rawErr?.message || data?.message || "Stream encountered an error";
+      const errObj = { error: errMsg, message: errMsg };
+      const handlers = logStreamSubscribers.get(streamId);
+      if (handlers && handlers.size > 0) {
+        handlers.forEach((h) => h.onError?.(errObj, streamId));
+      } else {
+        pushEarly(streamId, { kind: "error", err: errObj });
+      }
+    })
+  );
+
+  globalLogDispatcherUnsubs = unsubs;
+}
+
+function maybeTeardownGlobalLogDispatcher() {
+  if (
+    logStreamSubscribers.size === 0 &&
+    pendingLogStreamStarts === 0 &&
+    globalLogDispatcherUnsubs
+  ) {
+    globalLogDispatcherUnsubs.forEach((unsub) => unsub());
+    globalLogDispatcherUnsubs = null;
+    earlyLogEventBuffer.clear();
+  }
+}
+
+function registerLogStreamHandlers(
+  streamId: string,
+  handlers: LogStreamHandlers
+): () => void {
+  ensureGlobalLogDispatcher();
+  let set = logStreamSubscribers.get(streamId);
+  if (!set) {
+    set = new Set();
+    logStreamSubscribers.set(streamId, set);
+  }
+  set.add(handlers);
+
+  return () => {
+    const existing = logStreamSubscribers.get(streamId);
+    if (existing) {
+      existing.delete(handlers);
+      if (existing.size === 0) {
+        logStreamSubscribers.delete(streamId);
+      }
+    }
+    earlyLogEventBuffer.delete(streamId);
+    maybeTeardownGlobalLogDispatcher();
+  };
+}
 
 // ============================================================================
 // Service API Layer (Live Backend IPC)
@@ -357,39 +479,62 @@ export const kubeApi = {
   },
 
   /**
+   * Starts a log stream and subscribes to it atomically without losing any
+   * initial lines emitted before StartLogStream resolves over IPC.
+   */
+  startAndSubscribeLogStream: async (
+    req: ipc.LogStreamRequest,
+    onLine: (payload: LogPayload) => void,
+    onEnd?: (reason: string, streamId?: string) => void,
+    onError?: (err: any, streamId?: string) => void
+  ): Promise<{ streamId: string; unsubscribe: () => void }> => {
+    ensureGlobalLogDispatcher();
+    pendingLogStreamStarts++;
+
+    try {
+      const streamId = await kubeApi.startLogStream(req);
+      if (!streamId) {
+        throw new Error(`Failed to initialize stream session for ${req.podName}`);
+      }
+
+      const handlers: LogStreamHandlers = { onLine, onEnd, onError };
+      const unsubscribe = registerLogStreamHandlers(streamId, handlers);
+
+      const buffered = earlyLogEventBuffer.get(streamId);
+      if (buffered && buffered.length > 0) {
+        earlyLogEventBuffer.delete(streamId);
+        for (const ev of buffered) {
+          if (ev.kind === "line") {
+            handlers.onLine(ev.payload);
+          } else if (ev.kind === "end") {
+            handlers.onEnd?.(ev.reason, streamId);
+          } else if (ev.kind === "error") {
+            handlers.onError?.(ev.err, streamId);
+          }
+        }
+      }
+
+      return { streamId, unsubscribe };
+    } finally {
+      pendingLogStreamStarts = Math.max(0, pendingLogStreamStarts - 1);
+      if (pendingLogStreamStarts === 0) {
+        earlyLogEventBuffer.clear();
+      }
+      maybeTeardownGlobalLogDispatcher();
+    }
+  },
+
+  /**
    * Subscribes to a specific log stream by stream ID
    */
   subscribeToStream: (
     streamId: string,
     onLine: (payload: LogPayload) => void,
-    onEnd?: (reason: string) => void,
-    onError?: (err: any) => void
+    onEnd?: (reason: string, streamId?: string) => void,
+    onError?: (err: any, streamId?: string) => void
   ): (() => void) => {
     if (isWailsEnvironment()) {
-      const eventName = `k8s:log:${streamId}`;
-      const endEventName = `k8s:log:end:${streamId}`;
-      const errorEventName = `k8s:log:error:${streamId}`;
-
-      const unsubs: (() => void)[] = [];
-      unsubs.push(EventsOn(eventName, (data: any) => {
-        onLine(data as LogPayload);
-      }));
-
-      if (onEnd) {
-        unsubs.push(EventsOn(endEventName, (data: any) => {
-          onEnd(data?.reason || "ended");
-        }));
-      }
-
-      if (onError) {
-        unsubs.push(EventsOn(errorEventName, (data: any) => {
-          onError(data);
-        }));
-      }
-
-      return () => {
-        unsubs.forEach(unsub => unsub());
-      };
+      return registerLogStreamHandlers(streamId, { onLine, onEnd, onError });
     }
     return () => {};
   },
@@ -747,7 +892,7 @@ export const kubeApi = {
       const bridge = getBridge();
       if (!bridge) return {};
       const res = await bridge.GetConfigMapData(namespace, name);
-      return res || {};
+      return (res as Record<string, string>) || {};
     } catch (err) {
       console.error("[IPC-ERR] GetConfigMapData failed:", err);
       throw err;
@@ -766,7 +911,7 @@ export const kubeApi = {
       const bridge = getBridge();
       if (!bridge) return {};
       const res = await bridge.GetSecretData(namespace, name);
-      return res || {};
+      return (res as Record<string, string>) || {};
     } catch (err) {
       console.error("[IPC-ERR] GetSecretData failed:", err);
       throw err;

@@ -49,4 +49,4 @@ Download from https://wails.io/
 
 ### Running the dev version
 
-This is as simple as running `wails dev` in the repository root.
+This is as simple as running `wails3 dev` in the repository root.

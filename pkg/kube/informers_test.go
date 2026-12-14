@@ -91,3 +91,45 @@ func TestInformerManager_NilClientset(t *testing.T) {
 	im.Stop()
 	im.UpdateClientset(nil)
 }
+
+func TestInformerManager_PauseResume(t *testing.T) {
+	fakeClient := fake.NewSimpleClientset()
+	im := NewInformerManager(fakeClient, nil)
+
+	// Start then pause -> should stop running while retaining desired state.
+	im.Start()
+	if !im.IsRunning() {
+		t.Fatal("expected InformerManager to be running after Start")
+	}
+
+	im.Pause()
+	if im.IsRunning() {
+		t.Fatal("expected InformerManager not to be running while paused")
+	}
+	if !im.IsPaused() {
+		t.Fatal("expected InformerManager to report paused")
+	}
+
+	// Calling Start while paused should stay paused.
+	im.Start()
+	if im.IsRunning() {
+		t.Fatal("expected Start while paused to remain paused")
+	}
+
+	// Resume should restart automatically.
+	im.Resume()
+	if !im.IsRunning() {
+		t.Fatal("expected InformerManager to be running after Resume")
+	}
+	if im.IsPaused() {
+		t.Fatal("expected InformerManager not to be paused after Resume")
+	}
+
+	// Pause when stopped should not start upon Resume.
+	im.Stop()
+	im.Pause()
+	im.Resume()
+	if im.IsRunning() {
+		t.Fatal("expected stopped InformerManager not to start on Resume")
+	}
+}

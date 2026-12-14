@@ -4,25 +4,75 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
+	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 // App struct
 type App struct {
-	ctx          context.Context
-	kubeBridge   *ipc.KubeBridge
-	notifier     *notifications.NotificationService
-	logWindowSeq atomic.Uint64
+	ctx            context.Context
+	kubeBridge     *ipc.KubeBridge
+	clientManager  *kube.ClientManager
+	notifier       *notifications.NotificationService
+	logWindowSeq   atomic.Uint64
+	focusMu        sync.Mutex
+	focusedWindows map[string]struct{}
 }
 
 // NewApp creates a new App application struct
 func NewApp() *App {
-	return &App{}
+	return &App{
+		focusedWindows: make(map[string]struct{}),
+	}
+}
+
+// SetClientManager attaches the live Kubernetes ClientManager instance.
+//
+//wails:ignore
+func (a *App) SetClientManager(cm *kube.ClientManager) {
+	a.clientManager = cm
+}
+
+// TrackWindowFocus hooks WindowFocus, WindowLostFocus, and WindowClosing on non-macOS
+// platforms so ClientManager knows when any Kermitt window has OS focus.
+//
+//wails:ignore
+func (a *App) TrackWindowFocus(win *application.WebviewWindow) {
+	if win == nil || runtime.GOOS == "darwin" {
+		return
+	}
+	name := win.Name()
+	win.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
+		a.focusMu.Lock()
+		if a.focusedWindows == nil {
+			a.focusedWindows = make(map[string]struct{})
+		}
+		a.focusedWindows[name] = struct{}{}
+		focused := len(a.focusedWindows) > 0
+		a.focusMu.Unlock()
+		if a.clientManager != nil {
+			a.clientManager.SetAppFocused(focused)
+		}
+	})
+	removeFocus := func(_ *application.WindowEvent) {
+		a.focusMu.Lock()
+		delete(a.focusedWindows, name)
+		focused := len(a.focusedWindows) > 0
+		a.focusMu.Unlock()
+		if a.clientManager != nil {
+			a.clientManager.SetAppFocused(focused)
+		}
+	}
+	win.OnWindowEvent(events.Common.WindowLostFocus, removeFocus)
+	win.OnWindowEvent(events.Common.WindowClosing, removeFocus)
 }
 
 // SetKubeBridge attaches the live KubeBridge instance.
@@ -138,6 +188,7 @@ func (a *App) OpenLogWindow(streamID, podName, namespace, containerName string) 
 	}
 
 	logWin := app.Window.NewWithOptions(opts)
+	a.TrackWindowFocus(logWin)
 	logWin.Show()
 	logWin.Focus()
 	return nil

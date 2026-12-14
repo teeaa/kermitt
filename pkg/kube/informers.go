@@ -23,12 +23,14 @@ type ResourceChangeEvent struct {
 // InformerManager manages client-go SharedInformerFactory, registers event handlers
 // for real-time resource synchronization, and dispatches debounced cluster refresh events.
 type InformerManager struct {
-	mu        sync.Mutex
-	clientset kubernetes.Interface
-	emitter   func(eventName string, optionalData ...interface{})
-	stopCh    chan struct{}
-	refreshCh chan struct{}
-	running   bool
+	mu             sync.Mutex
+	clientset      kubernetes.Interface
+	emitter        func(eventName string, optionalData ...interface{})
+	stopCh         chan struct{}
+	refreshCh      chan struct{}
+	running        bool
+	desiredRunning bool
+	paused         bool
 }
 
 // NewInformerManager creates a new InformerManager.
@@ -40,11 +42,21 @@ func NewInformerManager(clientset kubernetes.Interface, emitter func(eventName s
 }
 
 // Start initializes informers for pods and namespaces, launching background watch goroutines
-// and the throttled cluster refresh debouncer.
+// and the throttled cluster refresh debouncer. If the manager is currently paused (e.g. while
+// the computer is asleep or auth is paused), it records the intent and starts upon Resume().
 func (im *InformerManager) Start() {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 
+	im.desiredRunning = true
+	if im.paused {
+		slog.Debug("[INFORMER] Start deferred while InformerManager is paused")
+		return
+	}
+	im.startLocked()
+}
+
+func (im *InformerManager) startLocked() {
 	if im.running {
 		return
 	}
@@ -177,6 +189,11 @@ func (im *InformerManager) Stop() {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 
+	im.desiredRunning = false
+	im.stopLocked()
+}
+
+func (im *InformerManager) stopLocked() {
 	if !im.running {
 		return
 	}
@@ -189,14 +206,65 @@ func (im *InformerManager) Stop() {
 	slog.Info("[INFORMER] Stopped SharedInformerFactory")
 }
 
-// UpdateClientset swaps the clientset, restarting informers if currently running.
-func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface) {
-	im.Stop()
+// Pause temporarily halts running informers (e.g. during system sleep or paused auth)
+// without losing track of whether informers should restart when Resume is called.
+func (im *InformerManager) Pause() {
 	im.mu.Lock()
+	defer im.mu.Unlock()
+
+	if im.paused {
+		return
+	}
+	im.paused = true
+	if im.running {
+		im.stopLocked()
+		slog.Info("[INFORMER] Paused SharedInformerFactory")
+	}
+}
+
+// Resume restarts informers if they were previously started and are currently paused.
+func (im *InformerManager) Resume() {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+
+	if !im.paused {
+		return
+	}
+	im.paused = false
+	if im.desiredRunning && im.clientset != nil {
+		slog.Info("[INFORMER] Resuming SharedInformerFactory")
+		im.startLocked()
+	}
+}
+
+// IsRunning reports whether informers are currently active.
+func (im *InformerManager) IsRunning() bool {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	return im.running
+}
+
+// IsPaused reports whether informers are currently paused.
+func (im *InformerManager) IsPaused() bool {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	return im.paused
+}
+
+// UpdateClientset swaps the clientset, restarting informers if not paused.
+func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface) {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+
+	im.stopLocked()
 	im.clientset = newClientset
-	im.mu.Unlock()
 	if newClientset != nil {
-		im.Start()
+		im.desiredRunning = true
+		if !im.paused {
+			im.startLocked()
+		}
+	} else {
+		im.desiredRunning = false
 	}
 }
 

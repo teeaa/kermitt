@@ -2,16 +2,21 @@ package kube
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/pkg/apis/clientauthentication"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/client-go/transport"
 	metricsv1beta1 "k8s.io/metrics/pkg/client/clientset/versioned"
 )
 
@@ -28,6 +33,11 @@ type ClientManager struct {
 	rawConfig          clientcmdapi.Config
 	currentContext     string
 	activeNamespace    string
+
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	authGate        *AuthGate
+	execAuth        *GuardedExecAuthenticator
 }
 
 // NewClientManager initializes a new ClientManager, discovering kubeconfig files from
@@ -36,10 +46,14 @@ func NewClientManager() (*ClientManager, error) {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	configOverrides := &clientcmd.ConfigOverrides{}
 	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides)
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 
 	cm := &ClientManager{
-		loadingRules: loadingRules,
-		clientConfig: clientConfig,
+		loadingRules:    loadingRules,
+		clientConfig:    clientConfig,
+		lifecycleCtx:    lifecycleCtx,
+		lifecycleCancel: lifecycleCancel,
+		authGate:        NewAuthGate(),
 	}
 
 	// Discover and load kubeconfig
@@ -92,33 +106,184 @@ func (cm *ClientManager) buildClientsetLocked(contextName string) error {
 	// Apply a sensible timeout to prevent hanging UI on unreachable networks
 	restConfig.Timeout = 10 * time.Second
 
-	clientset, err := kubernetes.NewForConfig(restConfig)
-	if err != nil {
-		return fmt.Errorf("failed to instantiate kubernetes.Clientset: %w", err)
+	// Retire any previous context's exec authenticator and reset per-context auth state.
+	if cm.execAuth != nil {
+		cm.execAuth.Close()
+		cm.execAuth = nil
+	}
+	if cm.authGate != nil {
+		cm.authGate.Reset()
 	}
 
-	// Disable HTTP client timeout for streaming operations (logs, port-forward)
-	streamConfig := rest.CopyConfig(restConfig)
-	streamConfig.Timeout = 0
-	streamingClientset, err := kubernetes.NewForConfig(streamConfig)
+	effectiveConfig, clientset, streamingClientset, metricsClientset, execAuth, err := cm.buildClientsetsForConfig(restConfig)
 	if err != nil {
-		return fmt.Errorf("failed to instantiate streaming kubernetes.Clientset: %w", err)
+		return err
 	}
 
 	cm.clientConfig = clientConfig
-	cm.restConfig = restConfig
+	cm.restConfig = effectiveConfig
 	cm.clientset = clientset
 	cm.streamingClientset = streamingClientset
-
-	// Initialize metrics clientset if supported by cluster
-	metricsClientset, err := metricsv1beta1.NewForConfig(restConfig)
-	if err != nil {
-		slog.Warn("[METRICS] Failed to instantiate metrics clientset", "error", err)
-	}
 	cm.metricsClientset = metricsClientset
+	cm.execAuth = execAuth
 
 	cm.currentContext = contextName
 	return nil
+}
+
+// buildClientsetsForConfig wraps Kubernetes transports with AuthGate / GuardedExecAuthenticator
+// so that interactive credential plugins (e.g. AWS SSO / EKS) never open duplicate browser tabs
+// or retry while the system is asleep or unfocused.
+func (cm *ClientManager) buildClientsetsForConfig(restConfig *rest.Config) (
+	*rest.Config,
+	*kubernetes.Clientset,
+	*kubernetes.Clientset,
+	*metricsv1beta1.Clientset,
+	*GuardedExecAuthenticator,
+	error,
+) {
+	var (
+		effectiveConfig *rest.Config
+		execAuth        *GuardedExecAuthenticator
+		rt              http.RoundTripper
+	)
+
+	usesExecAuth := restConfig.ExecProvider != nil &&
+		restConfig.BearerToken == "" &&
+		restConfig.Username == "" &&
+		len(restConfig.CertData) == 0 &&
+		restConfig.CertFile == ""
+
+	if usesExecAuth {
+		var cluster *clientauthentication.Cluster
+		if restConfig.ExecProvider.ProvideClusterInfo {
+			var err error
+			cluster, err = rest.ConfigToExecCluster(restConfig)
+			if err != nil {
+				return nil, nil, nil, nil, nil, fmt.Errorf("failed to build exec cluster info: %w", err)
+			}
+		}
+
+		var err error
+		execAuth, err = NewGuardedExecAuthenticator(cm.lifecycleCtx, restConfig.ExecProvider, cluster, cm.authGate)
+		if err != nil {
+			return nil, nil, nil, nil, nil, fmt.Errorf("failed to instantiate guarded exec authenticator: %w", err)
+		}
+
+		effectiveConfig = rest.CopyConfig(restConfig)
+		effectiveConfig.ExecProvider = nil
+		effectiveConfig.Wrap(execAuth.WrapTransport)
+
+		tcfg, err := effectiveConfig.TransportConfig()
+		if err != nil {
+			execAuth.Close()
+			return nil, nil, nil, nil, nil, fmt.Errorf("failed to build transport config: %w", err)
+		}
+		if !tcfg.HasCertCallback() {
+			tcfg.TLS.GetCertHolder = &transport.GetCertHolder{GetCert: execAuth.GetClientCert}
+		}
+		rt, err = transport.New(tcfg)
+		if err != nil {
+			execAuth.Close()
+			return nil, nil, nil, nil, nil, fmt.Errorf("failed to build HTTP transport: %w", err)
+		}
+	} else {
+		effectiveConfig = rest.CopyConfig(restConfig)
+		baseClient, err := rest.HTTPClientFor(effectiveConfig)
+		if err != nil {
+			return nil, nil, nil, nil, nil, fmt.Errorf("failed to build HTTP client: %w", err)
+		}
+		baseRT := baseClient.Transport
+		if baseRT == nil {
+			baseRT = http.DefaultTransport
+		}
+		rt = newAuthGateRoundTripper(baseRT, cm.authGate, effectiveConfig.AuthProvider != nil)
+	}
+
+	httpClient := &http.Client{
+		Transport: rt,
+		Timeout:   effectiveConfig.Timeout,
+	}
+	clientset, err := kubernetes.NewForConfigAndClient(effectiveConfig, httpClient)
+	if err != nil {
+		if execAuth != nil {
+			execAuth.Close()
+		}
+		return nil, nil, nil, nil, nil, fmt.Errorf("failed to instantiate kubernetes.Clientset: %w", err)
+	}
+
+	// Disable HTTP client timeout for streaming operations (logs, port-forward)
+	streamConfig := rest.CopyConfig(effectiveConfig)
+	streamConfig.Timeout = 0
+	streamHTTPClient := &http.Client{
+		Transport: rt,
+		Timeout:   0,
+	}
+	streamingClientset, err := kubernetes.NewForConfigAndClient(streamConfig, streamHTTPClient)
+	if err != nil {
+		if execAuth != nil {
+			execAuth.Close()
+		}
+		return nil, nil, nil, nil, nil, fmt.Errorf("failed to instantiate streaming kubernetes.Clientset: %w", err)
+	}
+
+	// Initialize metrics clientset if supported by cluster
+	metricsClientset, err := metricsv1beta1.NewForConfigAndClient(effectiveConfig, httpClient)
+	if err != nil {
+		slog.Warn("[METRICS] Failed to instantiate metrics clientset", "error", err)
+	}
+
+	return effectiveConfig, clientset, streamingClientset, metricsClientset, execAuth, nil
+}
+
+// AuthGate returns the ClientManager's authentication lifecycle gate.
+func (cm *ClientManager) AuthGate() *AuthGate {
+	return cm.authGate
+}
+
+// SetAppFocused notifies the auth gate whether the desktop application currently has focus.
+func (cm *ClientManager) SetAppFocused(focused bool) {
+	if cm.authGate != nil {
+		cm.authGate.SetFocused(focused)
+	}
+}
+
+// SetSystemAsleep notifies the auth gate whether the computer is entering or waking from sleep.
+func (cm *ClientManager) SetSystemAsleep(asleep bool) {
+	if cm.authGate != nil {
+		cm.authGate.SetSystemAsleep(asleep)
+	}
+}
+
+// SetScreenAsleep notifies the auth gate whether the display/screen is asleep or locked.
+func (cm *ClientManager) SetScreenAsleep(asleep bool) {
+	if cm.authGate != nil {
+		cm.authGate.SetScreenAsleep(asleep)
+	}
+}
+
+// AllowAuthRetry allows an explicit user-triggered refresh to retry authentication when focused and awake.
+func (cm *ClientManager) AllowAuthRetry() bool {
+	if cm.authGate == nil {
+		return false
+	}
+	return cm.authGate.AllowManualRetry()
+}
+
+// Close terminates any in-flight exec authentication child processes and releases resources.
+func (cm *ClientManager) Close() {
+	cm.mu.Lock()
+	execAuth := cm.execAuth
+	cm.execAuth = nil
+	cancel := cm.lifecycleCancel
+	cm.mu.Unlock()
+
+	if execAuth != nil {
+		execAuth.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // SwitchContext updates the active Kubernetes context, rebuilds the Clientset,
@@ -343,36 +508,20 @@ func (cm *ClientManager) GetHealthDetails(ctx context.Context) (endpoint string,
 		authIdentity = "default"
 	}
 
-	// Ping cluster and measure round-trip latency via discovery
+	// Ping cluster and measure round-trip latency via context-aware discovery request
 	start := time.Now()
 	timeoutCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	type verResult struct {
-		verInfo interface{ String() string }
-		gitVer  string
-		err     error
+	rawBody, reqErr := clientset.Discovery().RESTClient().Get().AbsPath("/version").Do(timeoutCtx).Raw()
+	latencyMs = time.Since(start).Milliseconds()
+	if reqErr != nil {
+		return endpoint, "", latencyMs, authIdentity, reqErr
 	}
-	ch := make(chan verResult, 1)
 
-	go func() {
-		info, err := clientset.Discovery().ServerVersion()
-		gitVer := ""
-		if info != nil {
-			gitVer = info.GitVersion
-		}
-		ch <- verResult{verInfo: info, gitVer: gitVer, err: err}
-	}()
-
-	select {
-	case res := <-ch:
-		latencyMs = time.Since(start).Milliseconds()
-		if res.err != nil {
-			return endpoint, "", latencyMs, authIdentity, res.err
-		}
-		return endpoint, res.gitVer, latencyMs, authIdentity, nil
-	case <-timeoutCtx.Done():
-		latencyMs = time.Since(start).Milliseconds()
-		return endpoint, "", latencyMs, authIdentity, timeoutCtx.Err()
+	var verInfo version.Info
+	if unmarshalErr := json.Unmarshal(rawBody, &verInfo); unmarshalErr != nil {
+		return endpoint, "", latencyMs, authIdentity, unmarshalErr
 	}
+	return endpoint, verInfo.GitVersion, latencyMs, authIdentity, nil
 }

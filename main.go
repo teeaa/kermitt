@@ -82,6 +82,8 @@ func main() {
 
 	// Initialize live IPC bridge
 	kubeBridge := ipc.NewKubeBridge(clientMgr)
+	defer kubeBridge.Close()
+	appService.SetClientManager(clientMgr)
 	appService.SetKubeBridge(kubeBridge)
 
 	// Initialize native notification service
@@ -127,6 +129,49 @@ func main() {
 			saveWindowSize(w, h)
 		}
 	})
+
+	// ========================================================================
+	// OS Sleep / Wake & App Focus Lifecycle Tracking (Auth Gate Protection)
+	// ========================================================================
+	if clientMgr != nil {
+		app.Event.OnApplicationEvent(events.Common.SystemWillSleep, func(_ *application.ApplicationEvent) {
+			slog.Info("[LIFECYCLE] System entering sleep; pausing auth and background polling")
+			clientMgr.SetSystemAsleep(true)
+		})
+		app.Event.OnApplicationEvent(events.Common.SystemDidWake, func(_ *application.ApplicationEvent) {
+			slog.Info("[LIFECYCLE] System woke from sleep")
+			clientMgr.SetSystemAsleep(false)
+		})
+		app.Event.OnApplicationEvent(events.Common.ScreenLocked, func(_ *application.ApplicationEvent) {
+			slog.Info("[LIFECYCLE] Screen locked; pausing auth and background polling")
+			clientMgr.SetScreenAsleep(true)
+		})
+		app.Event.OnApplicationEvent(events.Common.ScreenUnlocked, func(_ *application.ApplicationEvent) {
+			slog.Info("[LIFECYCLE] Screen unlocked")
+			clientMgr.SetScreenAsleep(false)
+		})
+
+		if runtime.GOOS == "darwin" {
+			app.Event.OnApplicationEvent(events.Mac.ApplicationScreensDidSleep, func(_ *application.ApplicationEvent) {
+				slog.Info("[LIFECYCLE] macOS display went to sleep; pausing auth and background polling")
+				clientMgr.SetScreenAsleep(true)
+			})
+			app.Event.OnApplicationEvent(events.Mac.ApplicationScreensDidWake, func(_ *application.ApplicationEvent) {
+				slog.Info("[LIFECYCLE] macOS display woke")
+				clientMgr.SetScreenAsleep(false)
+			})
+			app.Event.OnApplicationEvent(events.Mac.ApplicationDidBecomeActive, func(_ *application.ApplicationEvent) {
+				slog.Debug("[LIFECYCLE] Application became active (focused)")
+				clientMgr.SetAppFocused(true)
+			})
+			app.Event.OnApplicationEvent(events.Mac.ApplicationDidResignActive, func(_ *application.ApplicationEvent) {
+				slog.Debug("[LIFECYCLE] Application resigned active (unfocused)")
+				clientMgr.SetAppFocused(false)
+			})
+		} else {
+			appService.TrackWindowFocus(mainWindow)
+		}
+	}
 
 	// ========================================================================
 	// Native Application Menu

@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -75,7 +76,53 @@ func NewKubeBridge(cm *kube.ClientManager, emitter ...EventEmitter) *KubeBridge 
 		b.emit(eventName, optionalData...)
 	}, b.informerManager, cache)
 
+	if cm != nil && cm.AuthGate() != nil {
+		cm.AuthGate().SetCallbacks(
+			func(paused bool) {
+				if b.informerManager == nil {
+					return
+				}
+				if paused {
+					slog.Info("[AUTH] Pausing background cluster informers")
+					b.informerManager.Pause()
+				} else {
+					slog.Info("[AUTH] Resuming background cluster informers")
+					b.informerManager.Resume()
+				}
+			},
+			func() {
+				slog.Info("[AUTH] App regained focus/woke after paused auth; triggering single refresh")
+				b.emit(EventClusterRefresh, nil)
+			},
+			func() {
+				slog.Info("[AUTH] Authentication completed; refreshing cluster state")
+				if b.informerManager != nil {
+					b.informerManager.Resume()
+				}
+				b.emit(EventClusterRefresh, nil)
+			},
+		)
+	}
+
 	return b
+}
+
+// Close gracefully stops informers, active streams, exec sessions, and any in-flight auth commands.
+//
+//wails:ignore
+func (b *KubeBridge) Close() {
+	if b.informerManager != nil {
+		b.informerManager.Stop()
+	}
+	if b.logManager != nil {
+		b.logManager.StopAll()
+	}
+	if b.execManager != nil {
+		b.execManager.StopAll()
+	}
+	if b.clientManager != nil {
+		b.clientManager.Close()
+	}
 }
 
 // SetWailsContext stores the Wails application context on the bridge instance and logger.
@@ -521,6 +568,14 @@ func (b *KubeBridge) GetPods(namespace string) ([]PodSummary, error) {
 
 	podList, err := clientset.CoreV1().Pods(targetNs).List(listCtx, metav1.ListOptions{})
 	if err != nil {
+		if errors.Is(err, kube.ErrAuthInProgress) {
+			slog.Info("GetPods skipped: authentication already in progress", "namespace", targetNs, "context", activeCtx)
+			return make([]PodSummary, 0), NewAppError(ErrCodeInternalError, "Authentication in progress — finish signing in via your browser", err.Error(), true)
+		}
+		if errors.Is(err, kube.ErrAuthPaused) {
+			slog.Info("GetPods skipped: authentication paused until app is awake and focused", "namespace", targetNs, "context", activeCtx)
+			return make([]PodSummary, 0), NewAppError(ErrCodeInternalError, "Authentication paused — focus Kermitt to retry signing in", err.Error(), true)
+		}
 		slog.Error("GetPods failed: kubernetes API error during Pods.List", "namespace", targetNs, "context", activeCtx, "error", err)
 		if apierrors.IsForbidden(err) {
 			return make([]PodSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing pods in namespace %q", namespace), err.Error(), false)
@@ -992,8 +1047,16 @@ func (b *KubeBridge) GetClusterHealthInfo() (ClusterHealthInfo, error) {
 	errMsg := ""
 	if err != nil {
 		status = "disconnected"
-		errMsg = err.Error()
-		slog.Warn("GetClusterHealthInfo: cluster health check not available or failed", "error", err)
+		if errors.Is(err, kube.ErrAuthInProgress) {
+			errMsg = "Authentication in progress — finish signing in via your browser"
+			slog.Info("GetClusterHealthInfo: authentication already in progress")
+		} else if errors.Is(err, kube.ErrAuthPaused) {
+			errMsg = "Authentication paused until Kermitt regains focus"
+			slog.Info("GetClusterHealthInfo: authentication paused")
+		} else {
+			errMsg = err.Error()
+			slog.Warn("GetClusterHealthInfo: cluster health check not available or failed", "error", err)
+		}
 	}
 
 	slog.Info("GetClusterHealthInfo returned", "status", status, "endpoint", endpoint)

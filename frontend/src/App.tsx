@@ -681,6 +681,9 @@ export function App() {
     if (!activeContext) return;
 
     const unsubRefresh = kubeApi.subscribeToClusterRefresh(() => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
       refreshPods();
       refreshClusterConfigCounts();
       fetchWorkloadCounts();
@@ -689,6 +692,9 @@ export function App() {
     });
 
     const unsubResource = kubeApi.subscribeToResourceChanges((event) => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
       if (event.resourceType === "namespace") {
         kubeApi.getNamespaces().then((list) => setNamespaces(Array.isArray(list) ? list : [])).catch(() => {});
       }

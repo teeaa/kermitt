@@ -7,9 +7,6 @@ import {
   Check,
   CheckCircle2,
   AlertCircle,
-  Clock,
-  Briefcase,
-  CalendarClock,
 } from "lucide-react";
 import { JobItem, CronJobItem } from "./JobsView";
 
@@ -202,23 +199,18 @@ status:
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
-          <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-lg bg-cyan-950/80 border border-cyan-800/80 flex items-center justify-center text-cyan-400">
-              {isJob ? <Briefcase className="w-5 h-5" /> : <CalendarClock className="w-5 h-5" />}
+          <div>
+            <div className="flex items-center space-x-2">
+              <h2 className="text-sm font-semibold text-slate-100 font-mono">
+                {item.name}
+              </h2>
+              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">
+                {item.namespace}
+              </span>
             </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-sm font-semibold text-slate-100 font-mono">
-                  {item.name}
-                </h2>
-                <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">
-                  {item.namespace}
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                {isJob ? "Kubernetes Batch Job" : "Kubernetes CronJob"}
-              </p>
-            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              {isJob ? "Job" : "CronJob"}
+            </p>
           </div>
 
           <div className="flex items-center space-x-2">
@@ -309,9 +301,8 @@ status:
                       <span className="font-semibold text-slate-200 font-sans text-xs">
                         {evt.reason}
                       </span>
-                      <span className="text-[10px] text-slate-500 font-sans flex items-center space-x-1">
-                        <Clock className="w-3 h-3" />
-                        <span>{evt.age}</span>
+                      <span className="text-[10px] text-slate-500 font-sans">
+                        {evt.age}
                       </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-slate-400 break-words">

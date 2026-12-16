@@ -120,7 +120,7 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
         >
           {selectedPods && selectedPods.length > 1 ? `${selectedPods.length} Pods Selected` : pod.name}
         </span>
-        <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 font-mono flex-shrink-0">
+        <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono flex-shrink-0">
           {selectedPods && selectedPods.length > 1 ? `${selectedPods.length} pods` : pod.namespace}
         </span>
       </div>

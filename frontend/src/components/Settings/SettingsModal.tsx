@@ -10,15 +10,10 @@ import {
   ArrowUp,
   ArrowDown,
   RotateCcw,
-  Sparkles,
   AlertTriangle,
-  Terminal,
   Minus,
   Plus,
   Bell,
-  Volume2,
-  AppWindow,
-  Radio,
 } from "lucide-react";
 import { useAlertSettings } from "../../hooks/useAlertSettings";
 import { useTheme, ThemeMode, ThemePreset } from "../../hooks/useTheme";
@@ -94,20 +89,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
-          <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">Settings</h2>
-              <p className="text-[11px] text-slate-400">
-                Customize appearance, theme palettes, and container quick tools
-              </p>
-            </div>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-100">Settings</h2>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close settings"
             className="text-slate-400 hover:text-slate-200 p-1 rounded-md transition-colors"
           >
             <X className="w-4 h-4" />
@@ -178,7 +164,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => setMode(m.id)}
-                        className={`flex items-center justify-center space-x-2 py-2.5 px-3 rounded-lg border text-xs font-medium transition-all ${
+                        className={`flex items-center justify-center space-x-2 py-2.5 px-3 rounded-lg border text-xs font-medium transition-colors duration-150 ${
                           isSelected
                             ? "bg-cyan-950/60 border-cyan-400 text-cyan-300 shadow-sm ring-1 ring-cyan-500/30"
                             : "bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
@@ -194,17 +180,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Table Display Density */}
               <div>
-                <label className="block text-xs font-semibold text-slate-200 mb-1">
-                  Table Display Density
+                <label className="block text-xs font-semibold text-slate-200 mb-2">
+                  Table density
                 </label>
-                <p className="text-[11px] text-slate-400 mb-2">
-                  Adjust row height and spacing across workload and resource tables
-                </p>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setDensity("comfortable")}
-                    className={`p-3 rounded-lg border text-left transition-all ${
+                    className={`p-3 rounded-lg border text-left transition-colors duration-150 ${
                       density === "comfortable"
                         ? "bg-cyan-950/60 border-cyan-400 text-cyan-300 ring-1 ring-cyan-500/30"
                         : "bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
@@ -217,13 +200,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )}
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      Standard spacing (h-11) for balanced readability and comfortable clicking
+                      Standard row height
                     </p>
                   </button>
                   <button
                     type="button"
                     onClick={() => setDensity("compact")}
-                    className={`p-3 rounded-lg border text-left transition-all ${
+                    className={`p-3 rounded-lg border text-left transition-colors duration-150 ${
                       density === "compact"
                         ? "bg-cyan-950/60 border-cyan-400 text-cyan-300 ring-1 ring-cyan-500/30"
                         : "bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
@@ -236,7 +219,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       )}
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      Condensed rows (h-8) maximized for high-density pod inspection
+                      Condensed rows to fit more items
                     </p>
                   </button>
                 </div>
@@ -245,7 +228,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Developer Color Palettes */}
               <div>
                 <label className="block text-xs font-semibold text-slate-200 mb-2">
-                  Developer Color Theme
+                  Color theme
                 </label>
                 <div className="space-y-2">
                   {presets.map((p) => {
@@ -255,7 +238,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         key={p.id}
                         type="button"
                         onClick={() => setPreset(p.id)}
-                        className={`w-full p-3 rounded-lg border text-left flex items-center justify-between transition-all ${
+                        className={`w-full p-3 rounded-lg border text-left flex items-center justify-between transition-colors duration-150 ${
                           isSelected
                             ? "bg-slate-800/80 border-cyan-400 ring-1 ring-cyan-500/40 shadow-md"
                             : "bg-slate-950/70 border-slate-800 hover:border-slate-700 hover:bg-slate-900/60"
@@ -302,17 +285,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Log Viewer Typography */}
               <div className="pt-3 border-t border-slate-800/80 space-y-3">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-2">
-                    <Terminal className="w-4 h-4 text-cyan-400 flex-shrink-0" />
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-200">
-                        Log Viewer Typography
-                      </label>
-                      <p className="text-[11px] text-slate-400">
-                        Configure monospace font family, text scale, and terminal styling
-                      </p>
-                    </div>
-                  </div>
+                  <label className="block text-xs font-semibold text-slate-200">
+                    Log viewer typography
+                  </label>
                   <button
                     type="button"
                     onClick={resetTypography}
@@ -327,7 +302,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* Font Family Selection Grid */}
                 <div>
                   <span className="block text-[11px] font-medium text-slate-300 mb-1.5">
-                    Font Family
+                    Font family
                   </span>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                     {availableFonts.map((f) => {
@@ -338,7 +313,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           type="button"
                           onClick={() => setFontId(f.id)}
                           style={{ fontFamily: f.fontFamily }}
-                          className={`p-2 rounded-lg border text-left text-xs transition-all ${
+                          className={`p-2 rounded-lg border text-left text-xs transition-colors duration-150 ${
                             isSelected
                               ? "bg-cyan-950/60 border-cyan-400 text-cyan-300 ring-1 ring-cyan-500/30"
                               : "bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-900"
@@ -410,14 +385,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="bg-slate-950 rounded-lg border border-slate-800/90 overflow-hidden shadow-inner">
                     {/* Window Title Bar */}
                     <div className="bg-slate-900/90 px-3 py-1.5 border-b border-slate-800 flex items-center justify-between text-[10px] select-none">
-                      <div className="flex items-center space-x-1.5">
-                        <span className="w-2.5 h-2.5 rounded-full bg-rose-500/80 inline-block" />
-                        <span className="w-2.5 h-2.5 rounded-full bg-amber-500/80 inline-block" />
-                        <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/80 inline-block" />
-                        <span className="text-slate-400 ml-1.5 font-mono">terminal — logs</span>
-                      </div>
+                      <span className="text-slate-400 font-mono">logs</span>
                       <span className="text-slate-500 font-mono text-[10px]">
-                        {fontFamily.split(",")[0].replace(/['"]/g, "")} • {fontSize}px
+                        {fontFamily.split(",")[0].replace(/['"]/g, "")} · {fontSize}px
                       </span>
                     </div>
 
@@ -457,10 +427,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-xs font-semibold text-slate-200">
-                    Active Container Actions
+                    Pod row actions
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    Enable, disable, or reorder the compact quick-action buttons rendered in each pod row.
+                    Buttons shown in each pod row.
                   </p>
                 </div>
                 <button
@@ -514,9 +484,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               {tool.label}
                             </span>
                             {tool.isDestructive && (
-                              <span className="inline-flex items-center space-x-0.5 text-[9px] font-bold px-1.5 py-0.2 rounded bg-rose-950 text-rose-400 border border-rose-900">
+                              <span className="inline-flex items-center space-x-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-900">
                                 <AlertTriangle className="w-2.5 h-2.5" />
-                                <span>REQUIRES CONFIRMATION</span>
+                                <span>Requires confirmation</span>
                               </span>
                             )}
                           </div>
@@ -560,24 +530,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="space-y-5">
               {/* Master Alerts Switch */}
               <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-lg flex items-center justify-between">
-                <div>
-                  <div className="font-semibold text-slate-100 flex items-center space-x-2">
-                    <Radio className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Real-Time Workload Alerts</span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    Monitor pod lifecycle events and trigger configured desktop actions
-                  </p>
-                </div>
+                <span className="font-semibold text-slate-100">
+                  Pod alerts
+                </span>
                 <button
                   type="button"
                   onClick={() => updateAlertSettings((p) => ({ ...p, enabled: !p.enabled }))}
+                  aria-label="Toggle pod alerts"
                   className={`w-10 h-5 rounded-full p-0.5 transition-colors cursor-pointer ${
                     alertSettings.enabled ? "bg-cyan-500" : "bg-slate-700"
                   }`}
                 >
                   <div
-                    className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                    className={`w-4 h-4 rounded-full bg-white transition-transform duration-150 ${
                       alertSettings.enabled ? "translate-x-5" : "translate-x-0"
                     }`}
                   />
@@ -587,7 +552,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Section 1: Triggers */}
               <div>
                 <label className="block text-xs font-semibold text-slate-200 mb-2">
-                  Event Triggers
+                  Event triggers
                 </label>
                 <div className="space-y-2">
                   {/* Pod Restarted */}
@@ -599,9 +564,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
                     />
                     <div className="flex-1">
-                      <span className="font-medium text-slate-200">Pod Restarted</span>
+                      <span className="font-medium text-slate-200">Pod restarted</span>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Fires when a pod's restart count increments (+1 or more restarts)
+                        When a pod's restart count increases.
                       </p>
                     </div>
                   </label>
@@ -615,9 +580,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
                     />
                     <div className="flex-1">
-                      <span className="font-medium text-slate-200">Pod Recreated / Replaced</span>
+                      <span className="font-medium text-slate-200">Pod recreated</span>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Fires when a pod is deleted and recreated (e.g. by Deployments, DaemonSets, or rollout restarts)
+                        When a pod is deleted and recreated.
                       </p>
                     </div>
                   </label>
@@ -631,9 +596,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
                     />
                     <div className="flex-1">
-                      <span className="font-medium text-slate-200">Pod Failed or CrashLoopBackOff</span>
+                      <span className="font-medium text-slate-200">Pod failed or crash looping</span>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Fires when a pod enters an error phase, CrashLoopBackOff, or OOMKilled state
+                        When a pod enters Error, CrashLoopBackOff, or OOMKilled.
                       </p>
                     </div>
                   </label>
@@ -643,7 +608,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {/* Section 2: Actions */}
               <div>
                 <label className="block text-xs font-semibold text-slate-200 mb-2">
-                  Notification Actions
+                  Notification actions
                 </label>
                 <div className="space-y-2">
                   {/* Take Window Focus */}
@@ -655,12 +620,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
                     />
                     <div className="flex-1">
-                      <div className="flex items-center space-x-1.5 font-medium text-slate-200">
-                        <AppWindow className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>Take Window Focus</span>
-                      </div>
+                      <span className="font-medium text-slate-200">Focus window</span>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Automatically bring Kermitt to the front and focus the application when a configured event occurs
+                        Bring Kermitt to the front.
                       </p>
                     </div>
                   </label>
@@ -674,12 +636,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
                     />
                     <div className="flex-1">
-                      <div className="flex items-center space-x-1.5 font-medium text-slate-200">
-                        <Bell className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Native Desktop Notification</span>
-                      </div>
+                      <span className="font-medium text-slate-200">Desktop notification</span>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Send a native system banner notification in macOS Notification Center or Windows Action Center
+                        Show a system notification banner.
                       </p>
                     </div>
                   </label>
@@ -693,12 +652,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="mt-0.5 rounded border-slate-700 text-cyan-500 focus:ring-cyan-500 focus:ring-offset-slate-900"
                     />
                     <div className="flex-1">
-                      <div className="flex items-center space-x-1.5 font-medium text-slate-200">
-                        <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Play Notification Sound</span>
-                      </div>
+                      <span className="font-medium text-slate-200">Play sound</span>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Play an alert sound chime (can be enabled independently without visual popups)
+                        Play an alert chime.
                       </p>
                     </div>
                   </label>
@@ -714,10 +670,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     setTestAlertSent(true);
                     setTimeout(() => setTestAlertSent(false), 2500);
                   }}
-                  className="px-3 py-1.5 rounded-md text-xs font-semibold bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-200 flex items-center space-x-1.5 transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-md text-xs font-semibold bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-200 transition-colors cursor-pointer"
                 >
-                  <Bell className="w-3.5 h-3.5" />
-                  <span>{testAlertSent ? "Alert Triggered!" : "Test Alert Actions"}</span>
+                  {testAlertSent ? "Alert sent" : "Test alert"}
                 </button>
 
                 <button
@@ -726,7 +681,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="px-2.5 py-1 text-slate-400 hover:text-slate-200 text-xs flex items-center space-x-1 hover:underline cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>Reset Alert Settings</span>
+                  <span>Reset alerts</span>
                 </button>
               </div>
             </div>
@@ -734,10 +689,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between flex-shrink-0">
-          <span className="text-[10px] text-slate-500">
-            Settings persist automatically in local storage
-          </span>
+        <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-end flex-shrink-0">
           <button
             type="button"
             onClick={onClose}

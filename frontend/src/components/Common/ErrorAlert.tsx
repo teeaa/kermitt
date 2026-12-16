@@ -67,7 +67,7 @@ export const ErrorAlert: React.FC = () => {
           <div
             key={item.id}
             role="alert"
-            className="relative bg-rose-950/95 border border-rose-700/80 text-rose-100 rounded-lg p-3.5 shadow-2xl backdrop-blur-md transition-all animate-in fade-in slide-in-from-top-2 duration-150"
+            className="relative bg-rose-950/95 border border-rose-700/80 text-rose-100 rounded-lg p-3.5 shadow-2xl backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-150"
           >
             {/* Header: Icon, Title, Actions */}
             <div className="flex items-start justify-between gap-2.5">

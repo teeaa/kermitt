@@ -10,8 +10,6 @@ import {
   Search,
   Loader2,
   AlertCircle,
-  Database,
-  Lock,
 } from "lucide-react";
 import { kubeApi } from "../../services/kubeApi";
 
@@ -142,45 +140,29 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
   const entryCount = Object.keys(dataEntries).length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-150">
       <div className="relative w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/50 flex-shrink-0">
-          <div className="flex items-center space-x-2.5">
-            <div
-              className={`w-8 h-8 rounded-lg border flex items-center justify-center ${
+          <div className="flex items-center space-x-2">
+            <span className="font-semibold text-slate-100 text-sm">{name}</span>
+            <span
+              className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
                 isSecret
-                  ? "bg-amber-500/10 border-amber-500/30 text-amber-400"
-                  : "bg-blue-500/10 border-blue-500/30 text-blue-400"
+                  ? "bg-amber-950/60 text-amber-300 border-amber-800/60"
+                  : "bg-blue-950/60 text-blue-300 border-blue-800/60"
               }`}
             >
-              {isSecret ? <Lock className="w-4 h-4" /> : <Database className="w-4 h-4" />}
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="font-semibold text-slate-100 text-sm">{name}</span>
-                <span
-                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                    isSecret
-                      ? "bg-amber-950/60 text-amber-300 border-amber-800/60"
-                      : "bg-blue-950/60 text-blue-300 border-blue-800/60"
-                  }`}
-                >
-                  {isSecret ? "Secret" : "ConfigMap"}
-                </span>
-                {namespace && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700/60">
-                    {namespace}
-                  </span>
-                )}
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-400">
-                  {entryCount} {entryCount === 1 ? "entry" : "entries"}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                {isSecret ? "Decoded Kubernetes Secret Data" : "Kubernetes ConfigMap Key-Value Pairs"}
-              </p>
-            </div>
+              {isSecret ? "Secret" : "ConfigMap"}
+            </span>
+            {namespace && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700/60">
+                {namespace}
+              </span>
+            )}
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-400">
+              {entryCount} {entryCount === 1 ? "entry" : "entries"}
+            </span>
           </div>
 
           <div className="flex items-center space-x-2">
@@ -274,12 +256,11 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
             </div>
           ) : activeTab === "data" ? (
             filteredEntries.length === 0 ? (
-              <div className="h-48 flex flex-col items-center justify-center text-slate-500 space-y-2">
-                <Database className="w-7 h-7 opacity-40" />
+              <div className="h-48 flex flex-col items-center justify-center text-slate-500">
                 <span className="text-xs">
                   {searchQuery
-                    ? `No keys matching "${searchQuery}"`
-                    : "This resource does not contain any data entries."}
+                    ? `No keys matching "${searchQuery}".`
+                    : "No data entries."}
                 </span>
               </div>
             ) : (
@@ -397,10 +378,7 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-2.5 border-t border-slate-800 bg-slate-950/70 flex items-center justify-between text-xs text-slate-500 flex-shrink-0">
-          <div>
-            Press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">Esc</kbd> to close
-          </div>
+        <div className="px-5 py-2.5 border-t border-slate-800 bg-slate-950/70 flex items-center justify-end text-xs text-slate-500 flex-shrink-0">
           <button
             onClick={onClose}
             className="px-3 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-xs transition-colors"

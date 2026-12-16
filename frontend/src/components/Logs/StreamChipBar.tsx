@@ -206,7 +206,7 @@ export const StreamChipBar: React.FC<StreamChipBarProps> = ({
     return (
       <div
         key={stream.streamId}
-        className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-mono border transition-all ${
+        className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-mono border transition-colors duration-150 ${
           shrinkable ? "min-w-0 max-w-full" : "flex-shrink-0"
         } ${
           stream.isTerminated

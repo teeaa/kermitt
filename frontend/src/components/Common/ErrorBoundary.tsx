@@ -1,5 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from "react";
-import { AlertOctagon, RotateCcw, ChevronDown, ChevronRight, Copy, Check } from "lucide-react";
+import { RotateCcw, ChevronDown, ChevronRight, Copy, Check } from "lucide-react";
 
 interface Props {
   children: ReactNode;
@@ -68,20 +68,13 @@ export class ErrorBoundary extends Component<Props, State> {
 
       return (
         <div className="min-h-[360px] w-full flex items-center justify-center p-6">
-          <div className="w-full max-w-2xl bg-surface border border-rose-900/60 rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+          <div className="w-full max-w-2xl bg-surface border border-rose-900/60 rounded-xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             {/* Header */}
-            <div className="bg-rose-950/40 border-b border-rose-900/40 px-6 py-4 flex items-center justify-between">
-              <div className="flex items-center space-x-3">
-                <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400">
-                  <AlertOctagon className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-semibold text-rose-200">{title}</h2>
-                  <p className="text-xs text-rose-400/80">
-                    A component encountered an unhandled error and was safely isolated.
-                  </p>
-                </div>
-              </div>
+            <div className="bg-rose-950/40 border-b border-rose-900/40 px-6 py-4">
+              <h2 className="text-sm font-semibold text-rose-200">{title}</h2>
+              <p className="text-xs text-rose-400/80 mt-0.5">
+                This view failed to render. Try again or reload the app.
+              </p>
             </div>
 
             {/* Content Body */}
@@ -150,10 +143,7 @@ export class ErrorBoundary extends Component<Props, State> {
             </div>
 
             {/* Footer Actions */}
-            <div className="bg-surface-hover px-6 py-3.5 flex items-center justify-between border-t border-subtle">
-              <span className="text-xs text-dim">
-                Kermitt v0.1.0 • Desktop Client Guard
-              </span>
+            <div className="bg-surface-hover px-6 py-3.5 flex items-center justify-end border-t border-subtle">
               <div className="flex items-center space-x-2">
                 <button
                   type="button"

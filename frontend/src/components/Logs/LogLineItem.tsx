@@ -301,7 +301,7 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
                 onToggleExpand(entry.id);
               }}
               title={isExpanded ? "Collapse JSON payload" : "Pretty-print JSON payload"}
-              className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[10px] font-mono select-none flex-shrink-0 mr-1.5 transition-colors cursor-pointer border ${
+              className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[10px] font-mono select-none flex-shrink-0 mr-1.5 transition-colors cursor-pointer border ${
                 isExpanded
                   ? "bg-cyan-950 text-cyan-300 border-cyan-700 shadow-xs"
                   : "bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-cyan-300 border-slate-700/80"
@@ -346,7 +346,7 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
                   {isJsonCopied ? (
                     <>
                       <Check className="w-3 h-3 text-emerald-400" />
-                      <span className="text-emerald-300 font-medium">Copied!</span>
+                      <span className="text-emerald-300 font-medium">Copied</span>
                     </>
                   ) : (
                     <>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Layers, X, AlertTriangle, ArrowRight } from "lucide-react";
+import { X, AlertTriangle, ArrowRight } from "lucide-react";
 
 export interface ScaleReplicasModalProps {
   isOpen: boolean;
@@ -63,28 +63,24 @@ export const ScaleReplicasModal: React.FC<ScaleReplicasModalProps> = ({
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-950/80 border border-cyan-800 flex items-center justify-center text-cyan-400">
-              <Layers className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-semibold text-slate-100">
-                Scale {typeLabel}
-              </h2>
-              <div className="flex items-center space-x-1.5 mt-0.5 text-xs text-slate-400">
-                <span className="font-mono text-slate-300 truncate max-w-[200px]" title={itemName}>
-                  {itemName}
-                </span>
-                <span>•</span>
-                <span className="font-mono text-[11px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
-                  {namespace}
-                </span>
-              </div>
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">
+              Scale {typeLabel}
+            </h2>
+            <div className="flex items-center space-x-1.5 mt-0.5 text-xs text-slate-400">
+              <span className="font-mono text-slate-300 truncate max-w-[200px]" title={itemName}>
+                {itemName}
+              </span>
+              <span>·</span>
+              <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                {namespace}
+              </span>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-1 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -167,12 +163,9 @@ export const ScaleReplicasModal: React.FC<ScaleReplicasModalProps> = ({
           {replicas === 0 && (
             <div className="flex items-start space-x-2.5 p-3 rounded-lg bg-amber-950/40 border border-amber-800/60 text-amber-300">
               <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-400" />
-              <div>
-                <span className="font-semibold block text-[11px]">Warning: Scaling to 0</span>
-                <span className="text-[11px] text-amber-300/90 leading-relaxed">
-                  Scaling to 0 replicas will terminate all active pods for this workload.
-                </span>
-              </div>
+              <span className="text-[11px] text-amber-300/90 leading-relaxed">
+                Scaling to 0 terminates all active pods for this workload.
+              </span>
             </div>
           )}
         </div>
@@ -191,7 +184,7 @@ export const ScaleReplicasModal: React.FC<ScaleReplicasModalProps> = ({
             type="button"
             disabled={replicas === currentReplicas}
             onClick={handleConfirm}
-            className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:hover:bg-cyan-600 text-white font-medium text-xs transition-colors shadow-sm shadow-cyan-950/40"
+            className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:hover:bg-cyan-600 text-white font-medium text-xs transition-colors shadow-sm"
           >
             Scale to {replicas} {replicas === 1 ? "Replica" : "Replicas"}
           </button>

@@ -70,26 +70,26 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   const confirmBtnLabel =
     confirmLabel ||
     (actionType === "kill"
-      ? "Confirm & Kill Pod"
+      ? "Delete pod"
       : actionType === "delete"
-      ? "Confirm & Delete"
+      ? "Delete"
       : actionType === "restart"
-      ? "Confirm & Restart Pod"
+      ? "Restart pod"
       : actionType === "rerun"
-      ? "Confirm & Rerun Job"
+      ? "Rerun job"
       : actionType === "trigger"
-      ? "Confirm & Trigger Run"
+      ? "Trigger run"
       : actionType === "suspend"
-      ? "Confirm & Suspend Schedule"
+      ? "Suspend schedule"
       : actionType === "resume"
-      ? "Confirm & Resume Schedule"
-      : "Confirm Action");
+      ? "Resume schedule"
+      : "Confirm");
 
   const confirmBtnColor = isDanger
-    ? "bg-rose-600 hover:bg-rose-500 text-white shadow-rose-950/40"
+    ? "bg-rose-600 hover:bg-rose-500 text-white"
     : actionType === "trigger" || actionType === "resume"
-    ? "bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/40"
-    : "bg-amber-600 hover:bg-amber-500 text-white shadow-amber-950/40";
+    ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+    : "bg-amber-600 hover:bg-amber-500 text-white";
 
   const submittingLabel =
     actionType === "trigger"
@@ -119,22 +119,12 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center space-x-2.5">
-            <div
-              className={`w-8 h-8 rounded-lg flex items-center justify-center ${
-                isDanger
-                  ? "bg-rose-500/20 text-rose-400 border border-rose-500/30"
-                  : "bg-amber-500/20 text-amber-400 border border-amber-500/30"
-              }`}
-            >
-              <AlertTriangle className="w-4 h-4" />
-            </div>
-            <h2 className="text-sm font-semibold text-slate-100">{title}</h2>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-100">{title}</h2>
           <button
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
+            aria-label="Close dialog"
             className="text-slate-400 hover:text-slate-200 p-1 rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
@@ -194,15 +184,15 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           )}
 
           <div className="p-2.5 rounded-md bg-amber-950/40 border border-amber-900/60 text-[11px] text-amber-300 flex items-start space-x-2">
-            <span className="text-amber-400 font-bold">⚠️</span>
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
             <span>
               {isDanger
-                ? "This operation cannot be undone. Associated workloads and running containers will be terminated."
+                ? "This cannot be undone. Running containers will be terminated."
                 : actionType === "trigger"
-                ? "A new job pod instance will be immediately created and scheduled to run."
+                ? "Creates and runs a new job pod now."
                 : actionType === "suspend"
-                ? "Future cron executions will be paused until this schedule is resumed."
-                : "Kubernetes will trigger an execution sequence according to the active configuration."}
+                ? "Pauses scheduled runs until resumed."
+                : "Updates this workload in the active cluster."}
             </span>
           </div>
         </div>

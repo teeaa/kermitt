@@ -100,7 +100,7 @@ export const DeploymentContextMenu: React.FC<DeploymentContextMenuProps> = ({
           {deployment.name}
         </span>
         <span
-          className={`text-[10px] px-1.5 py-0.2 rounded font-mono flex-shrink-0 ${
+          className={`text-[10px] px-1.5 py-0.5 rounded font-mono flex-shrink-0 ${
             deployment.status === "Ready"
               ? "bg-emerald-950/60 text-emerald-400 border border-emerald-800/50"
               : deployment.status === "Progressing"

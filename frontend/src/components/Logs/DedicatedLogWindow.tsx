@@ -1045,7 +1045,7 @@ export function DedicatedLogWindow() {
               type="button"
               onClick={handleJumpToBottom}
               title="Jump to latest logs and re-enable auto-scroll"
-              className="px-2 py-0.5 rounded text-xs flex items-center space-x-1 bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-300 transition-colors animate-pulse cursor-pointer"
+              className="px-2 py-0.5 rounded text-xs flex items-center space-x-1 bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-300 transition-colors cursor-pointer"
             >
               <ArrowDownCircle className="w-3 h-3" />
               <span className="hidden sm:inline text-[10px] font-medium">Bottom</span>

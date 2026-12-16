@@ -7,11 +7,7 @@ import {
   RotateCw,
   Copy,
   Check,
-  Filter,
-  Boxes,
   XCircle,
-  Pin,
-  X,
   Sliders,
   ChevronUp,
   ChevronDown,
@@ -468,7 +464,7 @@ export const PodTable: React.FC<PodTableProps> = ({
       case "Running":
         return (
           <span className={`inline-flex items-center space-x-1.5 ${densityClasses.badgePadding} rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 shadow-xs`}>
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             <span className="truncate">Running</span>
           </span>
         );
@@ -609,7 +605,7 @@ export const PodTable: React.FC<PodTableProps> = ({
             >
               <span>Issues</span>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                className={`px-1.5 py-0.5 rounded-full text-[10px] ${
                   counts.issues > 0
                     ? "bg-rose-500/30 text-rose-300 font-bold border border-rose-500/50"
                     : "bg-slate-800 text-slate-400"
@@ -638,7 +634,7 @@ export const PodTable: React.FC<PodTableProps> = ({
             <input
               ref={searchInputRef}
               type="text"
-              placeholder="Search pods (name, IP, pattern) [Press /]..."
+              placeholder="Search pods (/)"
               value={activeSearchTerm}
               onChange={(e) => handleSearchChange(e.target.value)}
               className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-md pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-colors"
@@ -817,28 +813,18 @@ export const PodTable: React.FC<PodTableProps> = ({
               <tr>
                 <td colSpan={visibleColumns.length} className="py-16 text-center text-slate-400">
                   <div className="flex flex-col items-center justify-center space-y-3 max-w-sm mx-auto">
-                    <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 shadow-inner">
-                      <Boxes className="w-6 h-6 text-slate-400" />
-                    </div>
-                    <div>
-                      <h3 className="text-sm font-medium text-slate-200">
-                        {activeNamespace === "all" || !activeNamespace
-                          ? "No workloads found in cluster"
-                          : `No workloads found in namespace "${activeNamespace}"`}
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-1">
-                        {activeNamespace === "all" || !activeNamespace
-                          ? "No workload instances are currently running in this cluster."
-                          : `The namespace "${activeNamespace}" does not contain any workloads.`}
-                      </p>
-                    </div>
+                    <p className="text-sm font-medium text-slate-200">
+                      {activeNamespace === "all" || !activeNamespace
+                        ? "No pods in this cluster."
+                        : `No pods in namespace "${activeNamespace}".`}
+                    </p>
                     {activeNamespace !== "all" && onSelectNamespace && (
                       <button
                         type="button"
                         onClick={() => onSelectNamespace("all")}
                         className="px-3.5 py-1.5 rounded-md text-xs font-medium bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-800 transition-colors shadow-xs cursor-pointer"
                       >
-                        View All Namespaces
+                        View all namespaces
                       </button>
                     )}
                   </div>
@@ -849,11 +835,8 @@ export const PodTable: React.FC<PodTableProps> = ({
               <tr>
                 <td colSpan={visibleColumns.length} className="py-16 text-center text-slate-500">
                   <div className="flex flex-col items-center justify-center space-y-3 max-w-sm mx-auto">
-                    <div className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500">
-                      <Filter className="w-5 h-5 text-slate-400" />
-                    </div>
                     <div>
-                      <h3 className="text-sm font-medium text-slate-200">No matching pods found</h3>
+                      <h3 className="text-sm font-medium text-slate-200">No matching pods</h3>
                       <p className="text-xs text-slate-500 mt-1">
                         No pods match &quot;{activeSearchTerm}&quot; with status &quot;{statusFilter}&quot;.
                       </p>
@@ -863,7 +846,7 @@ export const PodTable: React.FC<PodTableProps> = ({
                       onClick={resetFilters}
                       className="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors border border-slate-700"
                     >
-                      Reset Filters
+                      Reset filters
                     </button>
                   </div>
                 </td>

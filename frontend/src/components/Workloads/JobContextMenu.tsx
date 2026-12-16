@@ -96,7 +96,7 @@ export const JobContextMenu: React.FC<JobContextMenuProps> = ({
         <span className="text-zinc-200 font-semibold truncate mr-2" title={job.name}>
           {job.name}
         </span>
-        <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 font-mono flex-shrink-0">
+        <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono flex-shrink-0">
           {job.namespace}
         </span>
       </div>
@@ -299,7 +299,7 @@ export const CronJobContextMenu: React.FC<CronJobContextMenuProps> = ({
         <span className="text-zinc-200 font-semibold truncate mr-2" title={cronJob.name}>
           {cronJob.name}
         </span>
-        <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 font-mono flex-shrink-0">
+        <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono flex-shrink-0">
           {cronJob.namespace}
         </span>
       </div>

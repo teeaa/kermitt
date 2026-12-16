@@ -47,7 +47,7 @@ export const TableDensityProvider: React.FC<{ children: React.ReactNode }> = ({ 
           headerPadding: "py-1.5 px-2.5",
           textSize: "text-[11px]",
           iconSize: "w-3.5 h-3.5",
-          badgePadding: "px-1.5 py-0.2",
+          badgePadding: "px-1.5 py-0.5",
         }
       : {
           rowHeight: "h-11",

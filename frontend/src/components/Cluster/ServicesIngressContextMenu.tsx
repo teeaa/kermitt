@@ -76,7 +76,7 @@ export const ServicesIngressContextMenu: React.FC<ServicesIngressContextMenuProp
           <Globe className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
         )}
         <span className="truncate">{item.name}</span>
-        <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
+        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
           {item.namespace}
         </span>
       </div>

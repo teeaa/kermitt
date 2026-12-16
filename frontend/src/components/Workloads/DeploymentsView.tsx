@@ -1,15 +1,12 @@
 import React, { useState, useEffect, useMemo } from "react";
 import {
-  Boxes,
   Search,
   CheckCircle2,
   AlertCircle,
-  Clock,
   RotateCw,
   Copy,
   Check,
   XCircle,
-  Layers,
   ChevronUp,
   ChevronDown,
   ArrowUpDown,
@@ -362,29 +359,14 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
   return (
     <div className="flex flex-col h-full bg-slate-950 text-slate-200 overflow-hidden font-sans">
       {/* Top Header Controls */}
-      <div className="p-4 border-b border-slate-800 bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-shrink-0">
+      <div className="px-4 py-3 border-b border-slate-800 bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-shrink-0">
         <div className="flex items-center space-x-3">
-          <div className="flex items-center space-x-2">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center flex-shrink-0">
-              <Boxes className="w-4 h-4" />
-            </div>
-            <div>
-              <h1 className="text-base font-semibold text-slate-100 flex items-center space-x-2">
-                <span>Deployments</span>
-                <span className="text-xs px-2.5 py-0.5 bg-slate-800 text-slate-300 rounded-full font-mono font-normal border border-slate-700/60">
-                  {activeNamespace === "all" ? "All Namespaces" : activeNamespace}
-                </span>
-              </h1>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Showing {sortedDeployments.length} of {deploymentsList.length} deployments
-              </p>
-            </div>
-          </div>
-
-          <div className="hidden lg:flex items-center space-x-1.5 px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-950/60 border border-cyan-800/80 text-cyan-300">
-            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-            <span>Apps/v1 API Ready</span>
-          </div>
+          <h1 className="text-base font-semibold text-slate-100 tracking-tight">
+            Deployments
+          </h1>
+          <span className="text-xs text-slate-400">
+            {sortedDeployments.length} of {deploymentsList.length}
+          </span>
         </div>
 
         {/* Search & Quick Status Filters */}
@@ -579,18 +561,17 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
                   className="py-16 text-center text-slate-500"
                 >
                   <div className="flex flex-col items-center justify-center space-y-2">
-                    <Boxes className="w-8 h-8 text-slate-600" />
                     <span className="text-slate-300 font-medium">
                       {activeNamespace === "all"
-                        ? "No deployments found in cluster"
-                        : `No deployments found in namespace "${activeNamespace}"`}
+                        ? "No deployments in this cluster."
+                        : `No deployments in namespace "${activeNamespace}".`}
                     </span>
                     <button
                       type="button"
                       onClick={onSwitchToPods}
                       className="text-cyan-400 hover:underline text-xs"
                     >
-                      Return to Pods view
+                      View pods
                     </button>
                   </div>
                 </td>
@@ -704,17 +685,13 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
       </div>
 
       {/* Footer Banner */}
-      <div className="px-4 py-2 bg-slate-900/80 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center space-x-2">
-          <Layers className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Deployments Engine • Apps/v1</span>
-        </div>
+      <div className="px-4 py-2 bg-slate-900/80 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-end flex-shrink-0">
         <button
           type="button"
           onClick={onSwitchToPods}
-          className="text-xs text-cyan-400 hover:text-cyan-300 hover:underline flex items-center space-x-1"
+          className="text-xs text-cyan-400 hover:text-cyan-300 hover:underline"
         >
-          <span>Switch back to Workload Pods →</span>
+          Back to pods
         </button>
       </div>
 
@@ -818,8 +795,8 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
           }}
           title={
             confirmDialog.type === "restart"
-              ? "Restart Deployment Rollout"
-              : "Delete Deployment"
+              ? "Restart deployment rollout"
+              : "Delete deployment"
           }
           actionType={confirmDialog.type === "restart" ? "restart" : "delete"}
           context={activeContext}
@@ -827,13 +804,13 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
           itemName={confirmDialog.item.name}
           confirmLabel={
             confirmDialog.type === "restart"
-              ? "Confirm & Restart Rollout"
-              : "Confirm & Delete Deployment"
+              ? "Restart rollout"
+              : "Delete deployment"
           }
           description={
             confirmDialog.type === "restart"
-              ? `Are you sure you want to perform a rolling restart for deployment "${confirmDialog.item.name}"? Active pods will be recreated sequentially.`
-              : `Are you sure you want to permanently delete deployment "${confirmDialog.item.name}"? This action cannot be undone.`
+              ? `Restart deployment "${confirmDialog.item.name}"? Active pods will be recreated one by one.`
+              : `Delete deployment "${confirmDialog.item.name}"? This cannot be undone.`
           }
         />
       )}

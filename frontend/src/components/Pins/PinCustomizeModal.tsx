@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { X, Trash2, Check, Sparkles } from "lucide-react";
+import { X, Trash2, Check } from "lucide-react";
 import { PinnedItem } from "../../hooks/usePinnedItems";
 
 interface PinCustomizeModalProps {
@@ -139,15 +139,13 @@ export const PinCustomizeModal: React.FC<PinCustomizeModalProps> = ({
       <div className="bg-slate-900 border border-slate-700 rounded-xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <Sparkles className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-slate-100">
-              Customize Pinned Item
-            </h2>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-100">
+            Customize pin
+          </h2>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="text-slate-400 hover:text-slate-200 p-1 rounded-md transition-colors"
           >
             <X className="w-4 h-4" />
@@ -174,10 +172,11 @@ export const PinCustomizeModal: React.FC<PinCustomizeModalProps> = ({
 
           {/* Display Label */}
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Display Label
+            <label htmlFor="pin-label-input" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Display label
             </label>
             <input
+              id="pin-label-input"
               type="text"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
@@ -189,20 +188,18 @@ export const PinCustomizeModal: React.FC<PinCustomizeModalProps> = ({
 
           {/* Emoji Picker */}
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            <label htmlFor="pin-emoji-input" className="block text-xs font-medium text-slate-300 mb-1.5">
               Icon / Emoji
             </label>
-            <div className="flex items-center space-x-2 mb-2">
+            <div className="mb-2">
               <input
+                id="pin-emoji-input"
                 type="text"
                 value={emoji}
                 onChange={(e) => setEmoji(e.target.value)}
                 maxLength={4}
                 className="w-12 h-9 text-center bg-slate-950 border border-slate-700 rounded-md text-base text-slate-100 focus:outline-none focus:border-cyan-500"
               />
-              <span className="text-[11px] text-slate-400">
-                Choose a preset or type any emoji
-              </span>
             </div>
             <div className="grid grid-cols-7 gap-1.5">
               {PRESET_EMOJIS.map((em) => (
@@ -210,9 +207,9 @@ export const PinCustomizeModal: React.FC<PinCustomizeModalProps> = ({
                   key={em}
                   type="button"
                   onClick={() => setEmoji(em)}
-                  className={`h-8 rounded-md flex items-center justify-center text-sm transition-all ${
+                  className={`h-8 rounded-md flex items-center justify-center text-sm transition-colors duration-150 ${
                     emoji === em
-                      ? "bg-cyan-950 border border-cyan-500 scale-105"
+                      ? "bg-cyan-950 border border-cyan-500"
                       : "bg-slate-950 border border-slate-800 hover:bg-slate-800"
                   }`}
                 >
@@ -225,7 +222,7 @@ export const PinCustomizeModal: React.FC<PinCustomizeModalProps> = ({
           {/* Color Palette Swatches */}
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Accent Color
+              Accent color
             </label>
             <div className="grid grid-cols-4 gap-2">
               {COLOR_PALETTES.map((swatch) => {
@@ -235,7 +232,7 @@ export const PinCustomizeModal: React.FC<PinCustomizeModalProps> = ({
                     key={swatch.id}
                     type="button"
                     onClick={() => setColor(swatch.id)}
-                    className={`flex items-center space-x-2 p-2 rounded-lg border text-left transition-all ${
+                    className={`flex items-center space-x-2 p-2 rounded-lg border text-left transition-colors duration-150 ${
                       isSelected
                         ? "bg-slate-800 border-cyan-400 ring-1 ring-cyan-400"
                         : "bg-slate-950 border-slate-800 hover:border-slate-700"
@@ -255,19 +252,17 @@ export const PinCustomizeModal: React.FC<PinCustomizeModalProps> = ({
 
           {/* Pod Pattern */}
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Workload Filter Pattern
+            <label htmlFor="pin-pattern-input" className="block text-xs font-medium text-slate-300 mb-1.5">
+              Pod filter pattern
             </label>
             <input
+              id="pin-pattern-input"
               type="text"
               value={podPattern}
               onChange={(e) => setPodPattern(e.target.value)}
               placeholder="e.g. redis-*"
               className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-md px-3 py-2 text-xs font-mono text-slate-200 placeholder-slate-500 focus:outline-none transition-colors"
             />
-            <p className="text-[10px] text-slate-400 mt-1">
-              Applied to the Pods table filter when this shortcut is clicked.
-            </p>
           </div>
 
           {/* Footer Actions */}

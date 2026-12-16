@@ -24,7 +24,7 @@ export const ALL_QUICK_TOOLS: QuickToolItem[] = [
   {
     id: "logs",
     label: "View Logs",
-    description: "Open the live streaming container log viewer.",
+    description: "Stream container logs.",
     icon: FileText,
     isDestructive: false,
     colorClass: "text-slate-400 hover:text-cyan-300 hover:bg-slate-800",
@@ -33,7 +33,7 @@ export const ALL_QUICK_TOOLS: QuickToolItem[] = [
   {
     id: "details",
     label: "Details",
-    description: "Inspect container specs, env vars, mounts, and limits.",
+    description: "Inspect container specs, metadata, events, and YAML.",
     icon: Info,
     isDestructive: false,
     colorClass: "text-slate-400 hover:text-sky-300 hover:bg-slate-800",
@@ -42,7 +42,7 @@ export const ALL_QUICK_TOOLS: QuickToolItem[] = [
   {
     id: "exec",
     label: "Open Shell / Exec",
-    description: "Launch interactive terminal shell into the container.",
+    description: "Open an interactive shell in the container.",
     icon: SquareTerminal,
     isDestructive: false,
     colorClass: "text-slate-400 hover:text-emerald-300 hover:bg-slate-800",
@@ -51,7 +51,7 @@ export const ALL_QUICK_TOOLS: QuickToolItem[] = [
   {
     id: "restart",
     label: "Restart",
-    description: "Trigger rollout restart for this workload (Destructive).",
+    description: "Restart the pod.",
     icon: RotateCw,
     isDestructive: true,
     colorClass: "text-slate-400 hover:text-amber-400 hover:bg-amber-950/40",
@@ -60,7 +60,7 @@ export const ALL_QUICK_TOOLS: QuickToolItem[] = [
   {
     id: "kill",
     label: "Kill / Delete",
-    description: "Terminate and delete this pod instance (Destructive).",
+    description: "Delete the pod.",
     icon: Trash2,
     isDestructive: true,
     colorClass: "text-slate-400 hover:text-rose-400 hover:bg-rose-950/40",

@@ -23,7 +23,7 @@ export const THEME_PRESETS: ThemeOption[] = [
   {
     id: "kermitt",
     name: "Kermitt Slate / Emerald",
-    description: "Default high-contrast deep slate with vibrant emerald and cyan accents",
+    description: "Deep slate with emerald and cyan accents",
     previewBg: "#080c14",
     previewAccent: "#10b981",
     previewCard: "#0f172a",
@@ -32,7 +32,7 @@ export const THEME_PRESETS: ThemeOption[] = [
   {
     id: "catppuccin",
     name: "Catppuccin Mocha",
-    description: "Soothing pastel palette with deep blue-violet undertones",
+    description: "Pastel accents on deep blue-violet",
     previewBg: "#11111b",
     previewAccent: "#89b4fa",
     previewCard: "#181825",
@@ -41,7 +41,7 @@ export const THEME_PRESETS: ThemeOption[] = [
   {
     id: "tokyo-night",
     name: "Tokyo Night",
-    description: "Vibrant neon-infused cyberpunk dark palette from downtown Tokyo",
+    description: "Dark blue-violet with cyan highlights",
     previewBg: "#16161e",
     previewAccent: "#7aa2f7",
     previewCard: "#1a1b26",
@@ -50,7 +50,7 @@ export const THEME_PRESETS: ThemeOption[] = [
   {
     id: "nord",
     name: "Nord",
-    description: "Arctic, north-bluish clean aesthetic inspired by polar frost",
+    description: "Cool blue-gray surfaces and frost accents",
     previewBg: "#242933",
     previewAccent: "#88c0d0",
     previewCard: "#2e3440",
@@ -59,7 +59,7 @@ export const THEME_PRESETS: ThemeOption[] = [
   {
     id: "dracula",
     name: "Dracula",
-    description: "Classic gothic dark theme with electric purple, pink, and green highlights",
+    description: "Dark charcoal with purple and pink accents",
     previewBg: "#1e1f29",
     previewAccent: "#bd93f9",
     previewCard: "#282a36",

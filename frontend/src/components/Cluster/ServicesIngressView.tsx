@@ -1,12 +1,9 @@
 import React, { useState, useEffect, useMemo } from "react";
 import {
-  Network,
-  Globe,
   Search,
   RotateCw,
   Copy,
   Check,
-  Clock,
   ChevronUp,
   ChevronDown,
   ArrowUpDown,
@@ -340,7 +337,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
   return (
     <div className="flex-1 flex flex-col h-full bg-slate-950 text-slate-100 overflow-hidden select-none">
       {/* View Toolbar Header */}
-      <div className="flex-shrink-0 px-4 py-2.5 bg-slate-900/60 border-b border-slate-800 flex items-center justify-between gap-4">
+      <div className="flex-shrink-0 px-4 py-3 bg-slate-900/60 border-b border-slate-800 flex items-center justify-between gap-4">
         <div className="flex items-center space-x-3">
           {/* Sub-tab Pill Switcher */}
           <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-950 border border-slate-800">
@@ -353,9 +350,8 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <Network className="w-3.5 h-3.5" />
               <span>Services</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-900 text-slate-400 border border-slate-700/60">
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-900 text-slate-400 border border-slate-700/60">
                 {filteredServices.length}
               </span>
             </button>
@@ -368,9 +364,8 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <Globe className="w-3.5 h-3.5" />
               <span>Ingresses</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-900 text-slate-400 border border-slate-700/60">
+              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-900 text-slate-400 border border-slate-700/60">
                 {filteredIngresses.length}
               </span>
             </button>
@@ -489,7 +484,6 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                           return (
                             <td key={col.key} className="p-2.5 font-sans font-medium text-slate-200 truncate">
                               <div className="flex items-center space-x-2">
-                                <Network className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
                                 <span className="truncate">{svc.name}</span>
                                 <button
                                   type="button"
@@ -552,10 +546,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                         case "age":
                           return (
                             <td key={col.key} className="p-2.5 text-slate-400 truncate">
-                              <div className="flex items-center space-x-1">
-                                <Clock className="w-3 h-3 text-slate-500 flex-shrink-0" />
-                                <span>{svc.age}</span>
-                              </div>
+                              {svc.age}
                             </td>
                           );
                         default:
@@ -643,7 +634,6 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                           return (
                             <td key={col.key} className="p-2.5 font-sans font-medium text-slate-200 truncate">
                               <div className="flex items-center space-x-2">
-                                <Globe className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
                                 <span className="truncate">{ing.name}</span>
                                 <button
                                   type="button"
@@ -690,10 +680,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                         case "age":
                           return (
                             <td key={col.key} className="p-2.5 text-slate-400 truncate">
-                              <div className="flex items-center space-x-1">
-                                <Clock className="w-3 h-3 text-slate-500 flex-shrink-0" />
-                                <span>{ing.age}</span>
-                              </div>
+                              {ing.age}
                             </td>
                           );
                         default:

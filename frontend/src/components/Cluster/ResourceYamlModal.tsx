@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { X, Copy, Check, FileCode, Loader2, AlertCircle } from "lucide-react";
+import { X, Copy, Check, Loader2, AlertCircle } from "lucide-react";
 import { kubeApi } from "../../services/kubeApi";
 
 interface ResourceYamlModalProps {
@@ -75,30 +75,22 @@ export const ResourceYamlModal: React.FC<ResourceYamlModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-150">
       <div className="relative w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/50 flex-shrink-0">
-          <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
-              <FileCode className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="font-semibold text-slate-100 text-sm">
-                  {title || `${kind.toUpperCase()}: ${name}`}
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700/60">
-                  {kind}
-                </span>
-                {namespace && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/60 text-cyan-300 border border-cyan-800/60">
-                    {namespace}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400">Live Kubernetes Manifest</p>
-            </div>
+          <div className="flex items-center space-x-2">
+            <span className="font-semibold text-slate-100 text-sm">
+              {title || `${kind.toUpperCase()}: ${name}`}
+            </span>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700/60">
+              {kind}
+            </span>
+            {namespace && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/60 text-cyan-300 border border-cyan-800/60">
+                {namespace}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center space-x-2">
@@ -111,7 +103,7 @@ export const ResourceYamlModal: React.FC<ResourceYamlModalProps> = ({
               {copied ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="text-emerald-400 font-semibold">Copied!</span>
+                  <span className="text-emerald-400 font-semibold">Copied</span>
                 </>
               ) : (
                 <>

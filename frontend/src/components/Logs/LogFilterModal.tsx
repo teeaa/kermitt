@@ -5,10 +5,6 @@ import {
   Trash2,
   Edit2,
   Check,
-  Filter,
-  ShieldCheck,
-  ShieldAlert,
-  SlidersHorizontal,
 } from "lucide-react";
 import { LogFilterRule } from "../../hooks/useLogFilters";
 
@@ -72,15 +68,13 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
       <div className="bg-slate-900 border border-slate-700 rounded-xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[85vh]">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
-          <div className="flex items-center space-x-2">
-            <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-slate-100">
-              Log Filtering Engine
-            </h2>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-100">
+            Log filters
+          </h2>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="text-slate-400 hover:text-slate-200 p-1 rounded-md transition-colors"
           >
             <X className="w-4 h-4" />
@@ -91,11 +85,8 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
         <div className="p-5 space-y-4 overflow-y-auto flex-1">
           {/* Add Rule Form */}
           <form onSubmit={handleAddSubmit} className="space-y-3 bg-slate-950 p-3.5 rounded-lg border border-slate-800">
-            <div className="text-xs font-medium text-slate-300 flex items-center justify-between">
-              <span>Add New Filter Rule</span>
-              <span className="text-[10px] text-slate-500 font-normal">
-                Exclude drops matching lines • Include retains matching lines
-              </span>
+            <div className="text-xs font-medium text-slate-300">
+              Add filter rule
             </div>
 
             <div className="flex items-center space-x-2">
@@ -104,26 +95,24 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setNewType("exclude")}
-                  className={`px-2.5 py-1 rounded font-medium transition-colors flex items-center space-x-1 ${
+                  className={`px-2.5 py-1 rounded font-medium transition-colors ${
                     newType === "exclude"
                       ? "bg-rose-950 text-rose-300 border border-rose-800 shadow-xs"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  <ShieldAlert className="w-3 h-3" />
-                  <span>Exclude</span>
+                  Exclude
                 </button>
                 <button
                   type="button"
                   onClick={() => setNewType("include")}
-                  className={`px-2.5 py-1 rounded font-medium transition-colors flex items-center space-x-1 ${
+                  className={`px-2.5 py-1 rounded font-medium transition-colors ${
                     newType === "include"
                       ? "bg-emerald-950 text-emerald-300 border border-emerald-800 shadow-xs"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  <ShieldCheck className="w-3 h-3" />
-                  <span>Include</span>
+                  Include
                 </button>
               </div>
 
@@ -209,7 +198,7 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
 
             {rules.length === 0 ? (
               <div className="p-6 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-lg">
-                No active filter rules. Add an include or exclude rule above to filter the log stream.
+                No filter rules. Add a rule above to filter logs.
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -321,7 +310,7 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
         {/* Footer */}
         <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between flex-shrink-0">
           <div className="text-[11px] text-slate-500">
-            Rules evaluate sequentially: excludes drop lines, includes retain lines.
+            Excludes drop matching lines. Includes keep them.
           </div>
           <button
             type="button"

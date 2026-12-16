@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import {
-  Terminal,
   X,
   Copy,
   Check,
@@ -220,7 +219,6 @@ export const AppLogsModal: React.FC<AppLogsModalProps> = ({ isOpen, onClose }) =
         {/* Modal Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800 bg-zinc-900/80">
           <div className="flex items-center space-x-2.5">
-            <Terminal className="w-4 h-4 text-cyan-400" />
             <h3 className="text-sm font-semibold text-zinc-100 font-sans">Application Logs</h3>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
               {filteredLogs.length} events
@@ -322,7 +320,7 @@ export const AppLogsModal: React.FC<AppLogsModalProps> = ({ isOpen, onClose }) =
                     </span>
                   )}
                   <span
-                    className={`text-[9px] font-bold px-1.5 py-0.2 rounded uppercase border flex-shrink-0 select-none ${levelColor}`}
+                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase border flex-shrink-0 select-none ${levelColor}`}
                   >
                     {l.level}
                   </span>

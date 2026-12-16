@@ -1,19 +1,12 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
-  Briefcase,
-  CalendarClock,
   Search,
   CheckCircle2,
   AlertCircle,
-  Clock,
   RotateCw,
   Copy,
   Check,
-  Filter,
   XCircle,
-  FileCode,
-  Layers,
-  Terminal,
   ChevronUp,
   ChevronDown,
   ArrowUpDown,
@@ -502,35 +495,14 @@ export const JobsView: React.FC<JobsViewProps> = ({
   return (
     <div className="flex flex-col h-full bg-slate-950 text-slate-200 overflow-hidden font-sans">
       {/* Top Header Controls */}
-      <div className="p-4 border-b border-slate-800 bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-shrink-0">
+      <div className="px-4 py-3 border-b border-slate-800 bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-shrink-0">
         <div className="flex items-center space-x-3">
-          <div className="flex items-center space-x-2">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center flex-shrink-0">
-              {isJobs ? (
-                <Briefcase className="w-4 h-4" />
-              ) : (
-                <CalendarClock className="w-4 h-4" />
-              )}
-            </div>
-            <div>
-              <h1 className="text-base font-semibold text-slate-100 flex items-center space-x-2">
-                <span>{isJobs ? "Jobs" : "CronJobs"}</span>
-                <span className="text-xs px-2.5 py-0.5 bg-slate-800 text-slate-300 rounded-full font-mono font-normal border border-slate-700/60">
-                  {activeNamespace === "all" ? "All Namespaces" : activeNamespace}
-                </span>
-              </h1>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {isJobs
-                  ? `Showing ${filteredJobs.length} batch job runs`
-                  : `Showing ${filteredCronJobs.length} recurring schedules`}
-              </p>
-            </div>
-          </div>
-
-          <div className="hidden lg:flex items-center space-x-1.5 px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-950/60 border border-cyan-800/80 text-cyan-300">
-            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-            <span>Kubernetes Batch/v1 API Ready</span>
-          </div>
+          <h1 className="text-base font-semibold text-slate-100 tracking-tight">
+            {isJobs ? "Jobs" : "CronJobs"}
+          </h1>
+          <span className="text-xs text-slate-400">
+            {isJobs ? filteredJobs.length : filteredCronJobs.length}
+          </span>
         </div>
 
         {/* Search & Quick Status Filters */}
@@ -763,18 +735,17 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     className="py-16 text-center text-slate-500"
                   >
                     <div className="flex flex-col items-center justify-center space-y-2">
-                      <Briefcase className="w-8 h-8 text-slate-600" />
                       <span className="text-slate-300 font-medium">
                         {activeNamespace === "all"
-                          ? "No jobs found in cluster"
-                          : `No jobs found in namespace "${activeNamespace}"`}
+                          ? "No jobs in this cluster."
+                          : `No jobs in namespace "${activeNamespace}".`}
                       </span>
                       <button
                         type="button"
                         onClick={onSwitchToPods}
                         className="text-cyan-400 hover:underline text-xs"
                       >
-                        Return to Pods view
+                        View pods
                       </button>
                     </div>
                   </td>
@@ -1006,18 +977,17 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     className="py-16 text-center text-slate-500"
                   >
                     <div className="flex flex-col items-center justify-center space-y-2">
-                      <CalendarClock className="w-8 h-8 text-slate-600" />
                       <span className="text-slate-300 font-medium">
                         {activeNamespace === "all"
-                          ? "No cronjobs found in cluster"
-                          : `No cronjobs found in namespace "${activeNamespace}"`}
+                          ? "No CronJobs in this cluster."
+                          : `No CronJobs in namespace "${activeNamespace}".`}
                       </span>
                       <button
                         type="button"
                         onClick={onSwitchToPods}
                         className="text-cyan-400 hover:underline text-xs"
                       >
-                        Return to Pods view
+                        View pods
                       </button>
                     </div>
                   </td>
@@ -1137,19 +1107,13 @@ export const JobsView: React.FC<JobsViewProps> = ({
       </div>
 
       {/* Footer Banner */}
-      <div className="px-4 py-2 bg-slate-900/80 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center space-x-2">
-          <Layers className="w-3.5 h-3.5 text-cyan-400" />
-          <span>
-            Batch Workload Engine • Viewing {isJobs ? "Job Runs" : "CronJobs"}
-          </span>
-        </div>
+      <div className="px-4 py-2 bg-slate-900/80 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-end flex-shrink-0">
         <button
           type="button"
           onClick={onSwitchToPods}
-          className="text-xs text-cyan-400 hover:text-cyan-300 hover:underline flex items-center space-x-1"
+          className="text-xs text-cyan-400 hover:text-cyan-300 hover:underline"
         >
-          <span>Switch back to Workload Pods →</span>
+          Back to pods
         </button>
       </div>
 

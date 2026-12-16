@@ -1,16 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  Server,
   Layers,
   ChevronDown,
   Check,
   Search,
   Settings,
   PanelLeftOpen,
-  Activity,
-  Shield,
-  Clock,
-  Globe,
   RefreshCw,
   AlertTriangle,
 } from "lucide-react";
@@ -124,7 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-12 bg-slate-900 border-b border-slate-800 px-3.5 flex items-center justify-between flex-shrink-0 z-30 select-none">
+    <header className="h-12 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between flex-shrink-0 z-30 select-none">
       {/* Left side: Sidebar Toggle & Global Scopes */}
       <div className="flex items-center space-x-2.5 min-w-0">
         {/* Conditional Sidebar Expand Button */}
@@ -156,7 +151,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                     setIsHoveringStatus(false);
                   }}
                   disabled={switching}
-                  className={`h-8 px-2.5 rounded-md border transition-all flex items-center space-x-2 text-xs font-mono shadow-xs cursor-pointer ${
+                  className={`h-8 px-2.5 rounded-md border transition-colors duration-150 flex items-center space-x-2 text-xs font-mono shadow-xs cursor-pointer ${
                     contextDropdownOpen
                       ? activeEnv.isProd
                         ? "border-rose-500/80 ring-1 ring-rose-500/40 bg-rose-950/40 text-rose-200"
@@ -169,17 +164,23 @@ export const TopBar: React.FC<TopBarProps> = ({
                   {/* Integrated connection status indicator */}
                   {isConnecting ? (
                     <span
+                      role="status"
+                      aria-label="Connecting"
                       className="w-2 h-2 rounded-full bg-amber-400 animate-pulse flex-shrink-0"
                       title="Connecting..."
                     />
                   ) : isConnected ? (
                     <span
-                      className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.5)] flex-shrink-0"
+                      role="status"
+                      aria-label="Connected"
+                      className="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0"
                       title="Connected"
                     />
                   ) : (
                     <span
-                      className="w-2 h-2 rounded-full bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.5)] flex-shrink-0"
+                      role="status"
+                      aria-label="Disconnected"
+                      className="w-2 h-2 rounded-full bg-rose-500 flex-shrink-0"
                       title="Disconnected"
                     />
                   )}
@@ -187,7 +188,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   {/* Warning indicator icon if active context is production */}
                   {activeEnv.isProd && (
                     <span title="Active cluster is classified as PRODUCTION" className="flex items-center">
-                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0 animate-pulse" />
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
                     </span>
                   )}
 
@@ -256,46 +257,34 @@ export const TopBar: React.FC<TopBarProps> = ({
 
               <div className="space-y-2 font-mono text-[11px]">
                 {/* Endpoint */}
-                <div className="flex items-start space-x-2">
-                  <Globe className="w-3.5 h-3.5 text-slate-500 mt-0.5 flex-shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[10px] text-slate-400 font-sans">API Endpoint</div>
-                    <div className="text-slate-200 truncate" title={clusterHealthInfo?.endpoint || "N/A"}>
-                      {clusterHealthInfo?.endpoint || "Offline / Unreachable"}
-                    </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400 font-sans">API endpoint</div>
+                  <div className="text-slate-200 truncate" title={clusterHealthInfo?.endpoint || "N/A"}>
+                    {clusterHealthInfo?.endpoint || "Offline / Unreachable"}
                   </div>
                 </div>
 
                 {/* Server Version */}
-                <div className="flex items-start space-x-2">
-                  <Activity className="w-3.5 h-3.5 text-cyan-400 mt-0.5 flex-shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[10px] text-slate-400 font-sans">Server Version</div>
-                    <div className="text-slate-200 truncate">
-                      {clusterHealthInfo?.serverVersion || "Unknown"}
-                    </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400 font-sans">Server version</div>
+                  <div className="text-slate-200 truncate">
+                    {clusterHealthInfo?.serverVersion || "Unknown"}
                   </div>
                 </div>
 
                 {/* Latency */}
-                <div className="flex items-start space-x-2">
-                  <Clock className="w-3.5 h-3.5 text-emerald-400 mt-0.5 flex-shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[10px] text-slate-400 font-sans">Round-Trip Latency</div>
-                    <div className="text-emerald-300">
-                      {clusterHealthInfo?.latencyMs ? `${clusterHealthInfo.latencyMs} ms` : "—"}
-                    </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400 font-sans">Latency</div>
+                  <div className="text-emerald-300">
+                    {clusterHealthInfo?.latencyMs ? `${clusterHealthInfo.latencyMs} ms` : "—"}
                   </div>
                 </div>
 
                 {/* Active Auth Identity */}
-                <div className="flex items-start space-x-2">
-                  <Shield className="w-3.5 h-3.5 text-amber-400 mt-0.5 flex-shrink-0" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[10px] text-slate-400 font-sans">Auth Identity</div>
-                    <div className="text-slate-200 truncate" title={clusterHealthInfo?.authIdentity || "default"}>
-                      {clusterHealthInfo?.authIdentity || "default"}
-                    </div>
+                <div className="min-w-0">
+                  <div className="text-[10px] text-slate-400 font-sans">Auth identity</div>
+                  <div className="text-slate-200 truncate" title={clusterHealthInfo?.authIdentity || "default"}>
+                    {clusterHealthInfo?.authIdentity || "default"}
                   </div>
                 </div>
 
@@ -398,7 +387,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onRefreshNamespaces();
               }
             }}
-            className={`h-8 px-2.5 rounded-md bg-slate-950 hover:bg-slate-800/90 border transition-all flex items-center space-x-2 text-xs font-mono shadow-xs cursor-pointer ${
+            className={`h-8 px-2.5 rounded-md bg-slate-950 hover:bg-slate-800/90 border transition-colors duration-150 flex items-center space-x-2 text-xs font-mono shadow-xs cursor-pointer ${
               namespaceDropdownOpen
                 ? "border-cyan-500/60 ring-1 ring-cyan-500/30"
                 : "border-slate-800 hover:border-slate-700"

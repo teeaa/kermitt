@@ -5,10 +5,8 @@ import {
   FolderGit2,
   HardDrive,
   Network,
-  Lock,
   Boxes,
   PanelLeftClose,
-  Pin,
   Edit2,
   X,
   Plus,
@@ -97,14 +95,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      className={`bg-slate-900 border-r border-slate-800 flex flex-col h-full select-none flex-shrink-0 transition-all duration-300 ease-in-out overflow-hidden z-20 ${
+      className={`bg-slate-900 border-r border-slate-800 flex flex-col h-full select-none flex-shrink-0 transition-[width,opacity] duration-150 ease-out overflow-hidden z-20 ${
         isOpen
           ? "w-64 opacity-100"
           : "w-0 opacity-0 border-r-0 pointer-events-none"
       }`}
     >
       {/* App Branding & Collapse Toggle */}
-      <div className="p-3.5 border-b border-slate-800 flex items-center justify-between flex-shrink-0 min-w-[256px]">
+      <div className="p-3 border-b border-slate-800 flex items-center justify-between flex-shrink-0 min-w-[256px]">
         <div className="flex items-center space-x-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold text-base shadow-sm flex-shrink-0">
             🐸
@@ -136,17 +134,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* ==================================================================== */}
         {/* 1. Pinned Quick-Access Items Section (At Top above Context switcher) */}
         {/* ==================================================================== */}
-        <div className={`border-b border-slate-800 ${pinnedItems.length === 0 ? "p-2.5 pb-2" : "p-3"}`}>
-          <div className={`flex items-center justify-between ${pinnedItems.length === 0 ? "" : "mb-1.5"}`}>
-            <label className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase flex items-center space-x-1.5">
-              <Pin className="w-3 h-3 text-amber-400 fill-amber-400/30" />
-              <span>PINNED ITEMS ({pinnedItems.length})</span>
-            </label>
+        <div className="border-b border-slate-800 p-3">
+          <div className={`flex items-center justify-between ${pinnedItems.length === 0 ? "" : "mb-2"}`}>
+            <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+              Pinned ({pinnedItems.length})
+            </span>
             {onCreatePin && (
               <button
                 type="button"
                 onClick={onCreatePin}
                 title="Add custom pinned shortcut"
+                aria-label="Add custom pinned shortcut"
                 className="p-0.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded transition-colors"
               >
                 <Plus className="w-3 h-3" />
@@ -163,12 +161,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 const cardStyle: React.CSSProperties = {
                   backgroundColor: `color-mix(in srgb, ${baseColor} 18%, transparent)`,
-                  border: `1px solid color-mix(in srgb, ${baseColor} 45%, transparent)`,
-                  ...(isTargetActive
-                    ? {
-                        boxShadow: `0 0 0 1px color-mix(in srgb, ${baseColor} 70%, transparent), 0 2px 8px -2px color-mix(in srgb, ${baseColor} 30%, transparent)`,
-                      }
-                    : {}),
+                  border: `1px solid color-mix(in srgb, ${baseColor} ${isTargetActive ? "75%" : "45%"}, transparent)`,
                 };
 
                 return (
@@ -176,7 +169,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     key={pin.id}
                     onClick={() => onSelectPin(pin)}
                     style={cardStyle}
-                    className="group px-2 py-1.5 rounded-lg text-left cursor-pointer transition-all flex items-center justify-between"
+                    className="group px-2 py-1.5 rounded-lg text-left cursor-pointer transition-colors duration-150 flex items-center justify-between"
                   >
                     <div className="flex items-center space-x-2 min-w-0 pr-1">
                       {/* Emoji Icon Badge */}
@@ -244,10 +237,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("pods")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "pods"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <Box
@@ -257,7 +250,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>Pods</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "pods"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"
@@ -271,10 +264,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("jobs")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "jobs"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <Briefcase
@@ -284,7 +277,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>Jobs</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "jobs"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"
@@ -298,10 +291,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("cronjobs")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "cronjobs"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <CalendarClock
@@ -311,7 +304,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>CronJobs</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "cronjobs"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"
@@ -325,10 +318,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("deployments")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "deployments"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <Boxes
@@ -338,7 +331,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>Deployments</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "deployments"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"
@@ -352,10 +345,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("statefulsets")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "statefulsets"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <FolderGit2
@@ -365,7 +358,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>StatefulSets</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "statefulsets"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"
@@ -384,10 +377,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("nodes")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "nodes"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <Cpu
@@ -397,7 +390,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>Nodes</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "nodes"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"
@@ -411,10 +404,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("services")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "services"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <Network
@@ -424,7 +417,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>Services & Ingress</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "services"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"
@@ -438,10 +431,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={() => onSelectResource?.("configmaps")}
-              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+              className={`w-full flex items-center space-x-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer border-l-2 ${
                 activeResource === "configmaps"
-                  ? "bg-cyan-950/60 text-cyan-300 border-l-2 border-cyan-400"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                  ? "bg-cyan-950/60 text-cyan-300 border-cyan-400"
+                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <HardDrive
@@ -451,7 +444,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>ConfigMaps & Secrets</span>
               <span
-                className={`ml-auto text-[10px] px-1.5 py-0.2 rounded-full border transition-opacity duration-300 ${
+                className={`ml-auto text-[10px] px-1.5 py-0.5 rounded-full border ${
                   activeResource === "configmaps"
                     ? "bg-cyan-900/40 text-cyan-300 border-cyan-700/50"
                     : "bg-slate-800 text-slate-400 border-slate-700/60"

@@ -1,18 +1,14 @@
 import React, { useState, useEffect } from "react";
 import {
   X,
-  Layers,
   Box,
   Cpu,
   Copy,
   Check,
   Tag,
-  Key,
-  Network,
   Activity,
   FileCode,
   AlertTriangle,
-  Info,
 } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
@@ -139,28 +135,24 @@ status:
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
-          <div className="flex items-center space-x-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-sky-500/20 text-sky-400 border border-sky-500/30 flex items-center justify-center">
-              <Box className="w-4 h-4" />
+          <div className="min-w-0">
+            <div className="flex items-center space-x-2">
+              <h2 className="text-sm font-semibold text-slate-100 truncate font-mono">
+                {pod.name}
+              </h2>
+              <span className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-slate-800 text-slate-300 border border-slate-700">
+                {pod.status}
+              </span>
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center space-x-2">
-                <h2 className="text-sm font-semibold text-slate-100 truncate font-mono">
-                  {pod.name}
-                </h2>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-slate-800 text-slate-300 border border-slate-700">
-                  {pod.status}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                Namespace: <span className="font-mono text-slate-300">{pod.namespace}</span> • Node:{" "}
-                <span className="font-mono text-slate-300">{pod.nodeName || "Pending"}</span>
-              </p>
-            </div>
+            <p className="text-[11px] text-slate-400 truncate mt-0.5">
+              Namespace: <span className="font-mono text-slate-300">{pod.namespace}</span> · Node:{" "}
+              <span className="font-mono text-slate-300">{pod.nodeName || "Pending"}</span>
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="text-slate-400 hover:text-slate-200 p-1 rounded-md transition-colors"
           >
             <X className="w-4 h-4" />
@@ -251,12 +243,11 @@ status:
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center space-x-2">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
                         <span className="font-mono font-semibold text-slate-200">
                           {c.name}
                         </span>
                         {c.ready && (
-                          <span className="text-[10px] px-1.5 py-0.2 bg-emerald-950 text-emerald-400 rounded border border-emerald-800">
+                          <span className="text-[10px] px-1.5 py-0.5 bg-emerald-950 text-emerald-400 rounded border border-emerald-800">
                             Ready
                           </span>
                         )}
@@ -307,9 +298,8 @@ status:
           {activeTab === "metadata" && (
             <div className="space-y-3">
               <div>
-                <h3 className="text-xs font-semibold text-slate-300 mb-1.5 flex items-center space-x-1">
-                  <Tag className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Kubernetes Labels</span>
+                <h3 className="text-xs font-semibold text-slate-300 mb-1.5">
+                  Labels
                 </h3>
                 <div className="flex flex-wrap gap-1.5">
                   <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded font-mono text-[11px] text-slate-300">
@@ -328,9 +318,8 @@ status:
               </div>
 
               <div className="pt-2 border-t border-slate-800">
-                <h3 className="text-xs font-semibold text-slate-300 mb-1.5 flex items-center space-x-1">
-                  <Key className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Annotations</span>
+                <h3 className="text-xs font-semibold text-slate-300 mb-1.5">
+                  Annotations
                 </h3>
                 <div className="space-y-1 font-mono text-[11px]">
                   <div className="bg-slate-950 p-2 rounded border border-slate-800 flex justify-between">
@@ -354,18 +343,16 @@ status:
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-2 font-mono">
                 <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-                  <span className="text-slate-500 text-[10px] flex items-center space-x-1">
-                    <Network className="w-3 h-3" />
-                    <span>IP Address</span>
+                  <span className="text-slate-500 text-[10px] block">
+                    IP address
                   </span>
                   <span className="text-sm font-semibold text-slate-200">
                     {pod.ip || "Pending"}
                   </span>
                 </div>
                 <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-1">
-                  <span className="text-slate-500 text-[10px] flex items-center space-x-1">
-                    <Layers className="w-3 h-3" />
-                    <span>Age</span>
+                  <span className="text-slate-500 text-[10px] block">
+                    Age
                   </span>
                   <span className="text-sm font-semibold text-slate-200">
                     {pod.age}
@@ -375,7 +362,7 @@ status:
 
               <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-2">
                 <span className="text-[10px] text-slate-500 uppercase tracking-wider block">
-                  Resource Requests & Limits
+                  Resource requests &amp; limits
                 </span>
                 <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
                   <div>
@@ -393,59 +380,42 @@ status:
 
           {activeTab === "events" && (
             <div className="space-y-2 font-mono text-[11px]">
-              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800 flex items-start space-x-2.5">
-                <div className="w-5 h-5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <Info className="w-3 h-3" />
+              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800">
+                <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                  <span className="text-emerald-400 font-semibold">Normal · Scheduled</span>
+                  <span>18m ago</span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                    <span className="text-emerald-400 font-semibold">Normal • Scheduled</span>
-                    <span>18m ago</span>
-                  </div>
-                  <p className="text-slate-200 mt-0.5">
-                    Successfully assigned {pod.namespace}/{pod.name} to {pod.nodeName || "worker-pool-node-01"}
-                  </p>
-                </div>
+                <p className="text-slate-200 mt-0.5">
+                  Successfully assigned {pod.namespace}/{pod.name} to {pod.nodeName || "worker-pool-node-01"}
+                </p>
               </div>
 
-              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800 flex items-start space-x-2.5">
-                <div className="w-5 h-5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <Info className="w-3 h-3" />
+              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800">
+                <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                  <span className="text-emerald-400 font-semibold">Normal · Pulled</span>
+                  <span>17m ago</span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                    <span className="text-emerald-400 font-semibold">Normal • Pulled</span>
-                    <span>17m ago</span>
-                  </div>
-                  <p className="text-slate-200 mt-0.5">
-                    Container image &quot;registry.k8s.io/{pod.name.split("-")[0]}:v1.24.0&quot; already present on machine
-                  </p>
-                </div>
+                <p className="text-slate-200 mt-0.5">
+                  Container image &quot;registry.k8s.io/{pod.name.split("-")[0]}:v1.24.0&quot; already present on machine
+                </p>
               </div>
 
-              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800 flex items-start space-x-2.5">
-                <div className="w-5 h-5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <Info className="w-3 h-3" />
+              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800">
+                <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                  <span className="text-emerald-400 font-semibold">Normal · Started</span>
+                  <span>16m ago</span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                    <span className="text-emerald-400 font-semibold">Normal • Started</span>
-                    <span>16m ago</span>
-                  </div>
-                  <p className="text-slate-200 mt-0.5">
-                    Started container &quot;app&quot;
-                  </p>
-                </div>
+                <p className="text-slate-200 mt-0.5">
+                  Started container &quot;app&quot;
+                </p>
               </div>
 
               {isFailed && (
                 <div className="p-3 bg-rose-950/40 rounded-lg border border-rose-900/60 flex items-start space-x-2.5">
-                  <div className="w-5 h-5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center flex-shrink-0 mt-0.5">
-                    <AlertTriangle className="w-3 h-3" />
-                  </div>
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0 mt-0.5" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                      <span className="text-rose-400 font-semibold">Warning • BackOff</span>
+                      <span className="text-rose-400 font-semibold">Warning · BackOff</span>
                       <span>2m ago (x{pod.restartCount} over 15m)</span>
                     </div>
                     <p className="text-rose-300 mt-0.5">
@@ -467,7 +437,7 @@ status:
                 {copiedKey === "yaml" ? (
                   <>
                     <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Copied!</span>
+                    <span>Copied</span>
                   </>
                 ) : (
                   <>
@@ -484,10 +454,7 @@ status:
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between flex-shrink-0">
-          <span className="text-[10px] text-slate-500">
-            Workload inspector • Kermitt Client
-          </span>
+        <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-end flex-shrink-0">
           <button
             type="button"
             onClick={onClose}

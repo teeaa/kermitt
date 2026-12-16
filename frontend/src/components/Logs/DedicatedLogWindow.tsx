@@ -35,6 +35,7 @@ import { ProcessedLogLine, createProcessedLogLine } from "../../utils/logParser"
 import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
 import { AddStreamPopover } from "./AddStreamPopover";
+import { StreamChipBar } from "./StreamChipBar";
 import {
   LogLineItem,
   STREAM_COLORS,
@@ -754,36 +755,36 @@ export function DedicatedLogWindow() {
       {/* Header Toolbar */}
       <header className="px-3 py-1.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2 flex-shrink-0 flex-wrap">
         {/* Left: Brand, Status, Container Selector, Stream Chips & + Stream */}
-        <div className="flex items-center space-x-2 min-w-0 py-0.5 flex-wrap gap-y-1">
+        <div className="flex items-center space-x-2 min-w-0 flex-1 py-0.5">
           <img src={appIcon} alt="Kermitt" className="w-4 h-4 flex-shrink-0" />
 
           {/* Status Badge */}
           {status === "error" ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80 flex-shrink-0 whitespace-nowrap">
               <AlertTriangle className="w-3 h-3 text-rose-400" />
               <span>ERROR</span>
             </span>
           ) : isAnyStreamLive ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 flex-shrink-0 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <span>
                 LIVE ({activeStreams.length} stream{activeStreams.length === 1 ? "" : "s"})
               </span>
             </span>
           ) : status === "connecting" ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 flex-shrink-0 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
               <span>CONNECTING</span>
             </span>
           ) : (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
               <span>ENDED</span>
             </span>
           )}
 
           {/* Container Selector for Single-Pod View */}
           {isSinglePod && containers.length > 0 ? (
-            <div className="relative" ref={dropdownRef}>
+            <div className="relative flex-shrink-0" ref={dropdownRef}>
               <button
                 type="button"
                 onClick={() => setContainerDropdownOpen((prev) => !prev)}
@@ -828,91 +829,78 @@ export function DedicatedLogWindow() {
               )}
             </div>
           ) : selectedContainer ? (
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/80 font-mono flex items-center space-x-1">
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/80 font-mono flex items-center space-x-1 flex-shrink-0 whitespace-nowrap">
               <Box className="w-2.5 h-2.5" />
               <span>{selectedContainer}</span>
             </span>
           ) : null}
 
-          {/* Interactive Multiplexed Pod Stream Chips */}
+          {/* Interactive Multiplexed Pod Stream Chips with Full Names & Overflow Popover */}
           {activeStreams.length > 0 ? (
-            <div className="flex items-center space-x-1.5 overflow-x-auto max-w-[420px] scrollbar-none py-0.5">
-              {activeStreams.map((stream) => {
-                const isHidden = hiddenPods.includes(stream.podName);
-                return (
-                  <div
-                    key={stream.streamId}
-                    className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-mono border transition-all ${
-                      isHidden
-                        ? "bg-slate-900/40 border-slate-800 text-slate-500 line-through opacity-60"
-                        : "bg-slate-950/80 border-slate-700 text-slate-200"
-                    }`}
+            <StreamChipBar
+              streams={activeStreams}
+              hiddenPods={hiddenPods}
+              onTogglePodVisibility={togglePodVisibility}
+              onRemoveStream={handleRemoveStream}
+              canRemove={activeStreams.length > 1}
+              trailing={
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAddStreamOpen((prev) => !prev);
+                    }}
+                    className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                    title="Add another pod stream to this window"
                   >
-                    <button
-                      type="button"
-                      onClick={() => togglePodVisibility(stream.podName)}
-                      title={
-                        isHidden
-                          ? `Show logs for ${stream.podName}`
-                          : `Hide logs for ${stream.podName}`
-                      }
-                      className="inline-flex items-center space-x-1 cursor-pointer focus:outline-none"
-                    >
-                      <span
-                        className="w-1.5 h-1.5 rounded-full flex-shrink-0"
-                        style={{ backgroundColor: stream.color }}
-                      />
-                      <span className="truncate max-w-[160px]">{stream.podName}</span>
-                    </button>
-                    {activeStreams.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveStream(stream.streamId);
-                        }}
-                        title={`Remove stream for ${stream.podName}`}
-                        className="ml-0.5 text-slate-400 hover:text-rose-400 p-0.5 rounded transition-colors cursor-pointer"
-                      >
-                        <X className="w-2.5 h-2.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <span className="font-semibold text-xs text-white truncate font-mono">{podName}</span>
-          )}
+                    <Plus className="w-3 h-3 text-cyan-400" />
+                    <span>Stream</span>
+                  </button>
 
-          {/* [+ Stream] Button & Popover */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setAddStreamOpen((prev) => !prev);
-              }}
-              className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs"
-              title="Add another pod stream to this window"
-            >
-              <Plus className="w-3 h-3 text-cyan-400" />
-              <span>Stream</span>
-            </button>
-
-            <AddStreamPopover
-              isOpen={addStreamOpen}
-              onClose={() => setAddStreamOpen(false)}
-              allPods={allPods}
-              activeStreams={activeStreams}
-              activeNamespace={namespace}
-              onSelectPod={handleAddStream}
+                  <AddStreamPopover
+                    isOpen={addStreamOpen}
+                    onClose={() => setAddStreamOpen(false)}
+                    allPods={allPods}
+                    activeStreams={activeStreams}
+                    activeNamespace={namespace}
+                    onSelectPod={handleAddStream}
+                  />
+                </div>
+              }
             />
-          </div>
+          ) : (
+            <>
+              <span className="font-semibold text-xs text-white truncate font-mono">{podName}</span>
+              <div className="relative flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAddStreamOpen((prev) => !prev);
+                  }}
+                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                  title="Add another pod stream to this window"
+                >
+                  <Plus className="w-3 h-3 text-cyan-400" />
+                  <span>Stream</span>
+                </button>
+
+                <AddStreamPopover
+                  isOpen={addStreamOpen}
+                  onClose={() => setAddStreamOpen(false)}
+                  allPods={allPods}
+                  activeStreams={activeStreams}
+                  activeNamespace={namespace}
+                  onSelectPod={handleAddStream}
+                />
+              </div>
+            </>
+          )}
         </div>
 
         {/* Right: Search, Filters, Display & Utility Controls */}
-        <div className="flex items-center space-x-1.5">
+        <div className="flex items-center space-x-1.5 flex-shrink-0">
           {/* Search Bar */}
           {isSearchOpen ? (
             <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">

@@ -49,6 +49,7 @@ import {
 import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
 import { AddStreamPopover } from "./AddStreamPopover";
+import { StreamChipBar } from "./StreamChipBar";
 import { ExecTerminalView } from "./ExecTerminalView";
 import {
   LogLineItem,
@@ -1728,58 +1729,58 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       {/* 2. Active Tab Sub-Toolbar: Multiplexing Controls & Tools */}
       <div className="px-4 py-1.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 select-none flex-shrink-0 flex-wrap">
         {/* Left: Stream Context & Multiplexing Chips */}
-        <div className="flex items-center space-x-2 min-w-0 py-0.5">
+        <div className="flex items-center space-x-2 min-w-0 flex-1 py-0.5">
           {/* Status Badge */}
           {activeTab.kind === "Exec" ? (
             activeTab.status === "error" ? (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80">
+              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80 flex-shrink-0 whitespace-nowrap">
                 <AlertTriangle className="w-3 h-3 text-rose-400" />
                 <span>SHELL ERROR</span>
               </span>
             ) : activeTab.status === "ended" ? (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
                 <span>EXITED</span>
               </span>
             ) : activeTab.status === "live" ? (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">
+              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 flex-shrink-0 whitespace-nowrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                 <span>SHELL ACTIVE</span>
               </span>
             ) : (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800">
+              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 flex-shrink-0 whitespace-nowrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
                 <span>CONNECTING</span>
               </span>
             )
           ) : activeTab.isTerminated ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
               <span>TERMINATED</span>
             </span>
           ) : activeTab.status === "error" ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80 flex-shrink-0 whitespace-nowrap">
               <AlertTriangle className="w-3 h-3 text-rose-400" />
               <span>ERROR</span>
             </span>
           ) : activeTab.isPrevious ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/80 text-amber-300 border border-amber-600/80">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/80 text-amber-300 border border-amber-600/80 flex-shrink-0 whitespace-nowrap">
               <History className="w-3 h-3 text-amber-400" />
               <span>PREVIOUS</span>
             </span>
           ) : isAnyStreamLive ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 flex-shrink-0 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               <span>LIVE ({activeTab.activeStreams.length} stream{activeTab.activeStreams.length === 1 ? "" : "s"})</span>
             </span>
           ) : (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
               <span>PAUSED</span>
             </span>
           )}
 
           {/* Container Selector for single-pod or exec session */}
           {(activeTab.kind === "Pod" || activeTab.kind === "Exec") && currentContainers.length > 0 && (
-            <div className="relative" ref={dropdownRef}>
+            <div className="relative flex-shrink-0" ref={dropdownRef}>
               <button
                 type="button"
                 onClick={() => setContainerDropdownOpen(!containerDropdownOpen)}
@@ -1826,95 +1827,46 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             </div>
           )}
 
-          {/* Interactive Multiplexed Pod Stream Chips with Remove Button (Log tabs only) */}
-          {activeTab.kind !== "Exec" && activeTab.activeStreams.length > 0 && (
-            <div className="flex items-center space-x-1.5 overflow-x-auto max-w-[420px] scrollbar-none py-0.5">
-              {activeTab.activeStreams.map((stream) => {
-                const isHidden = hiddenPods.includes(stream.podName);
-                return (
-                  <div
-                    key={stream.streamId}
-                    className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-mono border transition-all ${
-                      stream.isTerminated
-                        ? "bg-slate-900/60 border-slate-700 text-slate-400"
-                        : isHidden
-                        ? "bg-slate-900/40 border-slate-800 text-slate-500 line-through opacity-60"
-                        : "bg-slate-950/80 border-slate-700 text-slate-200"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => togglePodVisibility(stream.podName)}
-                      title={
-                        stream.isTerminated
-                          ? `Pod ${stream.podName} is terminated`
-                          : isHidden
-                          ? `Show logs for ${stream.podName}`
-                          : `Hide logs for ${stream.podName}`
-                      }
-                      className="inline-flex items-center space-x-1 cursor-pointer focus:outline-none"
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                          stream.isTerminated ? "bg-slate-500" : ""
-                        }`}
-                        style={{ backgroundColor: stream.isTerminated ? undefined : stream.color }}
-                      />
-                      <span className="truncate max-w-[115px]">{stream.podName}</span>
-                      {stream.isTerminated && (
-                        <span className="text-[9px] text-slate-400 bg-slate-800 px-1 rounded border border-slate-700 ml-1">
-                          [Offline]
-                        </span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleRemoveStream(stream.streamId);
-                      }}
-                      title={`Remove stream for ${stream.podName}`}
-                      className="ml-0.5 text-slate-400 hover:text-rose-400 p-0.5 rounded transition-colors cursor-pointer"
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* [+ Stream] Button & Popover (Log tabs only) */}
+          {/* Interactive Multiplexed Pod Stream Chips with Full Names & Overflow Popover (Log tabs only) */}
           {activeTab.kind !== "Exec" && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setAddStreamOpen((prev) => !prev);
-                }}
-                className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs"
-                title="Add another pod stream to this tab"
-              >
-                <Plus className="w-3 h-3 text-cyan-400" />
-                <span>Stream</span>
-              </button>
+            <StreamChipBar
+              streams={activeTab.activeStreams}
+              hiddenPods={hiddenPods}
+              onTogglePodVisibility={togglePodVisibility}
+              onRemoveStream={handleRemoveStream}
+              canRemove={true}
+              trailing={
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAddStreamOpen((prev) => !prev);
+                    }}
+                    className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                    title="Add another pod stream to this tab"
+                  >
+                    <Plus className="w-3 h-3 text-cyan-400" />
+                    <span>Stream</span>
+                  </button>
 
-              <AddStreamPopover
-                isOpen={addStreamOpen}
-                onClose={() => setAddStreamOpen(false)}
-                allPods={allPods || []}
-                activeStreams={activeTab.activeStreams}
-                activeNamespace={activeTab.namespace}
-                onSelectPod={handleAddStream}
-              />
-            </div>
+                  <AddStreamPopover
+                    isOpen={addStreamOpen}
+                    onClose={() => setAddStreamOpen(false)}
+                    allPods={allPods || []}
+                    activeStreams={activeTab.activeStreams}
+                    activeNamespace={activeTab.namespace}
+                    onSelectPod={handleAddStream}
+                  />
+                </div>
+              }
+            />
           )}
         </div>
 
         {/* Right: Actions */}
         {activeTab.kind === "Exec" ? (
-          <div className="flex items-center space-x-2 text-[11px] font-mono text-slate-400">
+          <div className="flex items-center space-x-2 text-[11px] font-mono text-slate-400 flex-shrink-0">
             <span className="inline-flex items-center space-x-1 text-slate-400">
               <SquareTerminal className="w-3.5 h-3.5 text-emerald-400" />
               <span>PTY Terminal</span>
@@ -1923,7 +1875,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             <span>xterm.js</span>
           </div>
         ) : (
-          <div className="flex items-center space-x-1.5">
+          <div className="flex items-center space-x-1.5 flex-shrink-0">
           {/* Search Bar */}
           {isSearchOpen ? (
             <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">

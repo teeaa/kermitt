@@ -16,6 +16,8 @@ import {
   ChevronUp,
   ChevronDown,
   ArrowUpDown,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { QuickToolItem, QuickToolId, ALL_QUICK_TOOLS } from "../../hooks/useQuickTools";
@@ -27,8 +29,16 @@ import {
   parseAgeToSeconds,
 } from "../../hooks/useTableColumns";
 import { ColumnVisibilityMenu } from "../Common/ColumnVisibilityMenu";
+import { HistoryInput } from "../Common/HistoryInput";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { useKeyboardNav } from "../../hooks/useKeyboardNav";
+
+export function isCompletedPod(pod: ipc.PodSummary): boolean {
+  const s = String(pod.status || "").toLowerCase();
+  return s === "completed" || s === "succeeded";
+}
+
+const STORAGE_KEY_SHOW_COMPLETED = "kermitt:show-completed-pods";
 
 export type ColumnKey =
   | "status"
@@ -207,9 +217,11 @@ interface PodTableProps {
   onToast?: (message: string) => void;
   // Multi-pod combined logs action
   onViewCombinedLogs?: (pods: ipc.PodSummary[]) => void;
+  // Copy-to-pod / Download-from-pod action
+  onCopyFiles?: (pod: ipc.PodSummary) => void;
 }
 
-type StatusFilterType = "ALL" | "RUNNING" | "ISSUES" | "PENDING";
+type StatusFilterType = "ALL" | "RUNNING" | "ISSUES" | "PENDING" | "COMPLETED";
 type SortDirection = "asc" | "desc";
 
 interface SortConfig {
@@ -235,13 +247,35 @@ export const PodTable: React.FC<PodTableProps> = ({
   onInspectPod,
   onToast,
   onViewCombinedLogs,
+  onCopyFiles,
 }) => {
   // Defensive normalization: guarantee pods is always a valid array
   const safePods = useMemo(() => (Array.isArray(pods) ? pods : []), [pods]);
 
   const [internalSearchTerm, setInternalSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilterType>("ALL");
+  const [showCompleted, setShowCompleted] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SHOW_COMPLETED);
+      return saved === "true";
+    } catch {
+      return false;
+    }
+  });
   const [copiedPodName, setCopiedPodName] = useState<string | null>(null);
+
+  const toggleShowCompleted = () => {
+    setShowCompleted((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_KEY_SHOW_COMPLETED, String(next));
+      } catch {}
+      if (!next && statusFilter === "COMPLETED") {
+        setStatusFilter("ALL");
+      }
+      return next;
+    });
+  };
 
   // Multi-pod selection state
   const [selectedPodNames, setSelectedPodNames] = useState<string[]>([]);
@@ -361,23 +395,28 @@ export const PodTable: React.FC<PodTableProps> = ({
 
       if (!matchesSearch) return false;
 
+      if (statusFilter === "COMPLETED") {
+        return isCompletedPod(pod);
+      }
       if (statusFilter === "RUNNING") {
         return pod.status === "Running";
       }
       if (statusFilter === "ISSUES") {
         return (
-          pod.status === "CrashLoopBackOff" ||
-          pod.status === "Failed" ||
-          pod.restartCount > 0
+          !isCompletedPod(pod) &&
+          (pod.status === "CrashLoopBackOff" ||
+            pod.status === "Failed" ||
+            pod.restartCount > 0)
         );
       }
       if (statusFilter === "PENDING") {
         return pod.status === "Pending";
       }
 
-      return true;
+      // Default ALL view hides Completed/Succeeded pods unless toggled on
+      return showCompleted || !isCompletedPod(pod);
     });
-  }, [safePods, activeSearchTerm, statusFilter]);
+  }, [safePods, activeSearchTerm, statusFilter, showCompleted]);
 
   // Sorted and Filtered pods
   const sortedAndFilteredPods = useMemo(() => {
@@ -510,7 +549,13 @@ export const PodTable: React.FC<PodTableProps> = ({
     let running = 0;
     let issues = 0;
     let pending = 0;
+    let completed = 0;
     safePods.forEach((p) => {
+      const done = isCompletedPod(p);
+      if (done) {
+        completed++;
+        return;
+      }
       if (p.status === "Running") running++;
       if (
         p.status === "CrashLoopBackOff" ||
@@ -520,8 +565,16 @@ export const PodTable: React.FC<PodTableProps> = ({
         issues++;
       if (p.status === "Pending") pending++;
     });
-    return { all: safePods.length, running, issues, pending };
-  }, [safePods]);
+    const active = safePods.length - completed;
+    return {
+      all: showCompleted ? safePods.length : active,
+      active,
+      running,
+      issues,
+      pending,
+      completed,
+    };
+  }, [safePods, showCompleted]);
 
   const resetFilters = () => {
     handleSearchChange("");
@@ -630,24 +683,73 @@ export const PodTable: React.FC<PodTableProps> = ({
             >
               Pending ({counts.pending})
             </button>
+
+            <button
+              type="button"
+              onClick={() => setStatusFilter("COMPLETED")}
+              className={`px-2.5 py-1 rounded-md transition-colors ${
+                statusFilter === "COMPLETED"
+                  ? "bg-blue-950/80 text-blue-300 font-medium border border-blue-800/60 shadow-xs"
+                  : "text-slate-400 hover:text-blue-400"
+              }`}
+              title="Show only Completed / Succeeded pods"
+            >
+              Completed ({counts.completed})
+            </button>
           </div>
+
+          {/* Easy One-Click Toggle for Completed Pods in Default View */}
+          <button
+            type="button"
+            onClick={toggleShowCompleted}
+            title={
+              showCompleted
+                ? "Hide completed pods from the default All view"
+                : "Include completed pods in the default All view"
+            }
+            className={`px-2 py-1.5 rounded-md text-xs border transition-colors flex items-center space-x-1.5 flex-shrink-0 cursor-pointer ${
+              showCompleted
+                ? "bg-blue-950/70 border-blue-700/80 text-blue-300 font-medium"
+                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
+            }`}
+          >
+            {showCompleted ? (
+              <Eye className="w-3.5 h-3.5 text-blue-400" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+            )}
+            <span className="hidden lg:inline">
+              {showCompleted ? "Showing Completed" : "Completed"}
+            </span>
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                showCompleted
+                  ? "bg-blue-500/20 text-blue-200"
+                  : counts.completed > 0
+                  ? "bg-slate-800 text-slate-300"
+                  : "bg-slate-900 text-slate-500"
+              }`}
+            >
+              {counts.completed}
+            </span>
+          </button>
 
           {/* Substring Search Input */}
           <div className="relative min-w-[220px]">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+            <HistoryInput
               ref={searchInputRef}
-              type="text"
+              historyKey="pods-search"
               placeholder="Search pods (name, IP, pattern) [Press /]..."
               value={activeSearchTerm}
-              onChange={(e) => handleSearchChange(e.target.value)}
+              onChange={handleSearchChange}
               className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-md pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-colors"
             />
             {activeSearchTerm && (
               <button
                 type="button"
                 onClick={() => handleSearchChange("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 z-10"
               >
                 <XCircle className="w-3.5 h-3.5" />
               </button>
@@ -853,18 +955,43 @@ export const PodTable: React.FC<PodTableProps> = ({
                       <Filter className="w-5 h-5 text-slate-400" />
                     </div>
                     <div>
-                      <h3 className="text-sm font-medium text-slate-200">No matching pods found</h3>
+                      <h3 className="text-sm font-medium text-slate-200">
+                        {!activeSearchTerm &&
+                        statusFilter === "ALL" &&
+                        !showCompleted &&
+                        counts.completed > 0
+                          ? `Only completed pods exist (${counts.completed} hidden)`
+                          : "No matching pods found"}
+                      </h3>
                       <p className="text-xs text-slate-500 mt-1">
-                        No pods match &quot;{activeSearchTerm}&quot; with status &quot;{statusFilter}&quot;.
+                        {!activeSearchTerm &&
+                        statusFilter === "ALL" &&
+                        !showCompleted &&
+                        counts.completed > 0
+                          ? "Completed pods are hidden in the default view."
+                          : `No pods match "${activeSearchTerm}" with status "${statusFilter}".`}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={resetFilters}
-                      className="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors border border-slate-700"
-                    >
-                      Reset Filters
-                    </button>
+                    {!activeSearchTerm &&
+                    statusFilter === "ALL" &&
+                    !showCompleted &&
+                    counts.completed > 0 ? (
+                      <button
+                        type="button"
+                        onClick={toggleShowCompleted}
+                        className="px-3 py-1.5 rounded-md text-xs font-medium bg-blue-950/80 hover:bg-blue-900 text-blue-200 transition-colors border border-blue-700 cursor-pointer"
+                      >
+                        Show Completed Pods ({counts.completed})
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={resetFilters}
+                        className="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors border border-slate-700"
+                      >
+                        Reset Filters
+                      </button>
+                    )}
                   </div>
                 </td>
               </tr>
@@ -1157,6 +1284,9 @@ export const PodTable: React.FC<PodTableProps> = ({
           }}
           onOpenExec={(pod) => {
             onExecuteTool?.("exec", pod);
+          }}
+          onCopyFiles={(pod) => {
+            onCopyFiles?.(pod);
           }}
           onInspectDetails={(pod, tab) => {
             if (onInspectPod) {

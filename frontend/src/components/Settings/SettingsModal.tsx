@@ -698,7 +698,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <span>Play Notification Sound</span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        Play an alert sound chime (can be enabled independently without visual popups)
+                        Play an audio beep only while in log view when one of the streamed containers goes away
                       </p>
                     </div>
                   </label>

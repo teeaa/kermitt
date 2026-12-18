@@ -5,6 +5,32 @@
 
 let audioCtx: AudioContext | null = null;
 
+let lastLogBeepTime = 0;
+const LOG_BEEP_DEBOUNCE_MS = 1500;
+
+/**
+ * Plays the audio beep ONLY when called from an active log view when one of its
+ * streamed containers disappears, respecting the user's alert sound setting.
+ */
+export function playLogContainerGoneBeep(): void {
+  try {
+    const raw = localStorage.getItem("kermitt:alert-settings");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed.enabled === false || parsed.actionSound === false) {
+        return;
+      }
+    }
+  } catch {}
+
+  const now = Date.now();
+  if (now - lastLogBeepTime < LOG_BEEP_DEBOUNCE_MS) {
+    return;
+  }
+  lastLogBeepTime = now;
+  playNotificationChime();
+}
+
 export function playNotificationChime(): void {
   try {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;

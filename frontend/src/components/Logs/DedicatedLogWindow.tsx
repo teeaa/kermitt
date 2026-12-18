@@ -27,15 +27,30 @@ import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi, LogPayload } from "../../services/kubeApi";
 import {
   LogFilterRule,
+  LogHighlightRule,
+  LogFilterPreset,
   extractFilterPatterns,
-  matchesLogFilterRules,
+  matchesCompiledFilters,
+  compileHighlightRules,
 } from "../../hooks/useLogFilters";
+import {
+  LogTimeRange,
+  LogExportFormat,
+  getTimeRangeOption,
+  formatLogsForExport,
+  buildExportFilename,
+  parseJumpTimestamp,
+  findNearestLogRowByTimestamp,
+} from "../../utils/logExportAndTime";
+import { playLogContainerGoneBeep } from "../../utils/sound";
 import { copyText } from "../../utils/clipboard";
 import { ProcessedLogLine, createProcessedLogLine } from "../../utils/logParser";
 import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
+import { LogToolbarExtras } from "./LogToolbarExtras";
 import { AddStreamPopover } from "./AddStreamPopover";
 import { StreamChipBar } from "./StreamChipBar";
+import { HistoryInput } from "../Common/HistoryInput";
 import {
   LogLineItem,
   STREAM_COLORS,
@@ -91,8 +106,12 @@ export function DedicatedLogWindow() {
   const [copiedLogs, setCopiedLogs] = useState<boolean>(false);
   const [windowToast, setWindowToast] = useState<string | null>(null);
 
-  // Filter rules state
+  // Filter, highlight, preset, time-range & jump state
   const [filterRules, setFilterRules] = useState<LogFilterRule[]>([]);
+  const [highlightRules, setHighlightRules] = useState<LogHighlightRule[]>([]);
+  const [activePresetName, setActivePresetName] = useState<string | null>(null);
+  const [timeRange, setTimeRange] = useState<LogTimeRange>("default");
+  const [jumpHighlightLineId, setJumpHighlightLineId] = useState<string | null>(null);
   const [filterModalOpen, setFilterModalOpen] = useState<boolean>(false);
 
   // Search state (deferred query + Web Worker off-thread filtering)
@@ -118,6 +137,7 @@ export function DedicatedLogWindow() {
   const activeStreamsRegistryRef = useRef<
     Map<string, { unsubscribe: () => void; stop: () => void }>
   >(new Map());
+  const manualStopStreamIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setWindowToast(msg);
@@ -251,8 +271,10 @@ export function DedicatedLogWindow() {
       targetPodName: string,
       targetContainerName: string,
       color: string,
-      isAborted?: () => boolean
+      isAborted?: () => boolean,
+      range: LogTimeRange = "default"
     ): Promise<DedicatedStreamTarget | null> => {
+      const rangeOpt = getTimeRangeOption(range);
       try {
         const { streamId: createdId, unsubscribe } =
           await kubeApi.startAndSubscribeLogStream(
@@ -263,6 +285,8 @@ export function DedicatedLogWindow() {
               follow: true,
               previous: false,
               timestamps: true,
+              sinceSeconds: rangeOpt.sinceSeconds ? rangeOpt.sinceSeconds : undefined,
+              allLines: Boolean(rangeOpt.allLines),
             }),
             (payload: LogPayload) => {
               if (isAborted?.()) return;
@@ -278,7 +302,14 @@ export function DedicatedLogWindow() {
             },
             (reason, sid) => {
               if (isAborted?.()) return;
-              console.info("[LOG-WIN] Stream ended:", { streamId: sid, reason });
+              const wasManualStop = sid ? manualStopStreamIdsRef.current.has(sid) : false;
+              if (sid && wasManualStop) {
+                manualStopStreamIdsRef.current.delete(sid);
+              }
+              console.info("[LOG-WIN] Stream ended:", { streamId: sid, reason, wasManualStop });
+              if (!wasManualStop && reason === "eof") {
+                playLogContainerGoneBeep();
+              }
               setActiveStreams((prev) => {
                 const updated = prev.map((s) =>
                   s.streamId === sid ? { ...s, status: "ended" as const } : s
@@ -341,7 +372,8 @@ export function DedicatedLogWindow() {
 
   // Stop all active streams helper
   const stopAllStreams = useCallback(() => {
-    activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }) => {
+    activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }, sid) => {
+      manualStopStreamIdsRef.current.add(sid);
       try {
         unsubscribe();
       } catch {}
@@ -351,6 +383,67 @@ export function DedicatedLogWindow() {
     });
     activeStreamsRegistryRef.current.clear();
   }, []);
+
+  // Listen for pod deletion/termination of any streamed container in this log window
+  useEffect(() => {
+    const unsub = kubeApi.subscribeToResourceChanges((event) => {
+      if (event.resourceType !== "pod") return;
+      const isGone =
+        event.action === "delete" ||
+        event.phase === "Terminated" ||
+        event.phase === "Failed" ||
+        event.phase === "Completed";
+      if (!isGone) return;
+
+      setActiveStreams((prev) => {
+        const matches = prev.filter(
+          (s) =>
+            s.podName === event.name &&
+            (!event.namespace || s.namespace === event.namespace) &&
+            s.status !== "ended"
+        );
+        if (matches.length === 0) return prev;
+
+        playLogContainerGoneBeep();
+        matches.forEach((s) => {
+          manualStopStreamIdsRef.current.add(s.streamId);
+          const entry = activeStreamsRegistryRef.current.get(s.streamId);
+          if (entry) {
+            entry.unsubscribe();
+            entry.stop();
+            activeStreamsRegistryRef.current.delete(s.streamId);
+          }
+        });
+
+        const nowIso = new Date().toISOString();
+        incomingQueueRef.current.push(
+          createProcessedLogLine({
+            streamId: matches[0].streamId,
+            namespace: event.namespace || namespace,
+            podName: event.name,
+            containerName: matches[0].containerName || "system",
+            timestamp: nowIso,
+            line: `[SYSTEM] Pod "${event.name}" terminated / deleted from cluster. Log stream disconnected at ${nowIso}.`,
+            raw: `[SYSTEM] Pod "${event.name}" terminated / deleted from cluster. Log stream disconnected at ${nowIso}.`,
+            isStderr: false,
+            color: "#f59e0b",
+            isSystemBanner: true,
+          })
+        );
+
+        const next = prev.map((s) =>
+          s.podName === event.name && (!event.namespace || s.namespace === event.namespace)
+            ? { ...s, status: "ended" as const }
+            : s
+        );
+        if (!next.some((s) => s.status === "live")) {
+          setStatus("ended");
+        }
+        return next;
+      });
+    });
+    return unsub;
+  }, [namespace]);
 
   // Initialize initial pod stream on mount and clean up on unmount / window close
   useEffect(() => {
@@ -448,6 +541,7 @@ export function DedicatedLogWindow() {
 
   // Remove a stream from multiplexed view
   const handleRemoveStream = useCallback((streamIdToRemove: string) => {
+    manualStopStreamIdsRef.current.add(streamIdToRemove);
     const entry = activeStreamsRegistryRef.current.get(streamIdToRemove);
     if (entry) {
       try {
@@ -520,11 +614,9 @@ export function DedicatedLogWindow() {
     return matches;
   }, [lines, isSearchOpen, deferredQuery, workerFilteredIndices]);
 
-  // Visible lines after search, hidden pods, and include/exclude filter rules
+  // Visible lines after search, hidden pods, and compiled include/exclude filter rules
   const visibleLines = useMemo<ProcessedLogLine[]>(() => {
-    const { excludes, includes } = extractFilterPatterns(filterRules);
-    const hasExcludes = excludes.length > 0;
-    const hasIncludes = includes.length > 0;
+    const compiledFilters = extractFilterPatterns(filterRules);
     const hasHidden = hiddenPods.length > 0;
     const result: ProcessedLogLine[] = [];
 
@@ -533,7 +625,7 @@ export function DedicatedLogWindow() {
         const line = lines[filteredIndices[k]];
         if (!line) continue;
         if (hasHidden && hiddenPods.includes(line.podName)) continue;
-        if ((hasExcludes || hasIncludes) && !matchesLogFilterRules(line.lower, excludes, includes)) {
+        if (compiledFilters.hasAny && !matchesCompiledFilters(line.raw ?? line.line, line.lower, compiledFilters)) {
           continue;
         }
         result.push(line);
@@ -542,7 +634,7 @@ export function DedicatedLogWindow() {
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (hasHidden && hiddenPods.includes(line.podName)) continue;
-        if ((hasExcludes || hasIncludes) && !matchesLogFilterRules(line.lower, excludes, includes)) {
+        if (compiledFilters.hasAny && !matchesCompiledFilters(line.raw ?? line.line, line.lower, compiledFilters)) {
           continue;
         }
         result.push(line);
@@ -551,6 +643,127 @@ export function DedicatedLogWindow() {
 
     return result;
   }, [lines, hiddenPods, filterRules, filteredIndices]);
+
+  const compiledHighlights = useMemo(
+    () => compileHighlightRules(highlightRules),
+    [highlightRules]
+  );
+
+  // Switch quick time-range (restarts active streams cleanly)
+  const handleSelectTimeRange = useCallback(
+    async (nextRange: LogTimeRange) => {
+      setTimeRange(nextRange);
+      const targets =
+        activeStreams.length > 0
+          ? [...activeStreams]
+          : [
+              {
+                streamId: "",
+                namespace,
+                podName,
+                containerName: selectedContainer,
+                color: getDeterministicColor(podName),
+                status: "connecting" as const,
+              },
+            ];
+      stopAllStreams();
+      incomingQueueRef.current = [];
+      setLines([]);
+      setExpandedLines(new Set());
+      setActiveStreams([]);
+      setStatus("connecting");
+      setErrorMessage(null);
+      setAutoScroll(true);
+
+      const restarted = await Promise.all(
+        targets.map((s) =>
+          startStreamForPod(
+            s.namespace,
+            s.podName,
+            s.containerName,
+            s.color,
+            undefined,
+            nextRange
+          )
+        )
+      );
+      const valid = restarted.filter((s): s is DedicatedStreamTarget => s !== null);
+      if (valid.length > 0) {
+        setActiveStreams(valid);
+        setStatus("live");
+      }
+      showToast(`Time range set to ${getTimeRangeOption(nextRange).label}`);
+    },
+    [activeStreams, namespace, podName, selectedContainer, stopAllStreams, startStreamForPod, showToast]
+  );
+
+  const handleJumpToTimestamp = useCallback(
+    (rawInput: string) => {
+      if (visibleLines.length === 0) {
+        showToast("No log lines available to jump to");
+        return;
+      }
+      const targetMs = parseJumpTimestamp(rawInput, visibleLines);
+      if (targetMs === null) {
+        showToast(`Could not parse timestamp "${rawInput}" (try 14:32:05 or -5m)`);
+        return;
+      }
+      const rowIdx = findNearestLogRowByTimestamp(visibleLines, targetMs);
+      if (rowIdx < 0) {
+        showToast("No timestamped log lines found");
+        return;
+      }
+      const matchedLine = visibleLines[rowIdx];
+      setAutoScroll(false);
+      setJumpHighlightLineId(matchedLine.id);
+      setTimeout(() => {
+        setJumpHighlightLineId((cur) => (cur === matchedLine.id ? null : cur));
+      }, 2800);
+
+      if (logContainerRef.current) {
+        const targetScrollTop = Math.max(
+          0,
+          rowIdx * ROW_HEIGHT - logContainerRef.current.clientHeight / 2
+        );
+        logContainerRef.current.scrollTo({ top: targetScrollTop, behavior: "smooth" });
+      }
+      showToast(
+        `Jumped to line ${rowIdx + 1}${matchedLine.timestamp ? ` (${matchedLine.timestamp})` : ""}`
+      );
+    },
+    [visibleLines, showToast]
+  );
+
+  const handleExportLogs = useCallback(
+    async (format: LogExportFormat) => {
+      if (visibleLines.length === 0) return;
+      try {
+        const content = formatLogsForExport(visibleLines, format, {
+          showPrefixes: showPrefixes || activeStreams.length > 1,
+          showTimestamps,
+        });
+        const defaultName = buildExportFilename(podName, format);
+        const savedPath = await kubeApi.exportLogsToFile(defaultName, format, content);
+        if (savedPath) {
+          const shortName = savedPath.split(/[\\/]/).pop() || savedPath;
+          showToast(`Exported ${visibleLines.length} lines to ${shortName}`);
+        }
+      } catch (err: any) {
+        showToast(`Export failed: ${err?.message || err}`);
+      }
+    },
+    [visibleLines, showPrefixes, activeStreams.length, showTimestamps, podName, showToast]
+  );
+
+  const handleApplyPreset = useCallback(
+    (preset: LogFilterPreset) => {
+      setFilterRules(preset.filterRules.map((r) => ({ ...r })));
+      setHighlightRules(preset.highlightRules.map((h) => ({ ...h })));
+      setActivePresetName(preset.name);
+      showToast(`Applied preset "${preset.name}"`);
+    },
+    [showToast]
+  );
 
   // Count search matches in visible lines and map each match to its row
   const { totalSearchMatches, matchRowIndices } = useMemo(() => {
@@ -905,12 +1118,12 @@ export function DedicatedLogWindow() {
           {isSearchOpen ? (
             <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">
               <Search className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-              <input
+              <HistoryInput
                 ref={searchInputRef}
-                type="text"
+                historyKey="log-search"
                 value={searchInput}
-                onChange={(e) => {
-                  setSearchInput(e.target.value);
+                onChange={(val) => {
+                  setSearchInput(val);
                   setActiveMatchIndex(0);
                 }}
                 onKeyDown={handleSearchKeyDown}
@@ -962,24 +1175,39 @@ export function DedicatedLogWindow() {
             </button>
           )}
 
-          {/* Filter Rules Engine Button */}
+          {/* Filter & Highlight Rules Engine Button */}
           <button
             type="button"
             onClick={() => setFilterModalOpen(true)}
-            title="Manage filter rules"
+            title="Manage filter rules, capture highlights & saved presets"
             className={`p-1 rounded text-xs transition-colors border flex items-center space-x-1 cursor-pointer ${
-              filterRules.length > 0
+              filterRules.length > 0 || highlightRules.length > 0
                 ? "bg-cyan-950/80 border-cyan-700 text-cyan-300 font-medium"
                 : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            {filterRules.length > 0 && (
-              <span className="w-3.5 h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
-                {filterRules.length}
+            {(filterRules.length > 0 || highlightRules.length > 0) && (
+              <span className="px-1 min-w-[14px] h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
+                {filterRules.length + highlightRules.length}
               </span>
             )}
           </button>
+
+          {/* Saved Presets, Time Range, Jump-to-Timestamp & Export */}
+          <LogToolbarExtras
+            activeNamespace={namespace}
+            workloadName={podName}
+            workloadKind="Pod"
+            activePresetName={activePresetName}
+            onApplyPreset={handleApplyPreset}
+            onOpenFilterModal={() => setFilterModalOpen(true)}
+            timeRange={timeRange}
+            onSelectTimeRange={handleSelectTimeRange}
+            onJumpToTimestamp={handleJumpToTimestamp}
+            visibleLineCount={visibleLines.length}
+            onExportLogs={handleExportLogs}
+          />
 
           {/* Pod/Container Prefixes Toggle */}
           <button
@@ -1182,6 +1410,8 @@ export function DedicatedLogWindow() {
                       entry={entry}
                       searchQuery={activeSearchQuery}
                       activeOccurrence={activeOccurrence}
+                      compiledHighlights={compiledHighlights}
+                      isJumpTarget={jumpHighlightLineId === entry.id}
                       showPrefixes={showPrefixes}
                       showTimestamps={showTimestamps}
                       wrapLines={wrapLines}
@@ -1249,24 +1479,27 @@ export function DedicatedLogWindow() {
         </div>
       </footer>
 
-      {/* Log Filter Engine Modal */}
+      {/* Log Filter, Highlight & Preset Engine Modal */}
       <LogFilterModal
         isOpen={filterModalOpen}
         onClose={() => setFilterModalOpen(false)}
         rules={filterRules}
-        onAddRule={(type, pattern) => {
+        onAddRule={(type, pattern, isRegex = false) => {
           const newRule: LogFilterRule = {
             id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             type,
             pattern,
+            isRegex,
             active: true,
           };
           setFilterRules((prev) => [...prev, newRule]);
+          setActivePresetName(null);
         }}
         onUpdateRule={(id, updates) => {
           setFilterRules((prev) =>
             prev.map((r) => (r.id === id ? { ...r, ...updates } : r))
           );
+          setActivePresetName(null);
         }}
         onToggleRule={(id) => {
           setFilterRules((prev) =>
@@ -1275,10 +1508,44 @@ export function DedicatedLogWindow() {
         }}
         onDeleteRule={(id) => {
           setFilterRules((prev) => prev.filter((r) => r.id !== id));
+          setActivePresetName(null);
         }}
         onClearRules={() => {
           setFilterRules([]);
+          setActivePresetName(null);
         }}
+        highlightRules={highlightRules}
+        onAddHighlightRule={(rule) => {
+          const newRule: LogHighlightRule = {
+            ...rule,
+            id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          };
+          setHighlightRules((prev) => [...prev, newRule]);
+          setActivePresetName(null);
+        }}
+        onUpdateHighlightRule={(id, updates) => {
+          setHighlightRules((prev) =>
+            prev.map((r) => (r.id === id ? { ...r, ...updates } : r))
+          );
+          setActivePresetName(null);
+        }}
+        onToggleHighlightRule={(id) => {
+          setHighlightRules((prev) =>
+            prev.map((r) => (r.id === id ? { ...r, active: !r.active } : r))
+          );
+        }}
+        onDeleteHighlightRule={(id) => {
+          setHighlightRules((prev) => prev.filter((r) => r.id !== id));
+          setActivePresetName(null);
+        }}
+        onClearHighlightRules={() => {
+          setHighlightRules([]);
+          setActivePresetName(null);
+        }}
+        onApplyPreset={handleApplyPreset}
+        activeNamespace={namespace}
+        workloadName={podName}
+        workloadKind="Pod"
       />
     </div>
   );

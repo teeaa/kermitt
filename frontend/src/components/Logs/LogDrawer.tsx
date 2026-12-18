@@ -32,15 +32,29 @@ import {
   Plus,
   AlertTriangle,
   ExternalLink,
+  FolderSync,
 } from "lucide-react";
 import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
 import {
   LogFilterRule,
+  LogHighlightRule,
+  LogFilterPreset,
   extractFilterPatterns,
-  matchesLogFilterRules,
+  matchesCompiledFilters,
+  compileHighlightRules,
 } from "../../hooks/useLogFilters";
+import {
+  LogTimeRange,
+  LogExportFormat,
+  getTimeRangeOption,
+  formatLogsForExport,
+  buildExportFilename,
+  parseJumpTimestamp,
+  findNearestLogRowByTimestamp,
+} from "../../utils/logExportAndTime";
+import { playLogContainerGoneBeep } from "../../utils/sound";
 import { copyText } from "../../utils/clipboard";
 import {
   ProcessedLogLine,
@@ -48,9 +62,11 @@ import {
 } from "../../utils/logParser";
 import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
+import { LogToolbarExtras } from "./LogToolbarExtras";
 import { AddStreamPopover } from "./AddStreamPopover";
 import { StreamChipBar } from "./StreamChipBar";
 import { ExecTerminalView } from "./ExecTerminalView";
+import { HistoryInput } from "../Common/HistoryInput";
 import {
   LogLineItem,
   STREAM_COLORS,
@@ -61,6 +77,8 @@ import {
 export { STREAM_COLORS, getDeterministicColor, formatErrorMessage };
 
 const STORAGE_KEY_DRAWER_HEIGHT = "kermitt_log_drawer_height";
+const STORAGE_KEY_SHOW_TIMESTAMPS = "kermitt:log-show-timestamps";
+const STORAGE_KEY_WRAP_LINES = "kermitt:log-wrap-lines";
 
 export type LogLine = ProcessedLogLine;
 
@@ -91,6 +109,9 @@ export interface LogTabSession {
   lines: LogLine[];
   searchQuery: string;
   filterRules: FilterRule[];
+  highlightRules: LogHighlightRule[];
+  activePresetName?: string | null;
+  timeRange: LogTimeRange;
   autoScroll: boolean;
   showPrefixes: boolean;
   isPrevious?: boolean;
@@ -127,6 +148,7 @@ export interface LogDrawerProps {
   workload?: WorkloadTarget | null;
   combinedPods?: ipc.PodSummary[] | null;
   allPods?: ipc.PodSummary[];
+  activeContext?: string;
   containers?: ipc.ContainerDetail[];
   selectedContainer?: string;
   onSelectContainer?: (containerName: string) => void;
@@ -135,6 +157,7 @@ export interface LogDrawerProps {
   onTogglePin?: () => void;
   initialPrevious?: boolean;
   onToast?: (msg: string) => void;
+  onCopyFiles?: (target: { namespace: string; podName: string; containerName?: string; containers?: string[] }) => void;
 }
 
 export const LogDrawer: React.FC<LogDrawerProps> = ({
@@ -144,6 +167,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   workload,
   combinedPods,
   allPods,
+  activeContext,
   containers: containersProp,
   selectedContainer: selectedContainerProp,
   onSelectContainer: onSelectContainerProp,
@@ -152,6 +176,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   onTogglePin,
   initialPrevious = false,
   onToast,
+  onCopyFiles,
 }) => {
   // Tab sessions state
   const [tabs, setTabs] = useState<LogTabSession[]>([]);
@@ -170,13 +195,40 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const [activeContainerOverride, setActiveContainerOverride] = useState<Record<string, string>>({});
   const [containerDropdownOpen, setContainerDropdownOpen] = useState(false);
 
-  // Global drawer settings
-  const [showTimestamps, setShowTimestamps] = useState(true);
-  const [wrapLines, setWrapLines] = useState(false);
+  // Global drawer settings (persisted across restarts)
+  const [showTimestamps, setShowTimestamps] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_SHOW_TIMESTAMPS);
+      return saved !== null ? saved === "true" : true;
+    } catch {
+      return true;
+    }
+  });
+  const [wrapLines, setWrapLines] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_WRAP_LINES);
+      return saved === "true";
+    } catch {
+      return false;
+    }
+  });
   const [copiedLogs, setCopiedLogs] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [filterModalOpen, setFilterModalOpen] = useState(false);
+  const [jumpHighlightLineId, setJumpHighlightLineId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SHOW_TIMESTAMPS, String(showTimestamps));
+    } catch {}
+  }, [showTimestamps]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_WRAP_LINES, String(wrapLines));
+    } catch {}
+  }, [wrapLines]);
 
   // Vertical Drag Height Resizing State
   const [drawerHeightPx, setDrawerHeightPx] = useState<number>(() => {
@@ -214,6 +266,13 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const activeStreamsRegistryRef = useRef<
     Map<string, { tabId: string; unsubscribe: () => void; stop: () => void }>
   >(new Map());
+
+  // Streams explicitly stopped by user actions (tab close, container switch, time-range switch)
+  // so they never trigger the container-gone audio beep.
+  const manualStopStreamIdsRef = useRef<Set<string>>(new Set());
+
+  // Track currently active tab id & kind in a ref for async callbacks
+  const activeTabInfoRef = useRef<{ id: string; kind?: string }>({ id: "", kind: undefined });
 
   // Ingestion buffer queue to decouple high-frequency stream events from React render passes
   const incomingQueuesRef = useRef<Map<string, ProcessedLogLine[]>>(new Map());
@@ -344,7 +403,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       podName: string,
       containerName: string,
       color: string,
-      previous = false
+      previous = false,
+      timeRange: LogTimeRange = "default"
     ): Promise<LogStreamTarget | null> => {
       // Transition tab into connecting state and clear any previous error
       setTabs((prev) =>
@@ -352,6 +412,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           t.id === tabId ? { ...t, status: "connecting", errorMessage: undefined } : t
         )
       );
+
+      const rangeOpt = getTimeRangeOption(timeRange);
 
       try {
         let resolvedStreamId = "";
@@ -363,6 +425,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             follow: !previous,
             previous,
             timestamps: true,
+            sinceSeconds: !previous && rangeOpt.sinceSeconds ? rangeOpt.sinceSeconds : undefined,
+            allLines: !previous && Boolean(rangeOpt.allLines),
           }),
           (payload) => {
             const sid = payload.streamId || resolvedStreamId;
@@ -381,7 +445,20 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           },
           (reason, sid) => {
             const targetSid = sid || resolvedStreamId;
-            console.debug("[LOGS] Stream concluded:", { streamId: targetSid, reason });
+            const wasManualStop = manualStopStreamIdsRef.current.has(targetSid);
+            if (wasManualStop) {
+              manualStopStreamIdsRef.current.delete(targetSid);
+            }
+            console.debug("[LOGS] Stream concluded:", { streamId: targetSid, reason, wasManualStop });
+            if (
+              !wasManualStop &&
+              !previous &&
+              reason === "eof" &&
+              activeTabInfoRef.current.id === tabId &&
+              activeTabInfoRef.current.kind !== "Exec"
+            ) {
+              playLogContainerGoneBeep();
+            }
             setTabs((prev) =>
               prev.map((t) => {
                 if (t.id !== tabId) return t;
@@ -490,6 +567,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         lines: [],
         searchQuery: "",
         filterRules: [],
+        highlightRules: [],
+        timeRange: "default",
         autoScroll: !initialPrevious,
         showPrefixes: false,
         isPrevious: initialPrevious,
@@ -568,8 +647,17 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
           anyModified = true;
 
+          // Beep ONLY if this tab is the active log view (not Exec) and a streamed container went away
+          if (
+            tab.id === activeTabInfoRef.current.id &&
+            activeTabInfoRef.current.kind !== "Exec"
+          ) {
+            playLogContainerGoneBeep();
+          }
+
           // Disconnect active streams for terminated pod
           matchingStreams.forEach((s) => {
+            manualStopStreamIdsRef.current.add(s.streamId);
             const activeEntry = activeStreamsRegistryRef.current.get(s.streamId);
             if (activeEntry) {
               activeEntry.unsubscribe();
@@ -644,6 +732,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         lines: [],
         searchQuery: "",
         filterRules: [],
+        highlightRules: [],
+        timeRange: "default",
         autoScroll: false,
         showPrefixes: false,
         status: "connecting",
@@ -695,6 +785,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         lines: [],
         searchQuery: "",
         filterRules: [],
+        highlightRules: [],
+        timeRange: "default",
         autoScroll: true,
         showPrefixes: true,
       };
@@ -814,6 +906,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       lines: [],
       searchQuery: "",
       filterRules: [],
+      highlightRules: [],
+      timeRange: "default",
       autoScroll: true,
       showPrefixes: true,
     };
@@ -865,6 +959,10 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     return tabs.find((t) => t.id === activeTabId) || tabs[0] || null;
   }, [tabs, activeTabId]);
 
+  useEffect(() => {
+    activeTabInfoRef.current = { id: activeTab?.id || "", kind: activeTab?.kind };
+  }, [activeTab?.id, activeTab?.kind]);
+
   // Close a specific tab and release all its stream sessions
   const handleCloseTab = useCallback(
     (e: React.MouseEvent, tabIdToClose: string) => {
@@ -873,6 +971,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       // Clean up streams for this tab
       activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, streamId) => {
         if (tabId === tabIdToClose) {
+          manualStopStreamIdsRef.current.add(streamId);
           try {
             unsubscribe();
           } catch {}
@@ -902,7 +1001,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
   // Close entire drawer and all open streams
   const handleCloseAll = useCallback(() => {
-    activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }) => {
+    activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }, streamId) => {
+      manualStopStreamIdsRef.current.add(streamId);
       try {
         unsubscribe();
       } catch {}
@@ -975,6 +1075,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   // Remove a specific stream from the active tab and stop its backend stream
   const handleRemoveStream = useCallback(
     (streamIdToRemove: string) => {
+      manualStopStreamIdsRef.current.add(streamIdToRemove);
       const entry = activeStreamsRegistryRef.current.get(streamIdToRemove);
       if (entry) {
         try {
@@ -1053,6 +1154,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       // Stop old stream
       activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, sId) => {
         if (tabId === activeTab.id) {
+          manualStopStreamIdsRef.current.add(sId);
           try {
             unsubscribe();
           } catch {}
@@ -1071,7 +1173,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         activeTab.targetName,
         containerName,
         STREAM_COLORS[0],
-        activeTab.isPrevious
+        activeTab.isPrevious,
+        activeTab.timeRange
       );
       if (newStream) {
         updateActiveTab((t) => ({ ...t, activeStreams: [newStream] }));
@@ -1087,6 +1190,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     // Stop old stream(s) for this tab
     activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, sId) => {
       if (tabId === activeTab.id) {
+        manualStopStreamIdsRef.current.add(sId);
         try {
           unsubscribe();
         } catch {}
@@ -1278,13 +1382,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     return matches;
   }, [activeTab, isSearchOpen, deferredQuery, workerFilteredIndices]);
 
-  // Visible lines: zero-allocation evaluation of hidden pods and pre-lowercased filter rules
+  // Visible lines: zero-allocation evaluation of hidden pods and compiled substring/regex filter rules
   const visibleLines = useMemo<ProcessedLogLine[]>(() => {
     if (!activeTab) return [];
     const hiddenList = hiddenPodsByTab[activeTab.id] || [];
-    const { excludes, includes } = extractFilterPatterns(activeTab.filterRules || []);
-    const hasExcludes = excludes.length > 0;
-    const hasIncludes = includes.length > 0;
+    const compiledFilters = extractFilterPatterns(activeTab.filterRules || []);
     const hasHidden = hiddenList.length > 0;
 
     const allLines = activeTab.lines;
@@ -1295,7 +1397,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         const line = allLines[filteredIndices[k]];
         if (!line) continue;
         if (hasHidden && hiddenList.includes(line.podName)) continue;
-        if ((hasExcludes || hasIncludes) && !matchesLogFilterRules(line.lower, excludes, includes)) {
+        if (compiledFilters.hasAny && !matchesCompiledFilters(line.raw ?? line.line, line.lower, compiledFilters)) {
           continue;
         }
         result.push(line);
@@ -1304,7 +1406,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       for (let i = 0; i < allLines.length; i++) {
         const line = allLines[i];
         if (hasHidden && hiddenList.includes(line.podName)) continue;
-        if ((hasExcludes || hasIncludes) && !matchesLogFilterRules(line.lower, excludes, includes)) {
+        if (compiledFilters.hasAny && !matchesCompiledFilters(line.raw ?? line.line, line.lower, compiledFilters)) {
           continue;
         }
         result.push(line);
@@ -1313,6 +1415,175 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
     return result;
   }, [activeTab, hiddenPodsByTab, filteredIndices]);
+
+  // Pre-compile active color-coded highlight rules for the active tab
+  const compiledHighlights = useMemo(
+    () => compileHighlightRules(activeTab?.highlightRules || []),
+    [activeTab?.highlightRules]
+  );
+
+  // Helper to show a brief drawer toast
+  const showDrawerToast = useCallback(
+    (msg: string) => {
+      setDrawerToast(msg);
+      onToast?.(msg);
+      setTimeout(() => setDrawerToast(null), 3000);
+    },
+    [onToast]
+  );
+
+  // Restart active tab streams with a new quick time-range (Last 5m / 15m / 1h / Since restart)
+  const handleSelectTimeRange = useCallback(
+    async (nextRange: LogTimeRange) => {
+      if (!activeTab || activeTab.kind === "Exec" || activeTab.isPrevious) return;
+
+      const currentStreams = [...activeTab.activeStreams];
+      // Stop existing streams cleanly without triggering container-gone beep
+      activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, sId) => {
+        if (tabId === activeTab.id) {
+          manualStopStreamIdsRef.current.add(sId);
+          try {
+            unsubscribe();
+          } catch {}
+          try {
+            stop();
+          } catch {}
+          activeStreamsRegistryRef.current.delete(sId);
+        }
+      });
+
+      incomingQueuesRef.current.delete(activeTab.id);
+      updateActiveTab((t) => ({
+        ...t,
+        timeRange: nextRange,
+        lines: [],
+        activeStreams: [],
+        status: "connecting",
+        errorMessage: undefined,
+        autoScroll: true,
+      }));
+
+      const targets =
+        currentStreams.length > 0
+          ? currentStreams
+          : [
+              {
+                streamId: "",
+                namespace: activeTab.namespace,
+                podName: activeTab.targetName,
+                containerName:
+                  activeContainerOverride[activeTab.id] ||
+                  activeTab.containerName ||
+                  podContainers[activeTab.id]?.[0]?.name ||
+                  "",
+                color: getDeterministicColor(activeTab.targetName),
+              },
+            ];
+
+      const restarted = await Promise.all(
+        targets.map((s) =>
+          startStreamForPod(
+            activeTab.id,
+            s.namespace,
+            s.podName,
+            s.containerName,
+            s.color,
+            false,
+            nextRange
+          )
+        )
+      );
+      const valid = restarted.filter((s): s is LogStreamTarget => s !== null);
+      updateActiveTab((t) => ({
+        ...t,
+        activeStreams: valid,
+        status: valid.length > 0 ? "streaming" : t.status,
+      }));
+      showDrawerToast(`Time range set to ${getTimeRangeOption(nextRange).label}`);
+    },
+    [
+      activeTab,
+      activeContainerOverride,
+      podContainers,
+      startStreamForPod,
+      updateActiveTab,
+      showDrawerToast,
+    ]
+  );
+
+  // Jump-to-timestamp handler
+  const handleJumpToTimestamp = useCallback(
+    (rawInput: string) => {
+      if (!activeTab || visibleLines.length === 0) {
+        showDrawerToast("No log lines available to jump to");
+        return;
+      }
+      const targetMs = parseJumpTimestamp(rawInput, visibleLines);
+      if (targetMs === null) {
+        showDrawerToast(`Could not parse timestamp "${rawInput}" (try 14:32:05 or -5m)`);
+        return;
+      }
+      const rowIdx = findNearestLogRowByTimestamp(visibleLines, targetMs);
+      if (rowIdx < 0) {
+        showDrawerToast("No timestamped log lines found in current view");
+        return;
+      }
+      const matchedLine = visibleLines[rowIdx];
+      updateActiveTab((t) => ({ ...t, autoScroll: false }));
+      setJumpHighlightLineId(matchedLine.id);
+      setTimeout(() => {
+        setJumpHighlightLineId((cur) => (cur === matchedLine.id ? null : cur));
+      }, 2800);
+
+      if (logContainerRef.current) {
+        const targetScrollTop = Math.max(
+          0,
+          rowIdx * 26 - logContainerRef.current.clientHeight / 2
+        );
+        logContainerRef.current.scrollTo({ top: targetScrollTop, behavior: "smooth" });
+      }
+      showDrawerToast(
+        `Jumped to line ${rowIdx + 1}${matchedLine.timestamp ? ` (${matchedLine.timestamp})` : ""}`
+      );
+    },
+    [activeTab, visibleLines, updateActiveTab, showDrawerToast]
+  );
+
+  // Export current filtered/multiplexed log view to .log / .json / .txt
+  const handleExportLogs = useCallback(
+    async (format: LogExportFormat) => {
+      if (!activeTab || visibleLines.length === 0) return;
+      try {
+        const content = formatLogsForExport(visibleLines, format, {
+          showPrefixes: activeTab.showPrefixes || activeTab.activeStreams.length > 1,
+          showTimestamps,
+        });
+        const defaultName = buildExportFilename(activeTab.targetName || activeTab.title, format);
+        const savedPath = await kubeApi.exportLogsToFile(defaultName, format, content);
+        if (savedPath) {
+          const shortName = savedPath.split(/[\\/]/).pop() || savedPath;
+          showDrawerToast(`Exported ${visibleLines.length} lines to ${shortName}`);
+        }
+      } catch (err: any) {
+        showDrawerToast(`Export failed: ${err?.message || err}`);
+      }
+    },
+    [activeTab, visibleLines, showTimestamps, showDrawerToast]
+  );
+
+  // Apply a saved preset to the active log tab
+  const handleApplyPreset = useCallback(
+    (preset: LogFilterPreset) => {
+      updateActiveTab((t) => ({
+        ...t,
+        filterRules: preset.filterRules.map((r) => ({ ...r })),
+        highlightRules: preset.highlightRules.map((h) => ({ ...h })),
+        activePresetName: preset.name,
+      }));
+      showDrawerToast(`Applied preset "${preset.name}"`);
+    },
+    [updateActiveTab, showDrawerToast]
+  );
 
   // Count search matches in visible lines and build match-to-row index map
   const { totalSearchMatches, matchRowIndices } = useMemo(() => {
@@ -1867,6 +2138,24 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         {/* Right: Actions */}
         {activeTab.kind === "Exec" ? (
           <div className="flex items-center space-x-2 text-[11px] font-mono text-slate-400 flex-shrink-0">
+            {onCopyFiles && (
+              <button
+                type="button"
+                onClick={() =>
+                  onCopyFiles({
+                    namespace: activeTab.namespace,
+                    podName: activeTab.targetName,
+                    containerName: selectedContainer || activeTab.containerName || undefined,
+                    containers: currentContainers.map((c) => c.name),
+                  })
+                }
+                title="Upload or download files to/from this container (kubectl cp)"
+                className="px-2 py-0.5 rounded bg-sky-950/70 hover:bg-sky-900/80 border border-sky-700/80 text-sky-200 font-sans text-[11px] font-medium flex items-center space-x-1.5 transition-colors cursor-pointer"
+              >
+                <FolderSync className="w-3.5 h-3.5 text-sky-400" />
+                <span>Copy / Download Files</span>
+              </button>
+            )}
             <span className="inline-flex items-center space-x-1 text-slate-400">
               <SquareTerminal className="w-3.5 h-3.5 text-emerald-400" />
               <span>PTY Terminal</span>
@@ -1880,12 +2169,12 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           {isSearchOpen ? (
             <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">
               <Search className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-              <input
+              <HistoryInput
                 ref={searchInputRef}
-                type="text"
+                historyKey="log-search"
                 value={searchInput}
-                onChange={(e) => {
-                  setSearchInput(e.target.value);
+                onChange={(val) => {
+                  setSearchInput(val);
                   setActiveMatchIndex(0);
                 }}
                 onKeyDown={handleSearchKeyDown}
@@ -1937,24 +2226,41 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             </button>
           )}
 
-          {/* Filter Rules Engine Button */}
+          {/* Filter & Highlight Rules Engine Button */}
           <button
             type="button"
             onClick={() => setFilterModalOpen(true)}
-            title="Manage filter rules"
-            className={`p-1 rounded text-xs transition-colors border flex items-center space-x-1 ${
-              activeTab.filterRules.length > 0
+            title="Manage filter rules, capture highlights & saved presets"
+            className={`p-1 rounded text-xs transition-colors border flex items-center space-x-1 cursor-pointer ${
+              activeTab.filterRules.length > 0 || activeTab.highlightRules.length > 0
                 ? "bg-cyan-950/80 border-cyan-700 text-cyan-300 font-medium"
                 : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            {activeTab.filterRules.length > 0 && (
-              <span className="w-3.5 h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
-                {activeTab.filterRules.length}
+            {(activeTab.filterRules.length > 0 || activeTab.highlightRules.length > 0) && (
+              <span className="px-1 min-w-[14px] h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
+                {activeTab.filterRules.length + activeTab.highlightRules.length}
               </span>
             )}
           </button>
+
+          {/* Saved Presets, Time Range, Jump-to-Timestamp & Export */}
+          <LogToolbarExtras
+            activeContext={activeContext}
+            activeNamespace={activeTab.namespace}
+            workloadName={activeTab.targetName}
+            workloadKind={activeTab.kind}
+            activePresetName={activeTab.activePresetName}
+            onApplyPreset={handleApplyPreset}
+            onOpenFilterModal={() => setFilterModalOpen(true)}
+            timeRange={activeTab.timeRange}
+            onSelectTimeRange={handleSelectTimeRange}
+            disableTimeRange={Boolean(activeTab.isPrevious)}
+            onJumpToTimestamp={handleJumpToTimestamp}
+            visibleLineCount={visibleLines.length}
+            onExportLogs={handleExportLogs}
+          />
 
           {/* Pod/Container Prefixes Toggle */}
           <button
@@ -2221,6 +2527,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                         entry={entry}
                         searchQuery={isSearchOpen ? deferredQuery.trim().toLowerCase() : ""}
                         activeOccurrence={activeOccurrence}
+                        compiledHighlights={compiledHighlights}
+                        isJumpTarget={jumpHighlightLineId === entry.id}
                         showPrefixes={activeTab.showPrefixes}
                         showTimestamps={showTimestamps}
                         wrapLines={wrapLines}
@@ -2315,24 +2623,30 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         </div>
       </div>
 
-      {/* Log Filter Engine Modal */}
+      {/* Log Filter, Highlight & Preset Engine Modal */}
       <LogFilterModal
         isOpen={filterModalOpen}
         onClose={() => setFilterModalOpen(false)}
         rules={activeTab.filterRules}
-        onAddRule={(type, pattern) => {
+        onAddRule={(type, pattern, isRegex = false) => {
           const newRule: FilterRule = {
             id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             type,
             pattern,
+            isRegex,
             active: true,
           };
-          updateActiveTab((t) => ({ ...t, filterRules: [...t.filterRules, newRule] }));
+          updateActiveTab((t) => ({
+            ...t,
+            filterRules: [...t.filterRules, newRule],
+            activePresetName: null,
+          }));
         }}
         onUpdateRule={(id, updates) => {
           updateActiveTab((t) => ({
             ...t,
             filterRules: t.filterRules.map((r) => (r.id === id ? { ...r, ...updates } : r)),
+            activePresetName: null,
           }));
         }}
         onToggleRule={(id) => {
@@ -2345,11 +2659,54 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           updateActiveTab((t) => ({
             ...t,
             filterRules: t.filterRules.filter((r) => r.id !== id),
+            activePresetName: null,
           }));
         }}
         onClearRules={() => {
-          updateActiveTab((t) => ({ ...t, filterRules: [] }));
+          updateActiveTab((t) => ({ ...t, filterRules: [], activePresetName: null }));
         }}
+        highlightRules={activeTab.highlightRules}
+        onAddHighlightRule={(rule) => {
+          const newRule: LogHighlightRule = {
+            ...rule,
+            id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          };
+          updateActiveTab((t) => ({
+            ...t,
+            highlightRules: [...t.highlightRules, newRule],
+            activePresetName: null,
+          }));
+        }}
+        onUpdateHighlightRule={(id, updates) => {
+          updateActiveTab((t) => ({
+            ...t,
+            highlightRules: t.highlightRules.map((r) => (r.id === id ? { ...r, ...updates } : r)),
+            activePresetName: null,
+          }));
+        }}
+        onToggleHighlightRule={(id) => {
+          updateActiveTab((t) => ({
+            ...t,
+            highlightRules: t.highlightRules.map((r) =>
+              r.id === id ? { ...r, active: !r.active } : r
+            ),
+          }));
+        }}
+        onDeleteHighlightRule={(id) => {
+          updateActiveTab((t) => ({
+            ...t,
+            highlightRules: t.highlightRules.filter((r) => r.id !== id),
+            activePresetName: null,
+          }));
+        }}
+        onClearHighlightRules={() => {
+          updateActiveTab((t) => ({ ...t, highlightRules: [], activePresetName: null }));
+        }}
+        onApplyPreset={handleApplyPreset}
+        activeContext={activeContext}
+        activeNamespace={activeTab.namespace}
+        workloadName={activeTab.targetName}
+        workloadKind={activeTab.kind}
       />
     </div>
   );

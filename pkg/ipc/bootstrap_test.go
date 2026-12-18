@@ -407,3 +407,28 @@ func TestKubeBridge_GetInitialState_EventEmission(t *testing.T) {
 
 	t.Logf("Observed emitted events: %v", events)
 }
+
+func TestWorkloadCache_ClearNamespacesAndFallbackNotCached(t *testing.T) {
+	cache := NewWorkloadCache()
+
+	// Cached live namespaces can be cleared on invalidation
+	cache.SetNamespaces([]Namespace{{Name: "default"}, {Name: "kube-system"}})
+	got, ok := cache.GetNamespaces()
+	if !ok || len(got) != 2 {
+		t.Fatalf("expected 2 cached namespaces, got %v (ok=%v)", got, ok)
+	}
+
+	cache.ClearNamespaces()
+	if _, ok := cache.GetNamespaces(); ok {
+		t.Fatalf("expected namespaces cache to be cleared")
+	}
+
+	// Simulate TTL expiration
+	cache.SetNamespaces([]Namespace{{Name: "default"}})
+	cache.mu.Lock()
+	cache.namespacesUpdatedAt = time.Now().Add(-namespaceCacheTTL - time.Second)
+	cache.mu.Unlock()
+	if _, ok := cache.GetNamespaces(); ok {
+		t.Fatalf("expected expired namespace cache entry to return ok=false")
+	}
+}

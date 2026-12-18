@@ -17,6 +17,7 @@ import {
   Lock,
   Layers,
   ExternalLink,
+  FolderSync,
 } from "lucide-react";
 import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
 import { ipc } from "../../../wailsjs/go/models";
@@ -29,6 +30,7 @@ export interface PodContextMenuProps {
   onTogglePin: (pod: ipc.PodSummary) => void;
   onViewLogs: (pod: ipc.PodSummary, previous?: boolean) => void;
   onOpenExec?: (pod: ipc.PodSummary) => void;
+  onCopyFiles?: (pod: ipc.PodSummary) => void;
   onInspectDetails: (pod: ipc.PodSummary, tab?: "containers" | "metadata" | "resources" | "events" | "yaml") => void;
   onCopyName: (pod: ipc.PodSummary) => void;
   onCopyIP: (pod: ipc.PodSummary) => void;
@@ -48,6 +50,7 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
   onTogglePin,
   onViewLogs,
   onOpenExec,
+  onCopyFiles,
   onInspectDetails,
   onCopyName,
   onCopyIP,
@@ -214,6 +217,20 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
           >
             <SquareTerminal className="w-3.5 h-3.5 text-emerald-400" />
             <span>Open Shell / Exec</span>
+          </button>
+        )}
+
+        {onCopyFiles && (
+          <button
+            type="button"
+            onClick={() => {
+              onCopyFiles(pod);
+              onClose();
+            }}
+            className="w-full px-3 py-1.5 text-left flex items-center space-x-2 hover:bg-zinc-800 hover:text-sky-300 transition-colors cursor-pointer"
+          >
+            <FolderSync className="w-3.5 h-3.5 text-sky-400" />
+            <span>Copy / Download Files (cp)</span>
           </button>
         )}
 

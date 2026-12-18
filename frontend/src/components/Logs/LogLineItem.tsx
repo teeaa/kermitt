@@ -8,6 +8,7 @@ import {
   getLogLevelStyles,
   tokenizeJson,
 } from "../../utils/logParser";
+import { CompiledHighlightRule } from "../../hooks/useLogFilters";
 
 export const STREAM_COLORS = [
   "#38bdf8", // sky-400
@@ -47,14 +48,104 @@ interface MatchTracker {
   activeTarget: number;
 }
 
+interface HighlightSpan {
+  start: number;
+  end: number;
+  markClass: string;
+  title?: string;
+}
+
+function renderWithCaptureHighlights(
+  text: string,
+  compiledHighlights?: CompiledHighlightRule[],
+  keyPrefix = "h"
+): React.ReactNode {
+  if (!text || !compiledHighlights || compiledHighlights.length === 0) {
+    return text;
+  }
+
+  const spans: HighlightSpan[] = [];
+  for (let r = 0; r < compiledHighlights.length; r++) {
+    const rule = compiledHighlights[r];
+    const re = rule.regex;
+    re.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let guard = 0;
+    while ((match = re.exec(text)) !== null && guard < 200) {
+      guard++;
+      if (match[0].length === 0) {
+        re.lastIndex++;
+        continue;
+      }
+
+      // If regex defines a capturing group, highlight the first non-empty capture group;
+      // otherwise highlight the entire matched substring.
+      let start = match.index;
+      let end = match.index + match[0].length;
+      for (let g = 1; g < match.length; g++) {
+        if (match[g] !== undefined && match[g].length > 0) {
+          const relOffset = match[0].indexOf(match[g]);
+          if (relOffset >= 0) {
+            start = match.index + relOffset;
+            end = start + match[g].length;
+          }
+          break;
+        }
+      }
+
+      spans.push({
+        start,
+        end,
+        markClass: rule.markClass,
+        title: rule.name,
+      });
+    }
+  }
+
+  if (spans.length === 0) {
+    return text;
+  }
+
+  // Sort by start offset (earlier rule wins ties via stable sort)
+  spans.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  for (let i = 0; i < spans.length; i++) {
+    const s = spans[i];
+    if (s.start < cursor) continue; // Skip overlapping lower-priority match
+    if (s.start > cursor) {
+      parts.push(text.slice(cursor, s.start));
+    }
+    parts.push(
+      <mark key={`${keyPrefix}-${s.start}-${i}`} title={s.title} className={s.markClass}>
+        {text.slice(s.start, s.end)}
+      </mark>
+    );
+    cursor = s.end;
+  }
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+  return parts;
+}
+
 export function renderSearchHighlighted(
   text: string,
   colorClass: string,
   q: string,
-  tracker?: MatchTracker
+  tracker?: MatchTracker,
+  compiledHighlights?: CompiledHighlightRule[]
 ): React.ReactNode {
   if (!q) {
-    return <span className={colorClass}>{text}</span>;
+    if (!compiledHighlights || compiledHighlights.length === 0) {
+      return <span className={colorClass}>{text}</span>;
+    }
+    return (
+      <span className={colorClass}>
+        {renderWithCaptureHighlights(text, compiledHighlights)}
+      </span>
+    );
   }
 
   const textLower = text.toLowerCase();
@@ -64,7 +155,12 @@ export function renderSearchHighlighted(
 
   while ((pos = textLower.indexOf(q, lastIndex)) !== -1) {
     if (pos > lastIndex) {
-      parts.push(text.slice(lastIndex, pos));
+      const slice = text.slice(lastIndex, pos);
+      parts.push(
+        <React.Fragment key={`pre-${lastIndex}`}>
+          {renderWithCaptureHighlights(slice, compiledHighlights, `h-${lastIndex}`)}
+        </React.Fragment>
+      );
     }
 
     const isCurrentMatch = tracker ? tracker.current === tracker.activeTarget : false;
@@ -89,7 +185,12 @@ export function renderSearchHighlighted(
   }
 
   if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
+    const tail = text.slice(lastIndex);
+    parts.push(
+      <React.Fragment key={`tail-${lastIndex}`}>
+        {renderWithCaptureHighlights(tail, compiledHighlights, `h-${lastIndex}`)}
+      </React.Fragment>
+    );
   }
 
   return <span className={colorClass}>{parts}</span>;
@@ -117,7 +218,8 @@ function getJsonTokenColor(type: string, isExpanded: boolean): string {
 export function renderFormattedJsonCode(
   parsed: any,
   q: string,
-  tracker?: MatchTracker
+  tracker?: MatchTracker,
+  compiledHighlights?: CompiledHighlightRule[]
 ): React.ReactNode {
   const formattedStr = JSON.stringify(parsed, null, 2);
   const lines = formattedStr.split("\n");
@@ -132,7 +234,8 @@ export function renderFormattedJsonCode(
               token.value,
               getJsonTokenColor(token.type, true),
               q,
-              tracker
+              tracker,
+              compiledHighlights
             )}
           </React.Fragment>
         ))}
@@ -147,12 +250,19 @@ function renderLogLineContent(
   level: LogLevel,
   isExpanded: boolean,
   q: string,
-  tracker?: MatchTracker
+  tracker?: MatchTracker,
+  compiledHighlights?: CompiledHighlightRule[]
 ): React.ReactNode {
   const levelStyles = getLogLevelStyles(level);
 
   if (!jsonPayload) {
-    return renderSearchHighlighted(entry.line, levelStyles.textClass, q, tracker);
+    return renderSearchHighlighted(
+      entry.line,
+      levelStyles.textClass,
+      q,
+      tracker,
+      compiledHighlights
+    );
   }
 
   const prefixColor =
@@ -167,14 +277,14 @@ function renderLogLineContent(
     return (
       <span className="inline-flex items-center gap-1.5 flex-wrap">
         {jsonPayload.prefix &&
-          renderSearchHighlighted(jsonPayload.prefix, prefixColor, q, tracker)}
+          renderSearchHighlighted(jsonPayload.prefix, prefixColor, q, tracker, compiledHighlights)}
         <span className="text-cyan-400/80 italic font-mono text-[11px]">
           {jsonPayload.jsonStr.length > 80
             ? `${jsonPayload.jsonStr.slice(0, 80)}...`
             : jsonPayload.jsonStr}
         </span>
         {jsonPayload.suffix &&
-          renderSearchHighlighted(jsonPayload.suffix, suffixColor, q, tracker)}
+          renderSearchHighlighted(jsonPayload.suffix, suffixColor, q, tracker, compiledHighlights)}
       </span>
     );
   }
@@ -184,19 +294,20 @@ function renderLogLineContent(
   return (
     <span>
       {jsonPayload.prefix &&
-        renderSearchHighlighted(jsonPayload.prefix, prefixColor, q, tracker)}
+        renderSearchHighlighted(jsonPayload.prefix, prefixColor, q, tracker, compiledHighlights)}
       {tokens.map((token, idx) => (
         <React.Fragment key={`tok-${idx}`}>
           {renderSearchHighlighted(
             token.value,
             getJsonTokenColor(token.type, false),
             q,
-            tracker
+            tracker,
+            compiledHighlights
           )}
         </React.Fragment>
       ))}
       {jsonPayload.suffix &&
-        renderSearchHighlighted(jsonPayload.suffix, suffixColor, q, tracker)}
+        renderSearchHighlighted(jsonPayload.suffix, suffixColor, q, tracker, compiledHighlights)}
     </span>
   );
 }
@@ -205,6 +316,8 @@ export interface LogLineItemProps {
   entry: ProcessedLogLine;
   searchQuery: string;
   activeOccurrence: number;
+  compiledHighlights?: CompiledHighlightRule[];
+  isJumpTarget?: boolean;
   showPrefixes: boolean;
   showTimestamps: boolean;
   wrapLines: boolean;
@@ -219,6 +332,8 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
     entry,
     searchQuery,
     activeOccurrence,
+    compiledHighlights,
+    isJumpTarget = false,
     showPrefixes,
     showTimestamps,
     wrapLines,
@@ -253,7 +368,9 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
     return (
       <div
         className={`flex flex-col px-1.5 py-0.5 rounded transition-colors border-l-2 ${
-          level === "ERROR"
+          isJumpTarget
+            ? "bg-cyan-500/20 ring-1 ring-cyan-400/70 border-cyan-400"
+            : level === "ERROR"
             ? "bg-rose-950/25 hover:bg-rose-950/35 border-rose-500/80"
             : level === "WARN"
             ? "bg-amber-950/15 hover:bg-amber-950/25 border-amber-500/80"
@@ -314,7 +431,15 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
 
           {/* Log Line Payload */}
           <div className="flex-1 min-w-0">
-            {renderLogLineContent(entry, jsonPayload, level, isExpanded, searchQuery, tracker)}
+            {renderLogLineContent(
+              entry,
+              jsonPayload,
+              level,
+              isExpanded,
+              searchQuery,
+              tracker,
+              compiledHighlights
+            )}
           </div>
         </div>
 
@@ -371,7 +496,12 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
 
             {/* Indentation guide and formatted syntax highlighted code */}
             <div className="pl-3 border-l-2 border-cyan-500/30 overflow-x-auto space-y-0.5 font-mono text-xs leading-relaxed">
-              {renderFormattedJsonCode(jsonPayload.parsed, searchQuery, tracker)}
+              {renderFormattedJsonCode(
+                jsonPayload.parsed,
+                searchQuery,
+                tracker,
+                compiledHighlights
+              )}
             </div>
           </div>
         )}

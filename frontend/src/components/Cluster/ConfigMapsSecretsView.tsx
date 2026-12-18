@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { HistoryInput } from "../Common/HistoryInput";
 import {
   Database,
   Lock,
@@ -396,12 +397,12 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
         {/* Right side: Search, Refresh, Column settings */}
         <div className="flex items-center space-x-2.5">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-            <input
-              type="text"
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 z-10 pointer-events-none" />
+            <HistoryInput
+              historyKey={`config-${activeTab}-search`}
               placeholder={`Filter ${activeTab}...`}
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={setSearchTerm}
               className="bg-slate-900 border border-slate-800 text-xs rounded-lg pl-8 pr-3 py-1.5 text-slate-200 placeholder-slate-500 focus:outline-hidden focus:border-slate-700 w-52 transition-all font-mono"
             />
           </div>

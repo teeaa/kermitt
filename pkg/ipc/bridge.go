@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/teeaa/kermitt/pkg/logger"
+	"github.com/teeaa/kermitt/pkg/settings"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +33,7 @@ type KubeBridge struct {
 	informerManager *kube.InformerManager
 	bootstrapper    *Bootstrapper
 	workloadCache   *WorkloadCache
+	settingsStore   *settings.Store
 	activeContext   string
 	activeNamespace string
 	emitter         EventEmitter
@@ -70,6 +74,22 @@ func NewKubeBridge(cm *kube.ClientManager, emitter ...EventEmitter) *KubeBridge 
 		}
 	}
 	b.informerManager = kube.NewInformerManager(cs, func(eventName string, optionalData ...interface{}) {
+		if b.workloadCache != nil {
+			if eventName == EventClusterRefresh {
+				b.workloadCache.ClearNamespaces()
+			} else if eventName == EventResourceChanged && len(optionalData) > 0 {
+				switch ev := optionalData[0].(type) {
+				case kube.ResourceChangeEvent:
+					if ev.ResourceType == "namespace" {
+						b.workloadCache.ClearNamespaces()
+					}
+				case ResourceChangeEvent:
+					if ev.ResourceType == "namespace" {
+						b.workloadCache.ClearNamespaces()
+					}
+				}
+			}
+		}
 		b.emit(eventName, optionalData...)
 	})
 	b.bootstrapper = NewBootstrapper(cm, func(eventName string, optionalData ...interface{}) {
@@ -149,6 +169,18 @@ func (b *KubeBridge) SetWailsContext(ctx context.Context) {
 //wails:ignore
 func (b *KubeBridge) GetWorkloadCache() *WorkloadCache {
 	return b.workloadCache
+}
+
+// SetSettingsStore attaches a persistent settings store to the bridge and bootstrapper.
+//
+//wails:ignore
+func (b *KubeBridge) SetSettingsStore(store *settings.Store) {
+	b.mu.Lock()
+	b.settingsStore = store
+	b.mu.Unlock()
+	if b.bootstrapper != nil {
+		b.bootstrapper.SetSettingsStore(store)
+	}
 }
 
 // SetCustomEmitter configures an external EventEmitter (useful for unit testing).
@@ -351,20 +383,31 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 		}
 	}
 
+	nextNamespace := "all"
+	if b.settingsStore != nil {
+		if savedNs, err := b.settingsStore.SetLastContext(contextName); err == nil && savedNs != "" {
+			nextNamespace = savedNs
+		}
+	}
+
 	b.mu.Lock()
 	b.activeContext = contextName
-	b.activeNamespace = "all"
+	b.activeNamespace = nextNamespace
 	b.mu.Unlock()
+
+	if b.clientManager != nil {
+		b.clientManager.SetActiveNamespace(nextNamespace)
+	}
 
 	// Notify frontend listeners about the context change
 	b.emit(EventContextChanged, KubeContext{
 		Name:      contextName,
 		IsActive:  true,
-		Namespace: b.clientManager.GetCurrentNamespace(),
+		Namespace: nextNamespace,
 	})
 	b.emit(EventClusterRefresh, nil)
 
-	slog.Info("SwitchContext returned", "from", oldContext, "to", contextName)
+	slog.Info("SwitchContext returned", "from", oldContext, "to", contextName, "namespace", nextNamespace)
 	return nil
 }
 
@@ -373,10 +416,20 @@ func (b *KubeBridge) SetNamespace(namespace string) error {
 	slog.Info("SetNamespace called", "namespace", namespace)
 	b.mu.Lock()
 	b.activeNamespace = namespace
+	activeCtx := b.activeContext
+	store := b.settingsStore
 	b.mu.Unlock()
 
 	if b.clientManager != nil {
 		b.clientManager.SetActiveNamespace(namespace)
+		if activeCtx == "" {
+			activeCtx = b.clientManager.GetCurrentContext()
+		}
+	}
+	if store != nil {
+		if err := store.SetLastNamespace(activeCtx, namespace); err != nil {
+			slog.Warn("SetNamespace: failed persisting namespace", "error", err)
+		}
 	}
 
 	b.emit(EventNamespaceChanged, map[string]string{"namespace": namespace})
@@ -399,6 +452,8 @@ func (b *KubeBridge) GetNamespaces() ([]Namespace, error) {
 
 	slog.Info("GetNamespaces called", "context", activeCtx)
 
+	// Clear namespace cache on manual/explicit GetNamespaces? Keep a short TTL cache
+	// only when populated by live cluster responses, and bypass if informer invalidated it.
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetNamespaces(); ok && len(cached) > 0 {
 			names := make([]string, 0, len(cached))
@@ -777,6 +832,7 @@ func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 		Timestamps:    true,
 		Previous:      req.Previous,
 		SinceSeconds:  req.SinceSeconds,
+		AllLines:      req.AllLines,
 	}
 
 	err = b.logManager.StartStream(
@@ -1191,4 +1247,272 @@ func (b *KubeBridge) GetControllerPods(namespace, kind, name string) ([]PodSumma
 	}
 	slog.Info("GetControllerPods returned", "kind", kind, "namespace", namespace, "name", name, "count", len(summaries), "pods", podNames)
 	return summaries, nil
+}
+
+// ============================================================================
+// Persistent Settings, Log Export, Native File Pickers & Pod File Copy (cp)
+// ============================================================================
+
+// GetAppSettings returns persisted context, namespace, and UI preferences.
+func (b *KubeBridge) GetAppSettings() (AppSettingsDTO, error) {
+	b.mu.RLock()
+	store := b.settingsStore
+	b.mu.RUnlock()
+
+	if store == nil {
+		return AppSettingsDTO{
+			ContextNamespaces: make(map[string]string),
+			Preferences:       make(map[string]string),
+		}, nil
+	}
+	s := store.Get()
+	return AppSettingsDTO{
+		LastContext:       s.LastContext,
+		LastNamespace:     s.LastNamespace,
+		ContextNamespaces: s.ContextNamespaces,
+		Preferences:       s.Preferences,
+	}, nil
+}
+
+// PatchAppPreferences merges key-value UI preferences into persistent storage.
+func (b *KubeBridge) PatchAppPreferences(patch map[string]string) error {
+	b.mu.RLock()
+	store := b.settingsStore
+	b.mu.RUnlock()
+
+	if store == nil {
+		return nil
+	}
+	return store.PatchPreferences(patch)
+}
+
+// DeleteAppPreference deletes a preference key from persistent storage.
+func (b *KubeBridge) DeleteAppPreference(key string) error {
+	b.mu.RLock()
+	store := b.settingsStore
+	b.mu.RUnlock()
+
+	if store == nil {
+		return nil
+	}
+	return store.DeletePreference(key)
+}
+
+// ExportLogsToFile opens a native OS save dialog and writes the exported log content to disk.
+// Returns the chosen file path, or "" if the user cancelled.
+func (b *KubeBridge) ExportLogsToFile(defaultFilename, format, content string) (string, error) {
+	app := application.Get()
+	if app == nil || app.Dialog == nil {
+		return "", NewAppError(ErrCodeInternalError, "native file dialog is unavailable", "", false)
+	}
+
+	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(format)), ".")
+	if ext != "log" && ext != "json" && ext != "txt" {
+		ext = "log"
+	}
+	if defaultFilename == "" {
+		defaultFilename = fmt.Sprintf("kermitt-logs-%s.%s", time.Now().Format("20060102-150405"), ext)
+	} else if !strings.HasSuffix(strings.ToLower(defaultFilename), "."+ext) {
+		defaultFilename = defaultFilename + "." + ext
+	}
+
+	dlg := app.Dialog.SaveFile().
+		SetMessage("Export Logs").
+		SetFilename(defaultFilename).
+		CanCreateDirectories(true)
+
+	switch ext {
+	case "json":
+		dlg.AddFilter("JSON Log Export (*.json)", "*.json")
+	case "txt":
+		dlg.AddFilter("Plain Text (*.txt)", "*.txt")
+	default:
+		dlg.AddFilter("Log File (*.log)", "*.log")
+	}
+	dlg.AddFilter("All Files (*.*)", "*.*")
+
+	chosenPath, err := dlg.PromptForSingleSelection()
+	if err != nil {
+		return "", NewAppError(ErrCodeInternalError, "failed to open save dialog", err.Error(), false)
+	}
+	if strings.TrimSpace(chosenPath) == "" {
+		return "", nil // User cancelled
+	}
+
+	if err := os.MkdirAll(filepath.Dir(chosenPath), 0o755); err != nil {
+		return "", NewAppError(ErrCodeInternalError, "failed to create destination directory", err.Error(), false)
+	}
+	if err := os.WriteFile(chosenPath, []byte(content), 0o644); err != nil {
+		return "", NewAppError(ErrCodeInternalError, "failed to write exported log file", err.Error(), false)
+	}
+
+	slog.Info("ExportLogsToFile completed", "path", chosenPath, "bytes", len(content), "format", ext)
+	return chosenPath, nil
+}
+
+// PickLocalFile opens a native OS file (or directory) chooser dialog and returns the selected path.
+func (b *KubeBridge) PickLocalFile(title string, allowDirectories bool) (string, error) {
+	app := application.Get()
+	if app == nil || app.Dialog == nil {
+		return "", NewAppError(ErrCodeInternalError, "native file dialog is unavailable", "", false)
+	}
+	if title == "" {
+		title = "Select File"
+	}
+	dlg := app.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseFiles(true).
+		CanChooseDirectories(allowDirectories).
+		ShowHiddenFiles(true)
+
+	chosenPath, err := dlg.PromptForSingleSelection()
+	if err != nil {
+		return "", NewAppError(ErrCodeInternalError, "failed to open file picker", err.Error(), false)
+	}
+	return strings.TrimSpace(chosenPath), nil
+}
+
+// PickSaveFile opens a native OS save dialog and returns the selected destination path.
+func (b *KubeBridge) PickSaveFile(title, defaultFilename string) (string, error) {
+	app := application.Get()
+	if app == nil || app.Dialog == nil {
+		return "", NewAppError(ErrCodeInternalError, "native file dialog is unavailable", "", false)
+	}
+	if title == "" {
+		title = "Save Downloaded File"
+	}
+	dlg := app.Dialog.SaveFile().
+		SetMessage(title).
+		CanCreateDirectories(true)
+	if defaultFilename != "" {
+		dlg.SetFilename(defaultFilename)
+	}
+
+	chosenPath, err := dlg.PromptForSingleSelection()
+	if err != nil {
+		return "", NewAppError(ErrCodeInternalError, "failed to open save dialog", err.Error(), false)
+	}
+	return strings.TrimSpace(chosenPath), nil
+}
+
+// CopyFileToPod transfers a local file or directory into a running pod container (kubectl cp equivalent).
+func (b *KubeBridge) CopyFileToPod(req CopyToPodRequest) (*CopyFileResult, error) {
+	slog.Info("CopyFileToPod called", "namespace", req.Namespace, "pod", req.PodName, "container", req.ContainerName, "local", req.LocalPath, "remote", req.RemotePath)
+	if b.clientManager == nil {
+		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
+	}
+	clientset, err := b.clientManager.GetStreamingClientset()
+	if err != nil {
+		clientset, err = b.clientManager.GetClientset()
+		if err != nil {
+			return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		}
+	}
+	restConfig, err := b.clientManager.GetRestConfig()
+	if err != nil {
+		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire rest.Config", err.Error(), false)
+	}
+
+	transferCtx, cancel := context.WithTimeout(b.getContext(), 5*time.Minute)
+	defer cancel()
+
+	res, err := kube.CopyToPod(transferCtx, clientset, restConfig, kube.CopyToPodOptions{
+		Namespace:     req.Namespace,
+		PodName:       req.PodName,
+		ContainerName: req.ContainerName,
+		LocalPath:     req.LocalPath,
+		RemotePath:    req.RemotePath,
+	})
+	if err != nil {
+		slog.Error("CopyFileToPod failed", "pod", req.PodName, "error", err)
+		return nil, NewAppError(ErrCodeInternalError, "Copy to pod failed", err.Error(), false)
+	}
+
+	slog.Info("CopyFileToPod completed", "pod", req.PodName, "bytes", res.BytesTransferred, "files", res.FilesCount, "ms", res.DurationMs)
+	return &CopyFileResult{
+		LocalPath:        res.LocalPath,
+		RemotePath:       res.RemotePath,
+		BytesTransferred: res.BytesTransferred,
+		FilesCount:       res.FilesCount,
+		DurationMs:       res.DurationMs,
+	}, nil
+}
+
+// CopyFileFromPod downloads a file or directory from a running pod container to local disk (kubectl cp equivalent).
+func (b *KubeBridge) CopyFileFromPod(req CopyFromPodRequest) (*CopyFileResult, error) {
+	slog.Info("CopyFileFromPod called", "namespace", req.Namespace, "pod", req.PodName, "container", req.ContainerName, "remote", req.RemotePath, "local", req.LocalPath)
+	if b.clientManager == nil {
+		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
+	}
+	clientset, err := b.clientManager.GetStreamingClientset()
+	if err != nil {
+		clientset, err = b.clientManager.GetClientset()
+		if err != nil {
+			return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		}
+	}
+	restConfig, err := b.clientManager.GetRestConfig()
+	if err != nil {
+		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire rest.Config", err.Error(), false)
+	}
+
+	transferCtx, cancel := context.WithTimeout(b.getContext(), 5*time.Minute)
+	defer cancel()
+
+	res, err := kube.CopyFromPod(transferCtx, clientset, restConfig, kube.CopyFromPodOptions{
+		Namespace:     req.Namespace,
+		PodName:       req.PodName,
+		ContainerName: req.ContainerName,
+		RemotePath:    req.RemotePath,
+		LocalPath:     req.LocalPath,
+	})
+	if err != nil {
+		slog.Error("CopyFileFromPod failed", "pod", req.PodName, "error", err)
+		return nil, NewAppError(ErrCodeInternalError, "Download from pod failed", err.Error(), false)
+	}
+
+	slog.Info("CopyFileFromPod completed", "pod", req.PodName, "bytes", res.BytesTransferred, "files", res.FilesCount, "ms", res.DurationMs)
+	return &CopyFileResult{
+		LocalPath:        res.LocalPath,
+		RemotePath:       res.RemotePath,
+		BytesTransferred: res.BytesTransferred,
+		FilesCount:       res.FilesCount,
+		DurationMs:       res.DurationMs,
+	}, nil
+}
+
+// ListPodFiles lists files and directories inside a running container path.
+func (b *KubeBridge) ListPodFiles(namespace, podName, containerName, dirPath string) ([]PodFileEntry, error) {
+	if b.clientManager == nil {
+		return make([]PodFileEntry, 0), NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
+	}
+	clientset, err := b.clientManager.GetClientset()
+	if err != nil {
+		return make([]PodFileEntry, 0), NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+	}
+	restConfig, err := b.clientManager.GetRestConfig()
+	if err != nil {
+		return make([]PodFileEntry, 0), NewAppError(ErrCodeConnectionRefused, "unable to acquire rest.Config", err.Error(), false)
+	}
+
+	listCtx, cancel := context.WithTimeout(b.getContext(), 15*time.Second)
+	defer cancel()
+
+	entries, err := kube.ListContainerFiles(listCtx, clientset, restConfig, namespace, podName, containerName, dirPath)
+	if err != nil {
+		return make([]PodFileEntry, 0), NewAppError(ErrCodeInternalError, "Failed to list container directory", err.Error(), false)
+	}
+
+	out := make([]PodFileEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, PodFileEntry{
+			Name:        e.Name,
+			Path:        e.Path,
+			IsDir:       e.IsDir,
+			Size:        e.Size,
+			Permissions: e.Permissions,
+			Modified:    e.Modified,
+		})
+	}
+	return out, nil
 }

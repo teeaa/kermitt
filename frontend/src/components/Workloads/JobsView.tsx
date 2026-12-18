@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { HistoryInput } from "../Common/HistoryInput";
 import {
   Briefcase,
   CalendarClock,
@@ -621,12 +622,12 @@ export const JobsView: React.FC<JobsViewProps> = ({
           )}
 
           <div className="relative min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+            <HistoryInput
+              historyKey={isJobs ? "jobs-search" : "cronjobs-search"}
               placeholder={`Search ${isJobs ? "jobs" : "cronjobs"}...`}
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={setSearchTerm}
               className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-md pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-colors"
             />
             {searchTerm && (

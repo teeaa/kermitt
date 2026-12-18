@@ -1,6 +1,7 @@
 import * as models from "../../bindings/github.com/teeaa/kermitt/pkg/ipc/models";
 
 export namespace ipc {
+    export type AppSettingsDTO = models.AppSettingsDTO;
     export type ClusterConfigCounts = models.ClusterConfigCounts;
     export type ClusterHealthInfoType = models.ClusterHealthInfo;
     export type ClusterOverviewType = models.ClusterOverview;
@@ -10,6 +11,9 @@ export namespace ipc {
     export type ContainerStateRunning = models.ContainerStateRunning;
     export type ContainerStateTerminated = models.ContainerStateTerminated;
     export type ContainerStateWaiting = models.ContainerStateWaiting;
+    export type CopyFileResult = models.CopyFileResult;
+    export type CopyFromPodRequest = models.CopyFromPodRequest;
+    export type CopyToPodRequest = models.CopyToPodRequest;
     export type CronJobSummary = models.CronJobSummary;
     export type DeploymentSummary = models.DeploymentSummary;
     export type ExecRequestType = models.ExecRequest;
@@ -20,6 +24,7 @@ export namespace ipc {
     export type LogStreamRequestType = models.LogStreamRequest;
     export type NamespaceType = models.Namespace;
     export type NodeSummary = models.NodeSummary;
+    export type PodFileEntry = models.PodFileEntry;
     export type PodSummary = models.PodSummary;
     export type SecretSummary = models.SecretSummary;
     export type ServiceSummary = models.ServiceSummary;
@@ -45,6 +50,7 @@ export namespace ipc {
         timestamps: boolean = true;
         sinceSeconds?: number | null;
         previous?: boolean;
+        allLines?: boolean;
         constructor(source: any = {}) {
             Object.assign(this, source);
         }

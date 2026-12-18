@@ -13,6 +13,7 @@ import (
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/teeaa/kermitt/pkg/logger"
+	"github.com/teeaa/kermitt/pkg/settings"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
@@ -74,14 +75,30 @@ func main() {
 	// Create an instance of the app structure
 	appService := NewApp()
 
+	// Initialize persistent application settings store
+	settingsStore := settings.NewStore()
+
 	// Initialize live Kubernetes ClientManager
 	clientMgr, err := kube.NewClientManager()
 	if err != nil {
 		slog.Error("Failed to initialize Kubernetes ClientManager", "error", err)
+	} else if clientMgr != nil {
+		savedSettings := settingsStore.Get()
+		if savedSettings.LastContext != "" && savedSettings.LastContext != clientMgr.GetCurrentContext() {
+			if switchErr := clientMgr.SwitchContext(savedSettings.LastContext); switchErr != nil {
+				slog.Warn("Could not restore saved context on startup", "context", savedSettings.LastContext, "error", switchErr)
+			} else {
+				slog.Info("Restored saved Kubernetes context on startup", "context", savedSettings.LastContext)
+			}
+		}
+		if savedNs := settingsStore.GetNamespaceForContext(clientMgr.GetCurrentContext()); savedNs != "" {
+			clientMgr.SetActiveNamespace(savedNs)
+		}
 	}
 
 	// Initialize live IPC bridge
 	kubeBridge := ipc.NewKubeBridge(clientMgr)
+	kubeBridge.SetSettingsStore(settingsStore)
 	defer kubeBridge.Close()
 	appService.SetClientManager(clientMgr)
 	appService.SetKubeBridge(kubeBridge)

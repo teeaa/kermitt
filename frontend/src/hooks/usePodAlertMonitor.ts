@@ -2,8 +2,6 @@ import { useEffect, useRef } from "react";
 import { ipc } from "../../wailsjs/go/models";
 import * as AppService from "../../bindings/github.com/teeaa/kermitt/app";
 import { loadAlertSettings } from "./useAlertSettings";
-import { playNotificationChime } from "../utils/sound";
-import { EventsOn } from "../../wailsjs/runtime/runtime";
 
 interface PodStateTracker {
   restarts: number;
@@ -14,14 +12,6 @@ interface PodStateTracker {
 export function usePodAlertMonitor(pods: ipc.PodSummary[], activeNamespace: string) {
   const previousPodsRef = useRef<Map<string, PodStateTracker>>(new Map());
   const initialLoadRef = useRef(true);
-
-  // Subscribe to backend-triggered audio chime event
-  useEffect(() => {
-    const unsub = EventsOn("app:play-notification-sound", () => {
-      playNotificationChime();
-    });
-    return unsub;
-  }, []);
 
   useEffect(() => {
     if (!pods || pods.length === 0) {
@@ -133,12 +123,10 @@ async function triggerAlert(
 
   console.info(`[ALERT] ${title}: ${message}`);
 
-  // 1. Audio Chime
-  if (settings.actionSound) {
-    playNotificationChime();
-  }
+  // Note: Audio beeps are intentionally NOT played from general workload alerts;
+  // they only occur in active log view when one of the streamed containers goes away.
 
-  // 2. Native OS Notification
+  // 1. Native OS Notification
   if (settings.actionNativeNotification) {
     try {
       await AppService.SendNotification(title, message, false);

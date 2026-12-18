@@ -1103,5 +1103,150 @@ export const kubeApi = {
     }
     return () => {};
   },
+
+  /**
+   * Loads persisted application settings (last context, namespace, UI preferences) from disk.
+   */
+  getAppSettings: async (): Promise<ipc.AppSettingsDTO> => {
+    try {
+      const bridge = getBridge();
+      if (bridge && typeof (bridge as any).GetAppSettings === "function") {
+        const res = await (bridge as any).GetAppSettings();
+        return res || { contextNamespaces: {}, preferences: {} };
+      }
+    } catch (err) {
+      console.warn("[IPC-ERR] GetAppSettings failed:", err);
+    }
+    return { contextNamespaces: {}, preferences: {} };
+  },
+
+  /**
+   * Merges UI preferences into persistent backend storage.
+   */
+  patchAppPreferences: async (patch: Record<string, string>): Promise<void> => {
+    try {
+      const bridge = getBridge();
+      if (bridge && typeof (bridge as any).PatchAppPreferences === "function") {
+        await (bridge as any).PatchAppPreferences(patch);
+      }
+    } catch (err) {
+      console.warn("[IPC-ERR] PatchAppPreferences failed:", err);
+    }
+  },
+
+  /**
+   * Deletes a preference key from persistent backend storage.
+   */
+  deleteAppPreference: async (key: string): Promise<void> => {
+    try {
+      const bridge = getBridge();
+      if (bridge && typeof (bridge as any).DeleteAppPreference === "function") {
+        await (bridge as any).DeleteAppPreference(key);
+      }
+    } catch (err) {
+      console.warn("[IPC-ERR] DeleteAppPreference failed:", err);
+    }
+  },
+
+  /**
+   * Opens a native save dialog and writes exported log content (.log / .json / .txt).
+   * Falls back to browser download if running outside Wails.
+   */
+  exportLogsToFile: async (
+    defaultFilename: string,
+    format: "log" | "json" | "txt",
+    content: string
+  ): Promise<string> => {
+    const bridge = getBridge();
+    if (bridge && typeof (bridge as any).ExportLogsToFile === "function") {
+      try {
+        const savedPath = await (bridge as any).ExportLogsToFile(defaultFilename, format, content);
+        return typeof savedPath === "string" ? savedPath : "";
+      } catch (err) {
+        console.warn("[IPC-ERR] ExportLogsToFile failed, falling back to browser download:", err);
+      }
+    }
+    // Browser fallback
+    if (typeof document !== "undefined") {
+      const ext = format.replace(/^\./, "");
+      const filename = defaultFilename.endsWith(`.${ext}`) ? defaultFilename : `${defaultFilename}.${ext}`;
+      const mime =
+        ext === "json" ? "application/json;charset=utf-8" : "text/plain;charset=utf-8";
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return filename;
+    }
+    return "";
+  },
+
+  /**
+   * Opens a native file/directory picker dialog and returns the selected path.
+   */
+  pickLocalFile: async (title: string, allowDirectories = false): Promise<string> => {
+    const bridge = getBridge();
+    if (bridge && typeof (bridge as any).PickLocalFile === "function") {
+      const res = await (bridge as any).PickLocalFile(title, allowDirectories);
+      return typeof res === "string" ? res : "";
+    }
+    return "";
+  },
+
+  /**
+   * Opens a native save file dialog and returns the selected destination path.
+   */
+  pickSaveFile: async (title: string, defaultFilename: string): Promise<string> => {
+    const bridge = getBridge();
+    if (bridge && typeof (bridge as any).PickSaveFile === "function") {
+      const res = await (bridge as any).PickSaveFile(title, defaultFilename);
+      return typeof res === "string" ? res : "";
+    }
+    return "";
+  },
+
+  /**
+   * Copies a local file or directory into a running container (kubectl cp upload).
+   */
+  copyFileToPod: async (req: ipc.CopyToPodRequest): Promise<ipc.CopyFileResult> => {
+    const bridge = getBridge();
+    if (!bridge || typeof (bridge as any).CopyFileToPod !== "function") {
+      throw new Error("CopyFileToPod is only available inside the desktop app");
+    }
+    return await (bridge as any).CopyFileToPod(req);
+  },
+
+  /**
+   * Downloads a file or directory from a running container to local disk (kubectl cp download).
+   */
+  copyFileFromPod: async (req: ipc.CopyFromPodRequest): Promise<ipc.CopyFileResult> => {
+    const bridge = getBridge();
+    if (!bridge || typeof (bridge as any).CopyFileFromPod !== "function") {
+      throw new Error("CopyFileFromPod is only available inside the desktop app");
+    }
+    return await (bridge as any).CopyFileFromPod(req);
+  },
+
+  /**
+   * Lists directory contents inside a running container.
+   */
+  listPodFiles: async (
+    namespace: string,
+    podName: string,
+    containerName: string,
+    dirPath: string
+  ): Promise<ipc.PodFileEntry[]> => {
+    const bridge = getBridge();
+    if (!bridge || typeof (bridge as any).ListPodFiles !== "function") {
+      return [];
+    }
+    const res = await (bridge as any).ListPodFiles(namespace, podName, containerName, dirPath);
+    return Array.isArray(res) ? res : [];
+  },
 };
 

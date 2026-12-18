@@ -2,6 +2,10 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { Sidebar } from "./components/Layout/Sidebar";
 import { TopBar } from "./components/Layout/TopBar";
 import { PodTable } from "./components/Workloads/PodTable";
+import {
+  PodFileTransferModal,
+  PodFileTransferTarget,
+} from "./components/Workloads/PodFileTransferModal";
 import { LogDrawer } from "./components/Logs/LogDrawer";
 import { PinCustomizeModal } from "./components/Pins/PinCustomizeModal";
 import { SettingsModal } from "./components/Settings/SettingsModal";
@@ -116,9 +120,44 @@ export function App() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   // Active Workload Resource View ("pods" | "deployments" | "statefulsets" | "jobs" | "cronjobs" | "nodes" | "services" | "configmaps")
-  const [activeResource, setActiveResource] = useState<
-    "pods" | "deployments" | "statefulsets" | "jobs" | "cronjobs" | "nodes" | "services" | "configmaps"
-  >("pods");
+  // Persisted across app restarts
+  type ResourceViewKey =
+    | "pods"
+    | "deployments"
+    | "statefulsets"
+    | "jobs"
+    | "cronjobs"
+    | "nodes"
+    | "services"
+    | "configmaps";
+  const VALID_RESOURCES: ResourceViewKey[] = [
+    "pods",
+    "deployments",
+    "statefulsets",
+    "jobs",
+    "cronjobs",
+    "nodes",
+    "services",
+    "configmaps",
+  ];
+  const [activeResource, setActiveResourceState] = useState<ResourceViewKey>(() => {
+    try {
+      const saved = localStorage.getItem("kermitt:active-resource") as ResourceViewKey | null;
+      if (saved && VALID_RESOURCES.includes(saved)) {
+        return saved;
+      }
+    } catch {}
+    return "pods";
+  });
+  const setActiveResource = useCallback((next: ResourceViewKey) => {
+    setActiveResourceState(next);
+    try {
+      localStorage.setItem("kermitt:active-resource", next);
+    } catch {}
+  }, []);
+
+  // Pod file transfer (kubectl cp) modal state
+  const [fileTransferTarget, setFileTransferTarget] = useState<PodFileTransferTarget | null>(null);
 
   // Dynamic cluster and config resource counts
   const [clusterConfigCounts, setClusterConfigCounts] = useState<{
@@ -408,7 +447,29 @@ export function App() {
     }
   }, []);
 
-  // Handler: Manual refresh namespaces (fallback when dropdown opened and empty)
+  // Track latest namespaces in a ref so pod refreshes can detect newly visible namespaces
+  // without re-triggering pod fetches on namespace list updates.
+  const namespacesRef = useRef<ipc.Namespace[]>(namespaces);
+  useEffect(() => {
+    namespacesRef.current = namespaces;
+  }, [namespaces]);
+
+  // Handler: Refresh kubeconfig contexts from disk
+  const handleRefreshContexts = useCallback(async () => {
+    setIsContextsLoading(true);
+    try {
+      const ctxList = await kubeApi.getContexts();
+      const safeList = Array.isArray(ctxList) ? ctxList : [];
+      setContexts(safeList);
+      clusterStore.setContexts(safeList);
+    } catch (err) {
+      console.warn("[APP] Manual getContexts failed:", err);
+    } finally {
+      setIsContextsLoading(false);
+    }
+  }, []);
+
+  // Handler: Refresh namespaces from live cluster
   const handleRefreshNamespaces = useCallback(async () => {
     setIsNamespacesLoading(true);
     try {
@@ -598,6 +659,16 @@ export function App() {
       const safePods = Array.isArray(podList) ? podList : [];
       setPods(safePods);
       workloadsStore.setPods(safePods);
+
+      // If pods appeared from namespaces not yet in the picker (e.g. Docker/cluster came
+      // online after startup), refresh the namespace list automatically.
+      const knownNs = new Set(namespacesRef.current.map((n) => n.name));
+      const hasUnknownNamespace = safePods.some(
+        (p) => p.namespace && !knownNs.has(p.namespace)
+      );
+      if (hasUnknownNamespace || (safePods.length > 0 && knownNs.size <= 1)) {
+        handleRefreshNamespaces();
+      }
     } catch (err: any) {
       console.error("[APP] Failed to retrieve pods from cluster:", err);
       setPods([]);
@@ -606,7 +677,7 @@ export function App() {
     } finally {
       setLoadingPods(false);
     }
-  }, [activeContext, activeNamespace]);
+  }, [activeContext, activeNamespace, handleRefreshNamespaces]);
 
   useEffect(() => {
     if (!hasBootstrapped.current) {
@@ -655,7 +726,10 @@ export function App() {
     try {
       await kubeApi.switchContext(contextName);
       setActiveContext(contextName);
-      setActiveNamespace("all");
+      const savedSettings = await kubeApi.getAppSettings().catch(() => null);
+      const restoredNs =
+        savedSettings?.contextNamespaces?.[contextName] || "all";
+      setActiveNamespace(restoredNs);
       const [ctxList, nsList, overview, healthInfo] = await Promise.all([
         kubeApi.getContexts(),
         kubeApi.getNamespaces().catch(() => []),
@@ -687,6 +761,8 @@ export function App() {
       refreshPods();
       refreshClusterConfigCounts();
       fetchWorkloadCounts();
+      handleRefreshNamespaces();
+      handleRefreshContexts();
       kubeApi.getClusterOverview().then((o) => setClusterOverview(o ?? null)).catch(() => {});
       kubeApi.getClusterHealthInfo().then((h) => setClusterHealthInfo(h ?? null)).catch(() => {});
     });
@@ -696,7 +772,7 @@ export function App() {
         return;
       }
       if (event.resourceType === "namespace") {
-        kubeApi.getNamespaces().then((list) => setNamespaces(Array.isArray(list) ? list : [])).catch(() => {});
+        handleRefreshNamespaces();
       }
     });
 
@@ -704,7 +780,30 @@ export function App() {
       unsubRefresh();
       unsubResource();
     };
-  }, [activeContext, refreshPods, refreshClusterConfigCounts, fetchWorkloadCounts]);
+  }, [
+    activeContext,
+    refreshPods,
+    refreshClusterConfigCounts,
+    fetchWorkloadCounts,
+    handleRefreshNamespaces,
+    handleRefreshContexts,
+  ]);
+
+  // Refresh contexts (and active cluster namespaces) when app window regains focus (throttled to 10s)
+  useEffect(() => {
+    let lastFocusRefresh = 0;
+    const handleWindowFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusRefresh < 10000) return;
+      lastFocusRefresh = now;
+      handleRefreshContexts();
+      if (activeContext) {
+        handleRefreshNamespaces();
+      }
+    };
+    window.addEventListener("focus", handleWindowFocus);
+    return () => window.removeEventListener("focus", handleWindowFocus);
+  }, [activeContext, handleRefreshContexts, handleRefreshNamespaces]);
 
   // Handler: Select Pod (opens Log Drawer)
   const handleSelectPod = useCallback((pod: ipc.PodSummary, previous = false) => {
@@ -908,6 +1007,7 @@ export function App() {
           namespaces={namespaces}
           activeNamespace={activeNamespace}
           onSelectNamespace={handleSelectNamespace}
+          onRefreshContexts={handleRefreshContexts}
           onRefreshNamespaces={handleRefreshNamespaces}
           clusterOverview={clusterOverview}
           clusterHealthInfo={clusterHealthInfo}
@@ -984,6 +1084,13 @@ export function App() {
                     setTimeout(() => setToastMessage(null), 3500);
                   }}
                   onViewCombinedLogs={handleViewCombinedLogs}
+                  onCopyFiles={(pod) =>
+                    setFileTransferTarget({
+                      namespace: pod.namespace,
+                      podName: pod.name,
+                      containers: pod.containers || [],
+                    })
+                  }
                 />
               </div>
             ) : activeResource === "deployments" ? (
@@ -1078,6 +1185,7 @@ export function App() {
               workload={selectedWorkload}
               combinedPods={combinedPods}
               allPods={pods}
+              activeContext={activeContext}
               initialPrevious={selectedPodIsPrevious}
               onClose={handleCloseDrawer}
               isPinned={selectedPod ? isPodCurrentlyPinned(selectedPod.name) : false}
@@ -1086,6 +1194,7 @@ export function App() {
                 setToastMessage(msg);
                 setTimeout(() => setToastMessage(null), 3500);
               }}
+              onCopyFiles={(target) => setFileTransferTarget(target)}
             />
           </div>
         )}
@@ -1124,6 +1233,17 @@ export function App() {
       <AboutModal
         isOpen={isAboutOpen}
         onClose={() => setIsAboutOpen(false)}
+      />
+
+      {/* Pod File Transfer Modal (kubectl cp upload / download) */}
+      <PodFileTransferModal
+        isOpen={Boolean(fileTransferTarget)}
+        target={fileTransferTarget}
+        onClose={() => setFileTransferTarget(null)}
+        onToast={(msg) => {
+          setToastMessage(msg);
+          setTimeout(() => setToastMessage(null), 4000);
+        }}
       />
 
       {/* Pod / Container Details Inspect Modal */}

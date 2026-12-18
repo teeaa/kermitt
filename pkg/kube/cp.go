@@ -1,0 +1,710 @@
+package kube
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/remotecommand"
+)
+
+// CopyToPodOptions configures a local-to-container file or directory transfer.
+type CopyToPodOptions struct {
+	Namespace     string
+	PodName       string
+	ContainerName string
+	LocalPath     string
+	RemotePath    string
+}
+
+// CopyFromPodOptions configures a container-to-local file or directory transfer.
+type CopyFromPodOptions struct {
+	Namespace     string
+	PodName       string
+	ContainerName string
+	RemotePath    string
+	LocalPath     string
+}
+
+// CopyTransferResult reports metadata about a completed file transfer.
+type CopyTransferResult struct {
+	LocalPath        string
+	RemotePath       string
+	BytesTransferred int64
+	FilesCount       int
+	DurationMs       int64
+}
+
+// ContainerFileEntry represents one item returned by ListContainerFiles.
+type ContainerFileEntry struct {
+	Name        string
+	Path        string
+	IsDir       bool
+	Size        string
+	Permissions string
+	Modified    string
+}
+
+func resolveContainerName(ctx context.Context, clientset kubernetes.Interface, namespace, podName, containerName string) (string, error) {
+	if containerName != "" {
+		return containerName, nil
+	}
+	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve container for pod %s/%s: %w", namespace, podName, err)
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return "", fmt.Errorf("pod %s/%s has no containers", namespace, podName)
+	}
+	return pod.Spec.Containers[0].Name, nil
+}
+
+func runExecCommand(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	restConfig *rest.Config,
+	namespace, podName, containerName string,
+	cmd []string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+) error {
+	streamConfig := rest.CopyConfig(restConfig)
+	streamConfig.Timeout = 0
+
+	req := clientset.CoreV1().RESTClient().Post().
+		Resource("pods").
+		Namespace(namespace).
+		Name(podName).
+		SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{
+			Container: containerName,
+			Command:   cmd,
+			Stdin:     stdin != nil,
+			Stdout:    stdout != nil,
+			Stderr:    stderr != nil,
+			TTY:       false,
+		}, scheme.ParameterCodec)
+
+	executor, err := remotecommand.NewSPDYExecutor(streamConfig, "POST", req.URL())
+	if err != nil {
+		return fmt.Errorf("failed to create SPDY executor: %w", err)
+	}
+
+	return executor.StreamWithContext(ctx, remotecommand.StreamOptions{
+		Stdin:  stdin,
+		Stdout: stdout,
+		Stderr: stderr,
+		Tty:    false,
+	})
+}
+
+func isTarNotFound(err error, stderr string) bool {
+	combined := strings.ToLower(stderr)
+	if err != nil {
+		combined += " " + strings.ToLower(err.Error())
+	}
+	return strings.Contains(combined, "tar: not found") ||
+		strings.Contains(combined, "executable file not found") ||
+		strings.Contains(combined, "no such file or directory") && strings.Contains(combined, "tar") ||
+		strings.Contains(combined, "exit code 127") ||
+		strings.Contains(combined, "exit status 127")
+}
+
+// makeTarFromLocalPath writes a tar archive of localPath to w.
+// When localPath is a single file and targetName is non-empty, the tar entry uses targetName.
+func makeTarFromLocalPath(localPath string, targetName string, w io.Writer) (int64, int, error) {
+	info, err := os.Stat(localPath)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	tw := tar.NewWriter(w)
+	defer tw.Close()
+
+	var totalBytes int64
+	var filesCount int
+
+	if !info.IsDir() {
+		name := targetName
+		if name == "" {
+			name = filepath.Base(localPath)
+		}
+		header, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return 0, 0, err
+		}
+		header.Name = path.Clean(name)
+		if err := tw.WriteHeader(header); err != nil {
+			return 0, 0, err
+		}
+		f, err := os.Open(localPath)
+		if err != nil {
+			return 0, 0, err
+		}
+		n, copyErr := io.Copy(tw, f)
+		_ = f.Close()
+		if copyErr != nil {
+			return 0, 0, copyErr
+		}
+		return n, 1, tw.Close()
+	}
+
+	baseDir := filepath.Dir(filepath.Clean(localPath))
+	walkErr := filepath.WalkDir(localPath, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		// Skip symlinks or non-regular/non-dir entries safely
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(baseDir, p)
+		if err != nil {
+			return err
+		}
+		tarName := filepath.ToSlash(rel)
+		if targetName != "" {
+			origBase := filepath.Base(filepath.Clean(localPath))
+			if tarName == origBase {
+				tarName = targetName
+			} else if strings.HasPrefix(tarName, origBase+"/") {
+				tarName = targetName + tarName[len(origBase):]
+			}
+		}
+
+		header, err := tar.FileInfoHeader(fi, "")
+		if err != nil {
+			return err
+		}
+		header.Name = path.Clean(tarName)
+		if fi.IsDir() && !strings.HasSuffix(header.Name, "/") {
+			header.Name += "/"
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			return err
+		}
+		if fi.Mode().IsRegular() {
+			f, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			n, copyErr := io.Copy(tw, f)
+			_ = f.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			totalBytes += n
+			filesCount++
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return totalBytes, filesCount, walkErr
+	}
+	if err := tw.Close(); err != nil {
+		return totalBytes, filesCount, err
+	}
+	return totalBytes, filesCount, nil
+}
+
+// sanitizeTarEntryPath prevents zip-slip / tar path traversal outside destDir.
+func sanitizeTarEntryPath(destDir, entryName string) (string, error) {
+	cleaned := path.Clean("/" + strings.ReplaceAll(entryName, "\\", "/"))
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "" || cleaned == "." {
+		return destDir, nil
+	}
+	target := filepath.Join(destDir, filepath.FromSlash(cleaned))
+	absDest, err := filepath.Abs(destDir)
+	if err != nil {
+		return "", err
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	if absTarget != absDest && !strings.HasPrefix(absTarget, absDest+string(filepath.Separator)) {
+		return "", fmt.Errorf("unsafe tar archive path %q escapes destination", entryName)
+	}
+	return target, nil
+}
+
+// extractTarToLocalPath extracts a tar stream from r to localPath.
+// If the tar contains a single regular file and localPath does not exist as a directory,
+// it writes directly to localPath. Otherwise it extracts into localPath as a directory.
+func extractTarToLocalPath(r io.Reader, localPath string) (int64, int, error) {
+	tr := tar.NewReader(r)
+
+	destStat, destErr := os.Stat(localPath)
+	destIsExistingDir := destErr == nil && destStat.IsDir()
+
+	var totalBytes int64
+	var filesCount int
+	var firstEntryHandled bool
+
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return totalBytes, filesCount, fmt.Errorf("failed reading tar stream: %w", err)
+		}
+
+		if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeGNULongName || hdr.Typeflag == tar.TypeGNULongLink {
+			continue
+		}
+
+		// Fast path: single file downloaded to explicit destination file path
+		if !firstEntryHandled && !destIsExistingDir && hdr.Typeflag == tar.TypeReg {
+			firstEntryHandled = true
+			if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+				return totalBytes, filesCount, err
+			}
+			f, err := os.OpenFile(localPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777|0o600)
+			if err != nil {
+				return totalBytes, filesCount, err
+			}
+			n, copyErr := io.Copy(f, tr)
+			closeErr := f.Close()
+			if copyErr != nil {
+				return totalBytes, filesCount, copyErr
+			}
+			if closeErr != nil {
+				return totalBytes, filesCount, closeErr
+			}
+			totalBytes += n
+			filesCount++
+			continue
+		}
+
+		firstEntryHandled = true
+		if err := os.MkdirAll(localPath, 0o755); err != nil {
+			return totalBytes, filesCount, err
+		}
+
+		targetPath, err := sanitizeTarEntryPath(localPath, hdr.Name)
+		if err != nil {
+			return totalBytes, filesCount, err
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(targetPath, 0o755); err != nil {
+				return totalBytes, filesCount, err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+				return totalBytes, filesCount, err
+			}
+			mode := os.FileMode(hdr.Mode) & 0o777
+			if mode == 0 {
+				mode = 0o644
+			}
+			f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			if err != nil {
+				return totalBytes, filesCount, err
+			}
+			n, copyErr := io.Copy(f, tr)
+			closeErr := f.Close()
+			if copyErr != nil {
+				return totalBytes, filesCount, copyErr
+			}
+			if closeErr != nil {
+				return totalBytes, filesCount, closeErr
+			}
+			totalBytes += n
+			filesCount++
+		}
+	}
+
+	return totalBytes, filesCount, nil
+}
+
+// CopyToPod uploads a local file or directory into a running pod container via SPDY exec + tar.
+func CopyToPod(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	restConfig *rest.Config,
+	opts CopyToPodOptions,
+) (*CopyTransferResult, error) {
+	if clientset == nil || restConfig == nil {
+		return nil, fmt.Errorf("kubernetes client is not initialized")
+	}
+	if opts.Namespace == "" || opts.PodName == "" {
+		return nil, fmt.Errorf("namespace and podName are required")
+	}
+	if strings.TrimSpace(opts.LocalPath) == "" {
+		return nil, fmt.Errorf("localPath is required")
+	}
+	if strings.TrimSpace(opts.RemotePath) == "" {
+		return nil, fmt.Errorf("remotePath is required")
+	}
+
+	start := time.Now()
+	info, err := os.Stat(opts.LocalPath)
+	if err != nil {
+		return nil, fmt.Errorf("local path %q not accessible: %w", opts.LocalPath, err)
+	}
+
+	containerName, err := resolveContainerName(ctx, clientset, opts.Namespace, opts.PodName, opts.ContainerName)
+	if err != nil {
+		return nil, err
+	}
+
+	rawRemote := strings.TrimSpace(opts.RemotePath)
+	remoteDir := rawRemote
+	targetName := filepath.Base(filepath.Clean(opts.LocalPath))
+
+	if !strings.HasSuffix(rawRemote, "/") {
+		cleanedRemote := path.Clean(rawRemote)
+		if !info.IsDir() {
+			remoteDir = path.Dir(cleanedRemote)
+			targetName = path.Base(cleanedRemote)
+		} else {
+			remoteDir = cleanedRemote
+		}
+	} else {
+		remoteDir = path.Clean(rawRemote)
+	}
+	if remoteDir == "" || remoteDir == "." {
+		remoteDir = "/"
+	}
+
+	pr, pw := io.Pipe()
+	var bytesWritten int64
+	var filesCount int
+	var tarErr error
+	go func() {
+		bytesWritten, filesCount, tarErr = makeTarFromLocalPath(opts.LocalPath, targetName, pw)
+		_ = pw.CloseWithError(tarErr)
+	}()
+
+	var stderrBuf bytes.Buffer
+	var stdoutBuf bytes.Buffer
+	execErr := runExecCommand(
+		ctx,
+		clientset,
+		restConfig,
+		opts.Namespace,
+		opts.PodName,
+		containerName,
+		[]string{"tar", "-xf", "-", "-C", remoteDir},
+		pr,
+		&stdoutBuf,
+		&stderrBuf,
+	)
+	_ = pr.Close()
+
+	// Fallback to `sh -c 'cat > "$1"'` for single files if container lacks `tar`
+	if execErr != nil && !info.IsDir() && isTarNotFound(execErr, stderrBuf.String()) {
+		slog.Info("[CP] Container missing tar binary; falling back to sh cat upload", "pod", opts.PodName, "container", containerName)
+		f, openErr := os.Open(opts.LocalPath)
+		if openErr != nil {
+			return nil, openErr
+		}
+		defer f.Close()
+
+		destFile := rawRemote
+		if strings.HasSuffix(rawRemote, "/") {
+			destFile = path.Join(rawRemote, filepath.Base(opts.LocalPath))
+		}
+		var fbStderr bytes.Buffer
+		fbErr := runExecCommand(
+			ctx,
+			clientset,
+			restConfig,
+			opts.Namespace,
+			opts.PodName,
+			containerName,
+			[]string{"sh", "-c", `cat > "$1"`, "--", destFile},
+			f,
+			io.Discard,
+			&fbStderr,
+		)
+		if fbErr != nil {
+			detail := strings.TrimSpace(fbStderr.String())
+			if detail != "" {
+				return nil, fmt.Errorf("upload failed: %s (%w)", detail, fbErr)
+			}
+			return nil, fmt.Errorf("upload failed: %w", fbErr)
+		}
+		return &CopyTransferResult{
+			LocalPath:        opts.LocalPath,
+			RemotePath:       destFile,
+			BytesTransferred: info.Size(),
+			FilesCount:       1,
+			DurationMs:       time.Since(start).Milliseconds(),
+		}, nil
+	}
+
+	if tarErr != nil {
+		return nil, fmt.Errorf("failed archiving local path: %w", tarErr)
+	}
+	if execErr != nil {
+		detail := strings.TrimSpace(stderrBuf.String())
+		if detail != "" {
+			return nil, fmt.Errorf("copy to pod failed: %s", detail)
+		}
+		return nil, fmt.Errorf("copy to pod failed: %w", execErr)
+	}
+
+	return &CopyTransferResult{
+		LocalPath:        opts.LocalPath,
+		RemotePath:       opts.RemotePath,
+		BytesTransferred: bytesWritten,
+		FilesCount:       filesCount,
+		DurationMs:       time.Since(start).Milliseconds(),
+	}, nil
+}
+
+// CopyFromPod downloads a file or directory from a running pod container to local disk via SPDY exec + tar.
+func CopyFromPod(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	restConfig *rest.Config,
+	opts CopyFromPodOptions,
+) (*CopyTransferResult, error) {
+	if clientset == nil || restConfig == nil {
+		return nil, fmt.Errorf("kubernetes client is not initialized")
+	}
+	if opts.Namespace == "" || opts.PodName == "" {
+		return nil, fmt.Errorf("namespace and podName are required")
+	}
+	if strings.TrimSpace(opts.RemotePath) == "" {
+		return nil, fmt.Errorf("remotePath is required")
+	}
+	if strings.TrimSpace(opts.LocalPath) == "" {
+		return nil, fmt.Errorf("localPath is required")
+	}
+
+	start := time.Now()
+	containerName, err := resolveContainerName(ctx, clientset, opts.Namespace, opts.PodName, opts.ContainerName)
+	if err != nil {
+		return nil, err
+	}
+
+	cleanedRemote := path.Clean(strings.TrimSpace(opts.RemotePath))
+	remoteDir := path.Dir(cleanedRemote)
+	remoteBase := path.Base(cleanedRemote)
+	if cleanedRemote == "/" {
+		remoteDir = "/"
+		remoteBase = "."
+	}
+
+	pr, pw := io.Pipe()
+	var totalBytes int64
+	var filesCount int
+	var extractErr error
+	extractDone := make(chan struct{})
+
+	go func() {
+		defer close(extractDone)
+		totalBytes, filesCount, extractErr = extractTarToLocalPath(pr, opts.LocalPath)
+		// Drain any trailing bytes so SPDY writer never blocks
+		_, _ = io.Copy(io.Discard, pr)
+	}()
+
+	var stderrBuf bytes.Buffer
+	execErr := runExecCommand(
+		ctx,
+		clientset,
+		restConfig,
+		opts.Namespace,
+		opts.PodName,
+		containerName,
+		[]string{"tar", "cf", "-", "-C", remoteDir, remoteBase},
+		nil,
+		pw,
+		&stderrBuf,
+	)
+	_ = pw.Close()
+	<-extractDone
+
+	// Fallback to `cat <remotePath>` if container lacks `tar`
+	if execErr != nil && isTarNotFound(execErr, stderrBuf.String()) {
+		slog.Info("[CP] Container missing tar binary; falling back to cat download", "pod", opts.PodName, "container", containerName)
+		if err := os.MkdirAll(filepath.Dir(opts.LocalPath), 0o755); err != nil {
+			return nil, err
+		}
+		f, openErr := os.Create(opts.LocalPath)
+		if openErr != nil {
+			return nil, openErr
+		}
+		var fbStderr bytes.Buffer
+		fbErr := runExecCommand(
+			ctx,
+			clientset,
+			restConfig,
+			opts.Namespace,
+			opts.PodName,
+			containerName,
+			[]string{"cat", cleanedRemote},
+			nil,
+			f,
+			&fbStderr,
+		)
+		_ = f.Close()
+		if fbErr != nil {
+			_ = os.Remove(opts.LocalPath)
+			detail := strings.TrimSpace(fbStderr.String())
+			if detail != "" {
+				return nil, fmt.Errorf("download failed: %s", detail)
+			}
+			return nil, fmt.Errorf("download failed: %w", fbErr)
+		}
+		fi, _ := os.Stat(opts.LocalPath)
+		var size int64
+		if fi != nil {
+			size = fi.Size()
+		}
+		return &CopyTransferResult{
+			LocalPath:        opts.LocalPath,
+			RemotePath:       cleanedRemote,
+			BytesTransferred: size,
+			FilesCount:       1,
+			DurationMs:       time.Since(start).Milliseconds(),
+		}, nil
+	}
+
+	if execErr != nil {
+		detail := strings.TrimSpace(stderrBuf.String())
+		if detail != "" {
+			return nil, fmt.Errorf("copy from pod failed: %s", detail)
+		}
+		return nil, fmt.Errorf("copy from pod failed: %w", execErr)
+	}
+	if extractErr != nil {
+		return nil, fmt.Errorf("failed extracting downloaded files: %w", extractErr)
+	}
+	if filesCount == 0 {
+		detail := strings.TrimSpace(stderrBuf.String())
+		if detail != "" {
+			return nil, fmt.Errorf("no files transferred: %s", detail)
+		}
+	}
+
+	return &CopyTransferResult{
+		LocalPath:        opts.LocalPath,
+		RemotePath:       cleanedRemote,
+		BytesTransferred: totalBytes,
+		FilesCount:       filesCount,
+		DurationMs:       time.Since(start).Milliseconds(),
+	}, nil
+}
+
+// ListContainerFiles runs `ls -la` inside a container directory and returns parsed entries.
+func ListContainerFiles(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	restConfig *rest.Config,
+	namespace, podName, containerName, dirPath string,
+) ([]ContainerFileEntry, error) {
+	if clientset == nil || restConfig == nil {
+		return nil, fmt.Errorf("kubernetes client is not initialized")
+	}
+	if dirPath == "" {
+		dirPath = "/"
+	}
+	cleanedDir := path.Clean(dirPath)
+	resolvedContainer, err := resolveContainerName(ctx, clientset, namespace, podName, containerName)
+	if err != nil {
+		return nil, err
+	}
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	execErr := runExecCommand(
+		ctx,
+		clientset,
+		restConfig,
+		namespace,
+		podName,
+		resolvedContainer,
+		[]string{"ls", "-la", cleanedDir},
+		nil,
+		&stdoutBuf,
+		&stderrBuf,
+	)
+	if execErr != nil {
+		detail := strings.TrimSpace(stderrBuf.String())
+		if detail != "" {
+			return nil, fmt.Errorf("failed listing %s: %s", cleanedDir, detail)
+		}
+		return nil, fmt.Errorf("failed listing %s: %w", cleanedDir, execErr)
+	}
+
+	return parseLsOutput(stdoutBuf.String(), cleanedDir), nil
+}
+
+// parseLsOutput parses GNU/BusyBox `ls -la` lines into structured ContainerFileEntry records.
+func parseLsOutput(output, baseDir string) []ContainerFileEntry {
+	lines := strings.Split(output, "\n")
+	entries := make([]ContainerFileEntry, 0, len(lines))
+
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "total ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		// Standard ls -la has at least 9 fields: perms links owner group size mon day time/year name...
+		if len(fields) < 9 {
+			continue
+		}
+		perms := fields[0]
+		if len(perms) < 1 {
+			continue
+		}
+		size := fields[4]
+		modified := strings.Join(fields[5:8], " ")
+		name := strings.Join(fields[8:], " ")
+		// Handle symlink display "foo -> /bar"
+		if arrowIdx := strings.Index(name, " -> "); arrowIdx != -1 {
+			name = name[:arrowIdx]
+		}
+		if name == "." || name == ".." {
+			continue
+		}
+		isDir := perms[0] == 'd'
+		fullPath := path.Join(baseDir, name)
+		entries = append(entries, ContainerFileEntry{
+			Name:        name,
+			Path:        fullPath,
+			IsDir:       isDir,
+			Size:        size,
+			Permissions: perms,
+			Modified:    modified,
+		})
+	}
+
+	// Sort directories first, then alphabetically
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return entries[i].Name < entries[j].Name
+	})
+
+	return entries
+}

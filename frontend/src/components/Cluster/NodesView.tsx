@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { HistoryInput } from "../Common/HistoryInput";
 import {
   Cpu,
   Search,
@@ -274,12 +275,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
         {/* Search Input */}
         <div className="flex items-center space-x-3">
           <div className="relative w-64">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
+            <HistoryInput
+              historyKey="nodes-search"
               placeholder="Search nodes by name, role, IP..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={setSearchTerm}
               className="w-full bg-slate-950 border border-slate-800 rounded-md pl-8 pr-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-hidden focus:border-cyan-500/50 transition-colors"
             />
           </div>

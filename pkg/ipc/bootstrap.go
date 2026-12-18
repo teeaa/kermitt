@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
+	"github.com/teeaa/kermitt/pkg/settings"
 	"golang.org/x/sync/errgroup"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -25,16 +26,17 @@ import (
 
 // WorkloadCache caches auxiliary workloads and counts in memory.
 type WorkloadCache struct {
-	mu           sync.RWMutex
-	deployments  map[string][]DeploymentSummary
-	statefulSets map[string][]StatefulSetSummary
-	jobs         map[string][]JobSummary
-	cronJobs     map[string][]CronJobSummary
-	nodes        []NodeSummary
-	services     map[string][]ServiceSummary
-	ingresses    map[string][]IngressSummary
-	namespaces   []Namespace
-	counts       map[string]int
+	mu                  sync.RWMutex
+	deployments         map[string][]DeploymentSummary
+	statefulSets        map[string][]StatefulSetSummary
+	jobs                map[string][]JobSummary
+	cronJobs            map[string][]CronJobSummary
+	nodes               []NodeSummary
+	services            map[string][]ServiceSummary
+	ingresses           map[string][]IngressSummary
+	namespaces          []Namespace
+	namespacesUpdatedAt time.Time
+	counts              map[string]int
 }
 
 // NewWorkloadCache initializes a clean WorkloadCache instance.
@@ -62,6 +64,7 @@ func (c *WorkloadCache) Clear() {
 	c.services = make(map[string][]ServiceSummary)
 	c.ingresses = make(map[string][]IngressSummary)
 	c.namespaces = nil
+	c.namespacesUpdatedAt = time.Time{}
 	c.counts = make(map[string]int)
 }
 
@@ -158,16 +161,29 @@ func (c *WorkloadCache) GetIngresses(ns string) ([]IngressSummary, bool) {
 	return items, ok
 }
 
+const namespaceCacheTTL = 3 * time.Second
+
 func (c *WorkloadCache) SetNamespaces(items []Namespace) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.namespaces = items
+	c.namespacesUpdatedAt = time.Now()
+}
+
+func (c *WorkloadCache) ClearNamespaces() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.namespaces = nil
+	c.namespacesUpdatedAt = time.Time{}
 }
 
 func (c *WorkloadCache) GetNamespaces() ([]Namespace, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.namespaces == nil {
+		return nil, false
+	}
+	if !c.namespacesUpdatedAt.IsZero() && time.Since(c.namespacesUpdatedAt) > namespaceCacheTTL {
 		return nil, false
 	}
 	return c.namespaces, true
@@ -198,11 +214,17 @@ func (c *WorkloadCache) GetCounts() (map[string]int, bool) {
 
 // Bootstrapper coordinates fast-path startup and asynchronous Phase 2 warm-up.
 type Bootstrapper struct {
-	cm        *kube.ClientManager
-	emitter   func(eventName string, optionalData ...interface{})
-	informers *kube.InformerManager
-	cache     *WorkloadCache
-	bgStarted sync.Once
+	cm            *kube.ClientManager
+	emitter       func(eventName string, optionalData ...interface{})
+	informers     *kube.InformerManager
+	cache         *WorkloadCache
+	settingsStore *settings.Store
+	bgStarted     sync.Once
+}
+
+// SetSettingsStore attaches a persistent settings store to restore last context and namespace.
+func (b *Bootstrapper) SetSettingsStore(store *settings.Store) {
+	b.settingsStore = store
 }
 
 // NewBootstrapper creates a new Bootstrapper.
@@ -255,7 +277,38 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 			currentNamespace = ctxEntry.Namespace
 		}
 	}
+
+	// Restore previously selected context and namespace if persisted and still valid
+	if b.settingsStore != nil {
+		saved := b.settingsStore.Get()
+		if saved.LastContext != "" {
+			if _, exists := rawConfig.Contexts[saved.LastContext]; exists {
+				if saved.LastContext != b.cm.GetCurrentContext() {
+					if err := b.cm.SwitchContext(saved.LastContext); err != nil {
+						slog.Warn("GetInitialState: failed to restore saved context; keeping default", "savedContext", saved.LastContext, "error", err)
+					} else {
+						currentContext = saved.LastContext
+						if ctxEntry, ok := rawConfig.Contexts[currentContext]; ok && ctxEntry != nil && ctxEntry.Namespace != "" {
+							currentNamespace = ctxEntry.Namespace
+						} else {
+							currentNamespace = "default"
+						}
+					}
+				} else {
+					currentContext = saved.LastContext
+				}
+			}
+		}
+		if savedNs := b.settingsStore.GetNamespaceForContext(currentContext); savedNs != "" {
+			currentNamespace = savedNs
+		}
+	}
 	b.cm.SetActiveNamespace(currentNamespace)
+
+	k8sNamespace := currentNamespace
+	if k8sNamespace == "all" || k8sNamespace == "*" {
+		k8sNamespace = metav1.NamespaceAll
+	}
 
 	// 2. Initialize Scoped Clientset strictly for active context
 	var clientset *kubernetes.Clientset
@@ -274,7 +327,7 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 		podCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 
-		podList, err := clientset.CoreV1().Pods(currentNamespace).List(podCtx, metav1.ListOptions{})
+		podList, err := clientset.CoreV1().Pods(k8sNamespace).List(podCtx, metav1.ListOptions{})
 		if err != nil {
 			slog.Warn("GetInitialState: failed to list pods on critical path", "namespace", currentNamespace, "error", err)
 		} else if podList != nil {
@@ -409,18 +462,16 @@ func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Inte
 	nsList, err := cs.CoreV1().Namespaces().List(nsCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Warn("loadAllNamespaces: listing cluster namespaces not available or failed; falling back to active namespace", "error", err)
-		namespaceNames = []string{activeNamespace}
-		if activeNamespace != "default" {
+		fallbackNs := activeNamespace
+		if fallbackNs == "" || fallbackNs == "all" || fallbackNs == "*" {
+			fallbackNs = "default"
+		}
+		namespaceNames = []string{fallbackNs}
+		if fallbackNs != "default" {
 			namespaceNames = append(namespaceNames, "default")
 		}
-		for _, name := range namespaceNames {
-			namespaceObjs = append(namespaceObjs, Namespace{
-				Name:      name,
-				Status:    NamespaceActive,
-				Age:       "Unknown",
-				CreatedAt: time.Now().UTC(),
-			})
-		}
+		// Do NOT cache fallback namespaces so subsequent calls retry live cluster discovery
+		// once the cluster (e.g. Docker Desktop / kind) becomes reachable.
 	} else {
 		namespaceNames = make([]string, 0, len(nsList.Items))
 		namespaceObjs = make([]Namespace, 0, len(nsList.Items))
@@ -442,9 +493,8 @@ func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Inte
 		sort.Slice(namespaceObjs, func(i, j int) bool {
 			return namespaceObjs[i].Name < namespaceObjs[j].Name
 		})
+		b.cache.SetNamespaces(namespaceObjs)
 	}
-
-	b.cache.SetNamespaces(namespaceObjs)
 
 	if b.emitter != nil {
 		b.emitter(EventNamespacesReady, namespaceNames)
@@ -457,6 +507,11 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 	slog.Info("loadAuxiliaryWorkloads called", "namespace", activeNamespace)
 	workloadCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+
+	k8sNs := activeNamespace
+	if k8sNs == "all" || k8sNs == "*" {
+		k8sNs = metav1.NamespaceAll
+	}
 
 	var (
 		deployments  []DeploymentSummary
@@ -473,7 +528,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 
 	// 1. Deployments
 	g.Go(func() error {
-		list, err := cs.AppsV1().Deployments(activeNamespace).List(gCtx, metav1.ListOptions{})
+		list, err := cs.AppsV1().Deployments(k8sNs).List(gCtx, metav1.ListOptions{})
 		if err != nil {
 			slog.Warn("loadAuxiliaryWorkloads: deployments not available or failed", "namespace", activeNamespace, "error", err)
 			return nil
@@ -493,7 +548,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 
 	// 2. StatefulSets
 	g.Go(func() error {
-		list, err := cs.AppsV1().StatefulSets(activeNamespace).List(gCtx, metav1.ListOptions{})
+		list, err := cs.AppsV1().StatefulSets(k8sNs).List(gCtx, metav1.ListOptions{})
 		if err != nil {
 			slog.Warn("loadAuxiliaryWorkloads: statefulsets not available or failed", "namespace", activeNamespace, "error", err)
 			return nil
@@ -513,7 +568,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 
 	// 3. Jobs
 	g.Go(func() error {
-		list, err := cs.BatchV1().Jobs(activeNamespace).List(gCtx, metav1.ListOptions{})
+		list, err := cs.BatchV1().Jobs(k8sNs).List(gCtx, metav1.ListOptions{})
 		if err != nil {
 			slog.Warn("loadAuxiliaryWorkloads: jobs not available or failed", "namespace", activeNamespace, "error", err)
 			return nil
@@ -533,7 +588,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 
 	// 4. CronJobs
 	g.Go(func() error {
-		list, err := cs.BatchV1().CronJobs(activeNamespace).List(gCtx, metav1.ListOptions{})
+		list, err := cs.BatchV1().CronJobs(k8sNs).List(gCtx, metav1.ListOptions{})
 		if err != nil {
 			slog.Warn("loadAuxiliaryWorkloads: cronjobs not available or failed", "namespace", activeNamespace, "error", err)
 			return nil
@@ -573,7 +628,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 
 	// 6. Services & Ingresses
 	g.Go(func() error {
-		svcList, err := cs.CoreV1().Services(activeNamespace).List(gCtx, metav1.ListOptions{})
+		svcList, err := cs.CoreV1().Services(k8sNs).List(gCtx, metav1.ListOptions{})
 		if err != nil {
 			slog.Warn("loadAuxiliaryWorkloads: services not available or failed", "namespace", activeNamespace, "error", err)
 			return nil
@@ -592,7 +647,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 	})
 
 	g.Go(func() error {
-		ingList, err := cs.NetworkingV1().Ingresses(activeNamespace).List(gCtx, metav1.ListOptions{})
+		ingList, err := cs.NetworkingV1().Ingresses(k8sNs).List(gCtx, metav1.ListOptions{})
 		if err != nil {
 			slog.Warn("loadAuxiliaryWorkloads: ingresses not available or failed", "namespace", activeNamespace, "error", err)
 			return nil

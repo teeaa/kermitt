@@ -12,6 +12,7 @@ export {
 } from "./models.js";
 
 export type {
+    AppSettingsDTO,
     ClusterConfigCounts,
     ClusterHealthInfo,
     ClusterOverview,
@@ -21,6 +22,9 @@ export type {
     ContainerStateRunning,
     ContainerStateTerminated,
     ContainerStateWaiting,
+    CopyFileResult,
+    CopyFromPodRequest,
+    CopyToPodRequest,
     CronJobSummary,
     DeploymentSummary,
     ExecRequest,
@@ -31,6 +35,7 @@ export type {
     LogStreamRequest,
     Namespace,
     NodeSummary,
+    PodFileEntry,
     PodSummary,
     SecretSummary,
     ServiceSummary,

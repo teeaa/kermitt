@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { classifyEnvironment } from "../../utils/environment";
+import { HistoryInput } from "../Common/HistoryInput";
 
 export interface TopBarProps {
   sidebarOpen: boolean;
@@ -26,6 +27,7 @@ export interface TopBarProps {
   namespaces: ipc.Namespace[];
   activeNamespace: string;
   onSelectNamespace: (namespace: string) => void;
+  onRefreshContexts?: () => void;
   onRefreshNamespaces?: () => void;
   clusterOverview: ipc.ClusterOverview | null;
   clusterHealthInfo: ipc.ClusterHealthInfo | null;
@@ -44,6 +46,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   namespaces,
   activeNamespace,
   onSelectNamespace,
+  onRefreshContexts,
   onRefreshNamespaces,
   clusterOverview,
   clusterHealthInfo,
@@ -152,8 +155,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setContextDropdownOpen(!contextDropdownOpen);
+                    const nextOpen = !contextDropdownOpen;
+                    setContextDropdownOpen(nextOpen);
                     setIsHoveringStatus(false);
+                    if (nextOpen && onRefreshContexts) {
+                      onRefreshContexts();
+                    }
                   }}
                   disabled={switching}
                   className={`h-8 px-2.5 rounded-md border transition-all flex items-center space-x-2 text-xs font-mono shadow-xs cursor-pointer ${
@@ -311,18 +318,29 @@ export const TopBar: React.FC<TopBarProps> = ({
           {/* Context Switcher Menu */}
           {contextDropdownOpen && (
             <div className="absolute left-0 top-full mt-1.5 w-64 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl z-50 overflow-hidden py-1 text-xs animate-in fade-in zoom-in-95 duration-100">
-              <div className="p-2 border-b border-slate-800">
-                <div className="relative">
-                  <Search className="w-3 h-3 text-slate-500 absolute left-2 top-2.5" />
-                  <input
-                    type="text"
+              <div className="p-2 border-b border-slate-800 flex items-center space-x-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3 h-3 text-slate-500 absolute left-2 top-2.5 z-10 pointer-events-none" />
+                  <HistoryInput
+                    historyKey="context-search"
                     placeholder="Filter contexts..."
                     value={contextSearch}
-                    onChange={(e) => setContextSearch(e.target.value)}
+                    onChange={setContextSearch}
                     className="w-full bg-slate-950 border border-slate-700 rounded pl-7 pr-2 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-hidden focus:border-cyan-500 font-mono"
                     autoFocus
                   />
                 </div>
+                {onRefreshContexts && (
+                  <button
+                    type="button"
+                    onClick={onRefreshContexts}
+                    disabled={isContextsLoading}
+                    title="Reload contexts from kubeconfig"
+                    className="p-1.5 rounded bg-slate-950 border border-slate-700 text-slate-400 hover:text-cyan-300 hover:border-slate-600 transition-colors cursor-pointer flex-shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isContextsLoading ? "animate-spin text-cyan-400" : ""}`} />
+                  </button>
+                )}
               </div>
 
               <div className="max-h-60 overflow-y-auto py-1">
@@ -394,7 +412,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={() => {
               const nextOpen = !namespaceDropdownOpen;
               setNamespaceDropdownOpen(nextOpen);
-              if (nextOpen && namespaces.length === 0 && onRefreshNamespaces) {
+              if (nextOpen && onRefreshNamespaces) {
                 onRefreshNamespaces();
               }
             }}
@@ -416,18 +434,29 @@ export const TopBar: React.FC<TopBarProps> = ({
           {/* Namespace Popover Menu */}
           {namespaceDropdownOpen && (
             <div className="absolute left-0 top-full mt-1.5 w-60 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl z-50 overflow-hidden py-1 text-xs animate-in fade-in zoom-in-95 duration-100">
-              <div className="p-2 border-b border-slate-800">
-                <div className="relative">
-                  <Search className="w-3 h-3 text-slate-500 absolute left-2 top-2.5" />
-                  <input
-                    type="text"
+              <div className="p-2 border-b border-slate-800 flex items-center space-x-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3 h-3 text-slate-500 absolute left-2 top-2.5 z-10 pointer-events-none" />
+                  <HistoryInput
+                    historyKey="namespace-search"
                     placeholder="Filter namespaces..."
                     value={namespaceSearch}
-                    onChange={(e) => setNamespaceSearch(e.target.value)}
+                    onChange={setNamespaceSearch}
                     className="w-full bg-slate-950 border border-slate-700 rounded pl-7 pr-2 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-hidden focus:border-cyan-500 font-mono"
                     autoFocus
                   />
                 </div>
+                {onRefreshNamespaces && (
+                  <button
+                    type="button"
+                    onClick={onRefreshNamespaces}
+                    disabled={isNamespacesLoading}
+                    title="Refresh namespaces from cluster"
+                    className="p-1.5 rounded bg-slate-950 border border-slate-700 text-slate-400 hover:text-cyan-300 hover:border-slate-600 transition-colors cursor-pointer flex-shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isNamespacesLoading ? "animate-spin text-cyan-400" : ""}`} />
+                  </button>
+                )}
               </div>
 
               <div className="max-h-60 overflow-y-auto py-1 font-mono">

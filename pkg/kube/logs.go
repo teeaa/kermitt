@@ -22,6 +22,7 @@ type LogStreamOptions struct {
 	Timestamps    bool
 	Previous      bool
 	SinceSeconds  *int64
+	AllLines      bool
 }
 
 type streamEntry struct {
@@ -65,8 +66,10 @@ func (m *LogStreamManager) StartStream(
 		return fmt.Errorf("streamID is required")
 	}
 
-	tailLines := opts.TailLines
-	if tailLines == nil || *tailLines <= 0 {
+	var tailLines *int64
+	if opts.TailLines != nil && *opts.TailLines > 0 {
+		tailLines = opts.TailLines
+	} else if !opts.AllLines && (opts.SinceSeconds == nil || *opts.SinceSeconds <= 0) {
 		defaultTail := int64(500)
 		tailLines = &defaultTail
 	}

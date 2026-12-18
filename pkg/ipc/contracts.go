@@ -276,6 +276,14 @@ type CronJobSummary struct {
 	Age                 string `json:"age"`
 }
 
+// AppSettingsDTO holds persisted application context, namespace, and UI preferences.
+type AppSettingsDTO struct {
+	LastContext       string            `json:"lastContext,omitempty"`
+	LastNamespace     string            `json:"lastNamespace,omitempty"`
+	ContextNamespaces map[string]string `json:"contextNamespaces,omitempty"`
+	Preferences       map[string]string `json:"preferences,omitempty"`
+}
+
 // LogStreamRequest defines the parameters required to establish an event-driven log stream.
 type LogStreamRequest struct {
 	Namespace     string `json:"namespace"`
@@ -286,6 +294,44 @@ type LogStreamRequest struct {
 	Timestamps    bool   `json:"timestamps"`
 	SinceSeconds  *int64 `json:"sinceSeconds,omitempty"`
 	Previous      bool   `json:"previous,omitempty"`
+	AllLines      bool   `json:"allLines,omitempty"`
+}
+
+// CopyToPodRequest specifies parameters for uploading a local file/directory to a container.
+type CopyToPodRequest struct {
+	Namespace     string `json:"namespace"`
+	PodName       string `json:"podName"`
+	ContainerName string `json:"containerName,omitempty"`
+	LocalPath     string `json:"localPath"`
+	RemotePath    string `json:"remotePath"`
+}
+
+// CopyFromPodRequest specifies parameters for downloading a file/directory from a container.
+type CopyFromPodRequest struct {
+	Namespace     string `json:"namespace"`
+	PodName       string `json:"podName"`
+	ContainerName string `json:"containerName,omitempty"`
+	RemotePath    string `json:"remotePath"`
+	LocalPath     string `json:"localPath"`
+}
+
+// CopyFileResult summarizes a completed file transfer to or from a pod container.
+type CopyFileResult struct {
+	LocalPath        string `json:"localPath"`
+	RemotePath       string `json:"remotePath"`
+	BytesTransferred int64  `json:"bytesTransferred"`
+	FilesCount       int    `json:"filesCount"`
+	DurationMs       int64  `json:"durationMs"`
+}
+
+// PodFileEntry represents a single entry returned when browsing a container directory.
+type PodFileEntry struct {
+	Name        string `json:"name"`
+	Path        string `json:"path"`
+	IsDir       bool   `json:"isDir"`
+	Size        string `json:"size"`
+	Permissions string `json:"permissions"`
+	Modified    string `json:"modified"`
 }
 
 // LogPayload represents a single log line emitted via Wails runtime events to the frontend.
@@ -534,6 +580,33 @@ type KubeBridgeContract interface {
 
 	// CopyToClipboard copies text to the native system clipboard using Wails runtime.
 	CopyToClipboard(text string) error
+
+	// GetAppSettings returns persisted context, namespace, and UI preferences.
+	GetAppSettings() (AppSettingsDTO, error)
+
+	// PatchAppPreferences merges key-value preferences into persistent storage.
+	PatchAppPreferences(patch map[string]string) error
+
+	// DeleteAppPreference removes a preference key from persistent storage.
+	DeleteAppPreference(key string) error
+
+	// ExportLogsToFile opens a native save dialog and writes exported log content to disk.
+	ExportLogsToFile(defaultFilename, format, content string) (string, error)
+
+	// PickLocalFile opens a native file picker dialog and returns the selected path.
+	PickLocalFile(title string, allowDirectories bool) (string, error)
+
+	// PickSaveFile opens a native save dialog and returns the chosen path.
+	PickSaveFile(title, defaultFilename string) (string, error)
+
+	// CopyFileToPod transfers a local file or directory into a running container.
+	CopyFileToPod(req CopyToPodRequest) (*CopyFileResult, error)
+
+	// CopyFileFromPod downloads a file or directory from a running container to local disk.
+	CopyFileFromPod(req CopyFromPodRequest) (*CopyFileResult, error)
+
+	// ListPodFiles lists entries inside a directory of a running container.
+	ListPodFiles(namespace, podName, containerName, dirPath string) ([]PodFileEntry, error)
 }
 
 // ============================================================================

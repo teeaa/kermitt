@@ -22,10 +22,31 @@ export function ClearApplicationLogs(): $CancellablePromise<void> {
 }
 
 /**
+ * CopyFileFromPod downloads a file or directory from a running pod container to local disk (kubectl cp equivalent).
+ */
+export function CopyFileFromPod(req: $models.CopyFromPodRequest): $CancellablePromise<$models.CopyFileResult | null> {
+    return $Call.ByID(2669724621, req);
+}
+
+/**
+ * CopyFileToPod transfers a local file or directory into a running pod container (kubectl cp equivalent).
+ */
+export function CopyFileToPod(req: $models.CopyToPodRequest): $CancellablePromise<$models.CopyFileResult | null> {
+    return $Call.ByID(3075137146, req);
+}
+
+/**
  * CopyToClipboard copies text to the native system clipboard using Wails runtime.
  */
 export function CopyToClipboard(text: string): $CancellablePromise<void> {
     return $Call.ByID(1374242709, text);
+}
+
+/**
+ * DeleteAppPreference deletes a preference key from persistent storage.
+ */
+export function DeleteAppPreference(key: string): $CancellablePromise<void> {
+    return $Call.ByID(3057279580, key);
 }
 
 /**
@@ -64,6 +85,21 @@ export function ExecResize(sessionID: string, cols: number, rows: number): $Canc
  */
 export function ExecWrite(sessionID: string, data: string): $CancellablePromise<void> {
     return $Call.ByID(1493578927, sessionID, data);
+}
+
+/**
+ * ExportLogsToFile opens a native OS save dialog and writes the exported log content to disk.
+ * Returns the chosen file path, or "" if the user cancelled.
+ */
+export function ExportLogsToFile(defaultFilename: string, format: string, content: string): $CancellablePromise<string> {
+    return $Call.ByID(2266582459, defaultFilename, format, content);
+}
+
+/**
+ * GetAppSettings returns persisted context, namespace, and UI preferences.
+ */
+export function GetAppSettings(): $CancellablePromise<$models.AppSettingsDTO> {
+    return $Call.ByID(734063259);
 }
 
 /**
@@ -256,6 +292,34 @@ export function GetServices($namespace: string): $CancellablePromise<$models.Ser
  */
 export function GetStatefulSets($namespace: string): $CancellablePromise<$models.StatefulSetSummary[] | null> {
     return $Call.ByID(3999422282, $namespace);
+}
+
+/**
+ * ListPodFiles lists files and directories inside a running container path.
+ */
+export function ListPodFiles($namespace: string, podName: string, containerName: string, dirPath: string): $CancellablePromise<$models.PodFileEntry[] | null> {
+    return $Call.ByID(68077883, $namespace, podName, containerName, dirPath);
+}
+
+/**
+ * PatchAppPreferences merges key-value UI preferences into persistent storage.
+ */
+export function PatchAppPreferences(patch: { [_ in string]?: string } | null): $CancellablePromise<void> {
+    return $Call.ByID(180895910, patch);
+}
+
+/**
+ * PickLocalFile opens a native OS file (or directory) chooser dialog and returns the selected path.
+ */
+export function PickLocalFile(title: string, allowDirectories: boolean): $CancellablePromise<string> {
+    return $Call.ByID(4107870025, title, allowDirectories);
+}
+
+/**
+ * PickSaveFile opens a native OS save dialog and returns the selected destination path.
+ */
+export function PickSaveFile(title: string, defaultFilename: string): $CancellablePromise<string> {
+    return $Call.ByID(440319151, title, defaultFilename);
 }
 
 /**

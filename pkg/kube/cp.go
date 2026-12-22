@@ -115,14 +115,15 @@ func runExecCommand(
 	})
 }
 
+// isTarNotFound reports whether the container has no tar binary. A missing remote file must not
+// match: tar reports that as "tar: x: Cannot stat: No such file or directory".
 func isTarNotFound(err error, stderr string) bool {
 	combined := strings.ToLower(stderr)
 	if err != nil {
 		combined += " " + strings.ToLower(err.Error())
 	}
-	return strings.Contains(combined, "tar: not found") ||
-		strings.Contains(combined, "executable file not found") ||
-		strings.Contains(combined, "no such file or directory") && strings.Contains(combined, "tar") ||
+	return strings.Contains(combined, "executable file not found") || // runc
+		strings.Contains(combined, "executable file `tar` not found") || // crun
 		strings.Contains(combined, "exit code 127") ||
 		strings.Contains(combined, "exit status 127")
 }
@@ -250,11 +251,42 @@ func sanitizeTarEntryPath(destDir, entryName string) (string, error) {
 	return target, nil
 }
 
+// writeLocalFile writes to a temporary file next to target and renames it into place on success,
+// so a failed transfer never damages a file that already exists there. It returns the file size.
+func writeLocalFile(target string, mode os.FileMode, write func(io.Writer) error) (int64, error) {
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
+	tmp := filepath.Join(filepath.Dir(target), fmt.Sprintf(".kermitt-%d.tmp", time.Now().UnixNano()))
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = os.Remove(tmp) }() // no-op once renamed
+
+	writeErr := write(f)
+	info, statErr := f.Stat()
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, statErr, closeErr); err != nil {
+		return 0, err
+	}
+	if existing, err := os.Stat(target); err == nil {
+		if err := os.Chmod(tmp, existing.Mode().Perm()); err != nil {
+			return 0, err
+		}
+	}
+	return info.Size(), os.Rename(tmp, target)
+}
+
 // extractTarToLocalPath extracts a tar stream from r to localPath.
 // If the tar contains a single regular file and localPath does not exist as a directory,
 // it writes directly to localPath. Otherwise it extracts into localPath as a directory.
 func extractTarToLocalPath(r io.Reader, localPath string) (int64, int, error) {
 	tr := tar.NewReader(r)
+	writeEntry := func(w io.Writer) error {
+		_, err := io.Copy(w, tr)
+		return err
+	}
 
 	destStat, destErr := os.Stat(localPath)
 	destIsExistingDir := destErr == nil && destStat.IsDir()
@@ -275,6 +307,10 @@ func extractTarToLocalPath(r io.Reader, localPath string) (int64, int, error) {
 		if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeGNULongName || hdr.Typeflag == tar.TypeGNULongLink {
 			continue
 		}
+		// Links and special files are skipped before anything is created on disk for them
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
+			continue
+		}
 
 		// Fast path: single file downloaded to explicit destination file path
 		if !firstEntryHandled && !destIsExistingDir && hdr.Typeflag == tar.TypeReg {
@@ -282,17 +318,9 @@ func extractTarToLocalPath(r io.Reader, localPath string) (int64, int, error) {
 			if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 				return totalBytes, filesCount, err
 			}
-			f, err := os.OpenFile(localPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode)&0o777|0o600)
+			n, err := writeLocalFile(localPath, os.FileMode(hdr.Mode)&0o777|0o600, writeEntry)
 			if err != nil {
 				return totalBytes, filesCount, err
-			}
-			n, copyErr := io.Copy(f, tr)
-			closeErr := f.Close()
-			if copyErr != nil {
-				return totalBytes, filesCount, copyErr
-			}
-			if closeErr != nil {
-				return totalBytes, filesCount, closeErr
 			}
 			totalBytes += n
 			filesCount++
@@ -322,17 +350,9 @@ func extractTarToLocalPath(r io.Reader, localPath string) (int64, int, error) {
 			if mode == 0 {
 				mode = 0o644
 			}
-			f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			n, err := writeLocalFile(targetPath, mode, writeEntry)
 			if err != nil {
 				return totalBytes, filesCount, err
-			}
-			n, copyErr := io.Copy(f, tr)
-			closeErr := f.Close()
-			if copyErr != nil {
-				return totalBytes, filesCount, copyErr
-			}
-			if closeErr != nil {
-				return totalBytes, filesCount, closeErr
 			}
 			totalBytes += n
 			filesCount++
@@ -513,34 +533,43 @@ func CopyFromPod(
 		remoteBase = "."
 	}
 
-	pr, pw := io.Pipe()
 	var totalBytes int64
 	var filesCount int
-	var extractErr error
-	extractDone := make(chan struct{})
-
-	go func() {
-		defer close(extractDone)
-		totalBytes, filesCount, extractErr = extractTarToLocalPath(pr, opts.LocalPath)
-		// Drain any trailing bytes so SPDY writer never blocks
-		_, _ = io.Copy(io.Discard, pr)
-	}()
-
 	var stderrBuf bytes.Buffer
-	execErr := runExecCommand(
-		ctx,
-		clientset,
-		restConfig,
-		opts.Namespace,
-		opts.PodName,
-		containerName,
-		[]string{"tar", "cf", "-", "-C", remoteDir, remoteBase},
-		nil,
-		pw,
-		&stderrBuf,
-	)
-	_ = pw.Close()
-	<-extractDone
+	download := func(tarFlags string) (execErr, extractErr error) {
+		pr, pw := io.Pipe()
+		extractDone := make(chan struct{})
+		go func() {
+			defer close(extractDone)
+			totalBytes, filesCount, extractErr = extractTarToLocalPath(pr, opts.LocalPath)
+			// Drain any trailing bytes so SPDY writer never blocks
+			_, _ = io.Copy(io.Discard, pr)
+		}()
+
+		stderrBuf.Reset()
+		execErr = runExecCommand(
+			ctx,
+			clientset,
+			restConfig,
+			opts.Namespace,
+			opts.PodName,
+			containerName,
+			[]string{"tar", tarFlags, "-", "-C", remoteDir, remoteBase},
+			nil,
+			pw,
+			&stderrBuf,
+		)
+		_ = pw.Close()
+		<-extractDone
+		return execErr, extractErr
+	}
+
+	execErr, extractErr := download("cf")
+	if execErr == nil && extractErr == nil && filesCount == 0 {
+		// The path is probably a symlink, as every mounted ConfigMap or Secret file is. Links are not
+		// followed up front: a dangling one fails a whole directory, and a loop inflates it endlessly.
+		execErr, extractErr = download("chf")
+	}
 
 	// Fallback to `cat <remotePath>` if container lacks `tar`
 	if execErr != nil && isTarNotFound(execErr, stderrBuf.String()) {
@@ -548,36 +577,27 @@ func CopyFromPod(
 		if err := os.MkdirAll(filepath.Dir(opts.LocalPath), 0o755); err != nil {
 			return nil, err
 		}
-		f, openErr := os.Create(opts.LocalPath)
-		if openErr != nil {
-			return nil, openErr
-		}
 		var fbStderr bytes.Buffer
-		fbErr := runExecCommand(
-			ctx,
-			clientset,
-			restConfig,
-			opts.Namespace,
-			opts.PodName,
-			containerName,
-			[]string{"cat", cleanedRemote},
-			nil,
-			f,
-			&fbStderr,
-		)
-		_ = f.Close()
-		if fbErr != nil {
-			_ = os.Remove(opts.LocalPath)
+		size, err := writeLocalFile(opts.LocalPath, 0o644, func(w io.Writer) error {
+			return runExecCommand(
+				ctx,
+				clientset,
+				restConfig,
+				opts.Namespace,
+				opts.PodName,
+				containerName,
+				[]string{"cat", cleanedRemote},
+				nil,
+				w,
+				&fbStderr,
+			)
+		})
+		if err != nil {
 			detail := strings.TrimSpace(fbStderr.String())
 			if detail != "" {
 				return nil, fmt.Errorf("download failed: %s", detail)
 			}
-			return nil, fmt.Errorf("download failed: %w", fbErr)
-		}
-		fi, _ := os.Stat(opts.LocalPath)
-		var size int64
-		if fi != nil {
-			size = fi.Size()
+			return nil, fmt.Errorf("download failed: %w", err)
 		}
 		return &CopyTransferResult{
 			LocalPath:        opts.LocalPath,
@@ -599,10 +619,7 @@ func CopyFromPod(
 		return nil, fmt.Errorf("failed extracting downloaded files: %w", extractErr)
 	}
 	if filesCount == 0 {
-		detail := strings.TrimSpace(stderrBuf.String())
-		if detail != "" {
-			return nil, fmt.Errorf("no files transferred: %s", detail)
-		}
+		return nil, fmt.Errorf("no files found at %s", cleanedRemote)
 	}
 
 	return &CopyTransferResult{

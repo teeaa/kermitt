@@ -619,14 +619,10 @@ func (b *KubeBridge) GetSecretData(namespace, name string) (map[string]string, e
 
 // DeleteConfigMap deletes a configmap by name.
 // DeleteConfigMap executes CoreV1().ConfigMaps().Delete().
-func (b *KubeBridge) DeleteConfigMap(namespace, name string) error {
-	slog.Info("DeleteConfigMap called", "namespace", namespace, "name", name)
+func (b *KubeBridge) DeleteConfigMap(contextName, namespace, name string) error {
+	slog.Info("DeleteConfigMap called", "context", contextName, "namespace", namespace, "name", name)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("DeleteConfigMap failed: client manager not initialized", "namespace", namespace, "name", name)
-		return NewAppError(ErrCodeInternalError, "Client manager not initialized", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("DeleteConfigMap failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
 		return err
@@ -646,14 +642,10 @@ func (b *KubeBridge) DeleteConfigMap(namespace, name string) error {
 
 // DeleteSecret deletes a secret by name.
 // DeleteSecret executes CoreV1().Secrets().Delete().
-func (b *KubeBridge) DeleteSecret(namespace, name string) error {
-	slog.Info("DeleteSecret called", "namespace", namespace, "name", name)
+func (b *KubeBridge) DeleteSecret(contextName, namespace, name string) error {
+	slog.Info("DeleteSecret called", "context", contextName, "namespace", namespace, "name", name)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("DeleteSecret failed: client manager not initialized", "namespace", namespace, "name", name)
-		return NewAppError(ErrCodeInternalError, "Client manager not initialized", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("DeleteSecret failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
 		return err

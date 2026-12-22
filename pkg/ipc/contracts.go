@@ -515,10 +515,10 @@ type KubeBridgeContract interface {
 	GetCronJobs(namespace string) ([]CronJobSummary, error)
 
 	// TriggerCronJob creates a new manual Job run from an existing CronJob.
-	TriggerCronJob(namespace, cronJobName string) (*JobSummary, error)
+	TriggerCronJob(contextName, namespace, cronJobName string) (*JobSummary, error)
 
 	// RerunJob creates a new Job clone to rerun an existing Job.
-	RerunJob(namespace, jobName string) (*JobSummary, error)
+	RerunJob(contextName, namespace, jobName string) (*JobSummary, error)
 
 	// GetContainerDetails returns detailed container statuses for a specific pod.
 	GetContainerDetails(namespace, podName string) ([]ContainerDetail, error)
@@ -537,10 +537,10 @@ type KubeBridgeContract interface {
 	GetClusterHealthInfo() (ClusterHealthInfo, error)
 
 	// DeletePod deletes a pod by name in the given namespace with an optional grace period.
-	DeletePod(namespace, podName string, gracePeriodSeconds *int64) error
+	DeletePod(contextName, namespace, podName string, gracePeriodSeconds *int64) error
 
 	// RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
-	RestartPod(namespace, podName string) error
+	RestartPod(contextName, namespace, podName string) error
 
 	// GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job.
 	GetJobLatestPod(namespace, jobName string) (*PodSummary, error)
@@ -582,16 +582,16 @@ type KubeBridgeContract interface {
 	GetResourceMetadata(kind, namespace, name string) (ResourceMetadata, error)
 
 	// ScaleWorkload sets the replica count of a Deployment or StatefulSet.
-	ScaleWorkload(namespace, kind, name string, replicas int32) error
+	ScaleWorkload(contextName, namespace, kind, name string, replicas int32) error
 
 	// RestartRollout triggers a rolling restart of a Deployment or StatefulSet.
-	RestartRollout(namespace, kind, name string) error
+	RestartRollout(contextName, namespace, kind, name string) error
 
 	// DeleteWorkload deletes a Deployment, StatefulSet, Job, or CronJob and its dependents.
-	DeleteWorkload(namespace, kind, name string) error
+	DeleteWorkload(contextName, namespace, kind, name string) error
 
 	// SetCronJobSuspend suspends or resumes a CronJob's schedule.
-	SetCronJobSuspend(namespace, name string, suspend bool) error
+	SetCronJobSuspend(contextName, namespace, name string, suspend bool) error
 
 	// GetConfigMapData returns all key-value entries for a configmap.
 	GetConfigMapData(namespace, name string) (map[string]string, error)
@@ -600,10 +600,10 @@ type KubeBridgeContract interface {
 	GetSecretData(namespace, name string) (map[string]string, error)
 
 	// DeleteConfigMap deletes a configmap by name in the specified namespace.
-	DeleteConfigMap(namespace, name string) error
+	DeleteConfigMap(contextName, namespace, name string) error
 
 	// DeleteSecret deletes a secret by name in the specified namespace.
-	DeleteSecret(namespace, name string) error
+	DeleteSecret(contextName, namespace, name string) error
 
 	// StartPodExec starts an interactive PTY exec session in the specified pod container.
 	StartPodExec(req ExecRequest) (string, error)

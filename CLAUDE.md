@@ -63,7 +63,7 @@ Event names are constants in `contracts.go` and string literals in the frontend,
 
 Informers watch only pods and namespaces. They emit `k8s:resource:changed` and a debounced `k8s:cluster:refresh`; other workload views re-list on that refresh through `useWorkloadRefresh`. Its delay is deliberately longer than the backend's `workloadCacheTTL`, so change the two together.
 
-Results written to `WorkloadCache` must not outlive a context switch or mutation: capture `Generation()` before querying and store through `IfCurrent`. Workload mutations (scale, restart, delete, suspend) go through `mutateWorkload`, which invalidates the cache.
+Results written to `WorkloadCache` must not outlive a context switch or mutation: capture `Generation()` before querying and store through `IfCurrent`. Workload mutations (scale, restart, delete, suspend) go through `mutateWorkload`, which invalidates the cache. Every cluster mutation takes the context name the UI is showing as its first argument and gets its client from `clientsetForMutation`, which refuses if another context is active.
 
 Switching context stops exec sessions but intentionally leaves log streams running, because pop-out log windows must keep streaming. The namespace value `"all"` means all namespaces and is translated to `metav1.NamespaceAll` before calling Kubernetes.
 

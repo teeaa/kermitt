@@ -116,7 +116,7 @@ func TestScaleWorkload_UpdatesScaleSubresource(t *testing.T) {
 			})
 			b := newBridgeFor(t, apiContext{"a", api})
 
-			if err := b.ScaleWorkload("shop", kind, "api", 4); err != nil {
+			if err := b.ScaleWorkload("a", "shop", kind, "api", 4); err != nil {
 				t.Fatal(err)
 			}
 			put := api.find(http.MethodPut, path)
@@ -136,7 +136,7 @@ func TestRestartRollout_StampsPodTemplate(t *testing.T) {
 	})
 	b := newBridgeFor(t, apiContext{"a", api})
 
-	if err := b.RestartRollout("shop", "Deployment", "api"); err != nil {
+	if err := b.RestartRollout("a", "shop", "Deployment", "api"); err != nil {
 		t.Fatal(err)
 	}
 	patch := api.find(http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/api")
@@ -154,7 +154,7 @@ func TestRestartRollout_RefusesPausedDeployment(t *testing.T) {
 	})
 	b := newBridgeFor(t, apiContext{"a", api})
 
-	if err := b.RestartRollout("shop", "Deployment", "api"); err == nil {
+	if err := b.RestartRollout("a", "shop", "Deployment", "api"); err == nil {
 		t.Fatal("expected an error for a paused deployment")
 	}
 	if api.count(http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/api") != 0 {
@@ -174,7 +174,7 @@ func TestDeleteWorkload_DeletesWithBackgroundPropagation(t *testing.T) {
 				io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
 			})
 			b := newBridgeFor(t, apiContext{"a", api})
-			if err := b.DeleteWorkload("shop", kind, "x"); err != nil {
+			if err := b.DeleteWorkload("a", "shop", kind, "x"); err != nil {
 				t.Fatal(err)
 			}
 			del := api.find(http.MethodDelete, path)
@@ -194,7 +194,7 @@ func TestSetCronJobSuspend_PatchesSpec(t *testing.T) {
 			io.WriteString(w, `{"kind":"CronJob","apiVersion":"batch/v1","metadata":{"name":"nightly","namespace":"shop"}}`)
 		})
 		b := newBridgeFor(t, apiContext{"a", api})
-		if err := b.SetCronJobSuspend("shop", "nightly", suspend); err != nil {
+		if err := b.SetCronJobSuspend("a", "shop", "nightly", suspend); err != nil {
 			t.Fatal(err)
 		}
 		patch := api.find(http.MethodPatch, "/apis/batch/v1/namespaces/shop/cronjobs/nightly")
@@ -214,7 +214,7 @@ func TestWorkloadMutation_ReportsAPIFailure(t *testing.T) {
 		io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"nope"}`)
 	})
 	b := newBridgeFor(t, apiContext{"a", api})
-	err := b.DeleteWorkload("shop", "Deployment", "api")
+	err := b.DeleteWorkload("a", "shop", "Deployment", "api")
 	var appErr *AppError
 	if !errors.As(err, &appErr) || appErr.Code != ErrCodeForbidden {
 		t.Fatalf("expected a FORBIDDEN AppError, got %v", err)
@@ -237,7 +237,7 @@ func TestWorkloadMutation_NextListIsLive(t *testing.T) {
 	if n := api.count(http.MethodGet, list); n != 1 {
 		t.Fatalf("expected the second read to be cached, got %d list calls", n)
 	}
-	if err := b.DeleteWorkload("shop", "Deployment", "other"); err != nil {
+	if err := b.DeleteWorkload("a", "shop", "Deployment", "other"); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = b.GetDeployments("shop")
@@ -291,6 +291,48 @@ func TestSwitchContext_DiscardsInFlightResponses(t *testing.T) {
 	got, err := b.GetDeployments("shop")
 	if err != nil || len(got) != 1 || got[0].Name != "from-prod" {
 		t.Fatalf("expected prod's deployments after switching, got %+v (err=%v)", got, err)
+	}
+}
+
+// Rows from staging can still be on screen when the backend is already on prod.
+func TestMutations_RefuseOtherContext(t *testing.T) {
+	ok := func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
+	}
+	staging, prod := newFakeAPI(t, ok), newFakeAPI(t, ok)
+	b := newBridgeFor(t, apiContext{"staging", staging}, apiContext{"prod", prod})
+	if err := b.SwitchContext("prod"); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, mutate := range map[string]func() error{
+		"ScaleWorkload":     func() error { return b.ScaleWorkload("staging", "shop", "Deployment", "api", 0) },
+		"RestartRollout":    func() error { return b.RestartRollout("staging", "shop", "Deployment", "api") },
+		"DeleteWorkload":    func() error { return b.DeleteWorkload("staging", "shop", "Deployment", "api") },
+		"SetCronJobSuspend": func() error { return b.SetCronJobSuspend("staging", "shop", "api", true) },
+		"DeletePod":         func() error { return b.DeletePod("staging", "shop", "api", nil) },
+		"RestartPod":        func() error { return b.RestartPod("staging", "shop", "api") },
+		"TriggerCronJob":    func() error { _, err := b.TriggerCronJob("staging", "shop", "api"); return err },
+		"RerunJob":          func() error { _, err := b.RerunJob("staging", "shop", "api"); return err },
+		"DeleteConfigMap":   func() error { return b.DeleteConfigMap("staging", "shop", "api") },
+		"DeleteSecret":      func() error { return b.DeleteSecret("staging", "shop", "api") },
+	} {
+		var appErr *AppError
+		if err := mutate(); !errors.As(err, &appErr) || appErr.Code != ErrCodeInvalidRequest {
+			t.Errorf("%s: expected an INVALID_REQUEST AppError, got %v", name, err)
+		}
+	}
+	for _, api := range []*fakeAPI{staging, prod} {
+		api.mu.Lock()
+		for _, r := range api.requests {
+			if strings.Contains(r.Path, "/namespaces/shop/") {
+				t.Errorf("a refused mutation reached a cluster: %s %s", r.Method, r.Path)
+			}
+		}
+		api.mu.Unlock()
+	}
+	if err := b.DeletePod("prod", "shop", "api", nil); err != nil {
+		t.Errorf("a mutation for the active context must work: %v", err)
 	}
 }
 

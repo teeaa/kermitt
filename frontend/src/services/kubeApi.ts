@@ -370,16 +370,17 @@ export const kubeApi = {
    * Triggers an immediate manual run of a CronJob
    */
   triggerCronJob: async (
+    contextName: string,
     namespace: string,
     cronJobName: string
   ): Promise<ipc.JobSummary | null> => {
-    console.debug("[IPC-REQ] Calling TriggerCronJob:", { namespace, cronJobName });
+    console.debug("[IPC-REQ] Calling TriggerCronJob:", { contextName, namespace, cronJobName });
     try {
       const bridge = getBridge();
       if (!bridge) {
         return null;
       }
-      const res = await bridge.TriggerCronJob(namespace, cronJobName);
+      const res = await bridge.TriggerCronJob(contextName, namespace, cronJobName);
       console.debug("[IPC-RESP] TriggerCronJob received:", res);
       return res;
     } catch (err) {
@@ -392,16 +393,17 @@ export const kubeApi = {
    * Clones and reruns an existing Job
    */
   rerunJob: async (
+    contextName: string,
     namespace: string,
     jobName: string
   ): Promise<ipc.JobSummary | null> => {
-    console.debug("[IPC-REQ] Calling RerunJob:", { namespace, jobName });
+    console.debug("[IPC-REQ] Calling RerunJob:", { contextName, namespace, jobName });
     try {
       const bridge = getBridge();
       if (!bridge) {
         return null;
       }
-      const res = await bridge.RerunJob(namespace, jobName);
+      const res = await bridge.RerunJob(contextName, namespace, jobName);
       console.debug("[IPC-RESP] RerunJob received:", res);
       return res;
     } catch (err) {
@@ -581,15 +583,16 @@ export const kubeApi = {
    * Deletes a pod (optionally with grace period 0 for force termination)
    */
   deletePod: async (
+    contextName: string,
     namespace: string,
     podName: string,
     gracePeriodSeconds?: number
   ): Promise<void> => {
-    console.debug("[IPC-REQ] Calling DeletePod:", { namespace, podName, gracePeriodSeconds });
+    console.debug("[IPC-REQ] Calling DeletePod:", { contextName, namespace, podName, gracePeriodSeconds });
     try {
       const bridge = getBridge();
       if (bridge) {
-        await bridge.DeletePod(namespace, podName, gracePeriodSeconds ?? null);
+        await bridge.DeletePod(contextName, namespace, podName, gracePeriodSeconds ?? null);
       }
       console.debug("[IPC-RESP] DeletePod succeeded for:", { namespace, podName });
     } catch (err) {
@@ -601,12 +604,12 @@ export const kubeApi = {
   /**
    * Gracefully restarts a controller-managed pod; pods without a controller are refused
    */
-  restartPod: async (namespace: string, podName: string): Promise<void> => {
-    console.debug("[IPC-REQ] Calling RestartPod:", { namespace, podName });
+  restartPod: async (contextName: string, namespace: string, podName: string): Promise<void> => {
+    console.debug("[IPC-REQ] Calling RestartPod:", { contextName, namespace, podName });
     try {
       const bridge = getBridge();
       if (bridge) {
-        await bridge.RestartPod(namespace, podName);
+        await bridge.RestartPod(contextName, namespace, podName);
       }
       console.debug("[IPC-RESP] RestartPod succeeded for:", { namespace, podName });
     } catch (err) {
@@ -913,12 +916,12 @@ export const kubeApi = {
   /**
    * Sets the replica count of a Deployment or StatefulSet
    */
-  scaleWorkload: async (namespace: string, kind: string, name: string, replicas: number): Promise<void> => {
-    console.debug("[IPC-REQ] Calling ScaleWorkload:", { namespace, kind, name, replicas });
+  scaleWorkload: async (contextName: string, namespace: string, kind: string, name: string, replicas: number): Promise<void> => {
+    console.debug("[IPC-REQ] Calling ScaleWorkload:", { contextName, namespace, kind, name, replicas });
     try {
       const bridge = getBridge();
       if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.ScaleWorkload(namespace, kind, name, replicas);
+      await bridge.ScaleWorkload(contextName, namespace, kind, name, replicas);
     } catch (err) {
       console.error("[IPC-ERR] ScaleWorkload failed:", err);
       throw err;
@@ -928,12 +931,12 @@ export const kubeApi = {
   /**
    * Triggers a rolling restart of a Deployment or StatefulSet
    */
-  restartRollout: async (namespace: string, kind: string, name: string): Promise<void> => {
-    console.debug("[IPC-REQ] Calling RestartRollout:", { namespace, kind, name });
+  restartRollout: async (contextName: string, namespace: string, kind: string, name: string): Promise<void> => {
+    console.debug("[IPC-REQ] Calling RestartRollout:", { contextName, namespace, kind, name });
     try {
       const bridge = getBridge();
       if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.RestartRollout(namespace, kind, name);
+      await bridge.RestartRollout(contextName, namespace, kind, name);
     } catch (err) {
       console.error("[IPC-ERR] RestartRollout failed:", err);
       throw err;
@@ -943,12 +946,12 @@ export const kubeApi = {
   /**
    * Deletes a Deployment, StatefulSet, Job, or CronJob and its dependents
    */
-  deleteWorkload: async (namespace: string, kind: string, name: string): Promise<void> => {
-    console.debug("[IPC-REQ] Calling DeleteWorkload:", { namespace, kind, name });
+  deleteWorkload: async (contextName: string, namespace: string, kind: string, name: string): Promise<void> => {
+    console.debug("[IPC-REQ] Calling DeleteWorkload:", { contextName, namespace, kind, name });
     try {
       const bridge = getBridge();
       if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.DeleteWorkload(namespace, kind, name);
+      await bridge.DeleteWorkload(contextName, namespace, kind, name);
     } catch (err) {
       console.error("[IPC-ERR] DeleteWorkload failed:", err);
       throw err;
@@ -958,12 +961,12 @@ export const kubeApi = {
   /**
    * Suspends or resumes a CronJob's schedule
    */
-  setCronJobSuspend: async (namespace: string, name: string, suspend: boolean): Promise<void> => {
-    console.debug("[IPC-REQ] Calling SetCronJobSuspend:", { namespace, name, suspend });
+  setCronJobSuspend: async (contextName: string, namespace: string, name: string, suspend: boolean): Promise<void> => {
+    console.debug("[IPC-REQ] Calling SetCronJobSuspend:", { contextName, namespace, name, suspend });
     try {
       const bridge = getBridge();
       if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.SetCronJobSuspend(namespace, name, suspend);
+      await bridge.SetCronJobSuspend(contextName, namespace, name, suspend);
     } catch (err) {
       console.error("[IPC-ERR] SetCronJobSuspend failed:", err);
       throw err;
@@ -1011,12 +1014,12 @@ export const kubeApi = {
   /**
    * Deletes a configmap by name
    */
-  deleteConfigMap: async (namespace: string, name: string): Promise<void> => {
-    console.debug("[IPC-REQ] Calling DeleteConfigMap:", { namespace, name });
+  deleteConfigMap: async (contextName: string, namespace: string, name: string): Promise<void> => {
+    console.debug("[IPC-REQ] Calling DeleteConfigMap:", { contextName, namespace, name });
     try {
       const bridge = getBridge();
       if (bridge) {
-        await bridge.DeleteConfigMap(namespace, name);
+        await bridge.DeleteConfigMap(contextName, namespace, name);
       }
     } catch (err) {
       console.error("[IPC-ERR] DeleteConfigMap failed:", err);
@@ -1027,12 +1030,12 @@ export const kubeApi = {
   /**
    * Deletes a secret by name
    */
-  deleteSecret: async (namespace: string, name: string): Promise<void> => {
-    console.debug("[IPC-REQ] Calling DeleteSecret:", { namespace, name });
+  deleteSecret: async (contextName: string, namespace: string, name: string): Promise<void> => {
+    console.debug("[IPC-REQ] Calling DeleteSecret:", { contextName, namespace, name });
     try {
       const bridge = getBridge();
       if (bridge) {
-        await bridge.DeleteSecret(namespace, name);
+        await bridge.DeleteSecret(contextName, namespace, name);
       }
     } catch (err) {
       console.error("[IPC-ERR] DeleteSecret failed:", err);

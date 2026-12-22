@@ -89,16 +89,16 @@ describe("startAndSubscribeLogStream", () => {
 
 describe("deletePod", () => {
   it("uses the pod's own grace period unless a force delete (0) is requested", async () => {
-    await kubeApi.deletePod("ns", "api-0");
-    await kubeApi.deletePod("ns", "api-0", 0);
+    await kubeApi.deletePod("prod", "ns", "api-0");
+    await kubeApi.deletePod("prod", "ns", "api-0", 0);
     expect(vi.mocked(KubeBridge.DeletePod).mock.calls).toEqual([
-      ["ns", "api-0", null],
-      ["ns", "api-0", 0],
+      ["prod", "ns", "api-0", null],
+      ["prod", "ns", "api-0", 0],
     ]);
   });
 
   it("surfaces failures instead of swallowing them", async () => {
     vi.mocked(KubeBridge.DeletePod).mockRejectedValue(new Error("forbidden"));
-    await expect(kubeApi.deletePod("ns", "api-0")).rejects.toThrow("forbidden");
+    await expect(kubeApi.deletePod("prod", "ns", "api-0")).rejects.toThrow("forbidden");
   });
 });

@@ -316,14 +316,14 @@ func TestKubeBridge_ApplicationLogs(t *testing.T) {
 
 func TestKubeBridge_DeletePod_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	if err := bridgeNoCM.DeletePod("default", "pod-1", nil); err == nil {
+	if err := bridgeNoCM.DeletePod("", "default", "pod-1", nil); err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
 }
 
 func TestKubeBridge_RestartPod_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	err := bridgeNoCM.RestartPod("default", "pod-1")
+	err := bridgeNoCM.RestartPod("", "default", "pod-1")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
@@ -416,7 +416,7 @@ func TestKubeBridge_ExecMethods(t *testing.T) {
 
 func TestKubeBridge_TriggerCronJob_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	job, err := bridgeNoCM.TriggerCronJob("default", "my-cron")
+	job, err := bridgeNoCM.TriggerCronJob("", "default", "my-cron")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
@@ -427,7 +427,7 @@ func TestKubeBridge_TriggerCronJob_Validation(t *testing.T) {
 
 func TestKubeBridge_RerunJob_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	job, err := bridgeNoCM.RerunJob("default", "my-job")
+	job, err := bridgeNoCM.RerunJob("", "default", "my-job")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}

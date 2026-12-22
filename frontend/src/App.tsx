@@ -896,11 +896,11 @@ function MainWindow() {
 
     try {
       if (type === "kill") {
-        await kubeApi.deletePod(pod.namespace, pod.name, isForceTermination ? 0 : undefined);
+        await kubeApi.deletePod(activeContext, pod.namespace, pod.name, isForceTermination ? 0 : undefined);
         setToastMessage(`Pod ${pod.name} terminated${isForceTermination ? " (forced)" : ""}.`);
         setPods((prev) => prev.filter((p) => p.name !== pod.name));
       } else if (type === "restart") {
-        await kubeApi.restartPod(pod.namespace, pod.name);
+        await kubeApi.restartPod(activeContext, pod.namespace, pod.name);
         setToastMessage(`Pod ${pod.name} restarted. Replacement pod spinning up.`);
       }
       setConfirmAction(null);

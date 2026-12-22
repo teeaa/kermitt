@@ -224,7 +224,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
         remotePath: result.remotePath || cleanRemote,
         localPath: result.localPath || cleanLocal,
         bytes: result.bytesTransferred || 0,
-        filesCount: result.filesCount || 1,
+        filesCount: result.filesCount,
         durationMs: result.durationMs || 0,
       };
       setRecentTransfers((prev) => [rec, ...prev].slice(0, 6));

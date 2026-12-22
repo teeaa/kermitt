@@ -256,10 +256,10 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
 
     try {
       if (kind === "configmap") {
-        await kubeApi.deleteConfigMap(item.namespace, item.name);
+        await kubeApi.deleteConfigMap(activeContext, item.namespace, item.name);
         onToast(`ConfigMap "${item.name}" deleted successfully`, "success");
       } else {
-        await kubeApi.deleteSecret(item.namespace, item.name);
+        await kubeApi.deleteSecret(activeContext, item.namespace, item.name);
         onToast(`Secret "${item.name}" deleted successfully`, "success");
       }
       setDeleteConfirmTarget(null);

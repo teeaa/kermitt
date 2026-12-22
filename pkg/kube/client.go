@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -286,6 +287,9 @@ func (cm *ClientManager) Close() {
 	}
 }
 
+// ErrContextChanged is returned when an operation targets a context that is not the active one.
+var ErrContextChanged = errors.New("active context changed")
+
 // SwitchContext updates the active Kubernetes context, rebuilds the Clientset,
 // and resets cached clients in a thread-safe manner.
 func (cm *ClientManager) SwitchContext(contextName string) error {
@@ -345,6 +349,21 @@ func (cm *ClientManager) GetClientset() (*kubernetes.Clientset, error) {
 	}
 	if err := cm.buildClientsetLocked(ctxName); err != nil {
 		return nil, err
+	}
+	return cm.clientset, nil
+}
+
+// GetClientsetForContext returns the active Clientset, or ErrContextChanged when contextName is no
+// longer the active context. Mutations use it so they cannot reach a cluster the user has left or
+// not yet seen.
+func (cm *ClientManager) GetClientsetForContext(contextName string) (*kubernetes.Clientset, error) {
+	if _, err := cm.GetClientset(); err != nil {
+		return nil, err
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	if cm.currentContext != contextName {
+		return nil, fmt.Errorf("%w: expected %q, active is %q", ErrContextChanged, contextName, cm.currentContext)
 	}
 	return cm.clientset, nil
 }

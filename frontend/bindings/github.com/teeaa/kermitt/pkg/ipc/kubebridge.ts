@@ -53,31 +53,31 @@ export function DeleteAppPreference(key: string): $CancellablePromise<void> {
  * DeleteConfigMap deletes a configmap by name.
  * DeleteConfigMap executes CoreV1().ConfigMaps().Delete().
  */
-export function DeleteConfigMap($namespace: string, name: string): $CancellablePromise<void> {
-    return $Call.ByID(946295534, $namespace, name);
+export function DeleteConfigMap(contextName: string, $namespace: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(946295534, contextName, $namespace, name);
 }
 
 /**
  * DeletePod deletes a pod by name in the given namespace with an optional grace period.
  * DeletePod deletes a pod using the given context.
  */
-export function DeletePod($namespace: string, podName: string, gracePeriodSeconds: number | null): $CancellablePromise<void> {
-    return $Call.ByID(2822334129, $namespace, podName, gracePeriodSeconds);
+export function DeletePod(contextName: string, $namespace: string, podName: string, gracePeriodSeconds: number | null): $CancellablePromise<void> {
+    return $Call.ByID(2822334129, contextName, $namespace, podName, gracePeriodSeconds);
 }
 
 /**
  * DeleteSecret deletes a secret by name.
  * DeleteSecret executes CoreV1().Secrets().Delete().
  */
-export function DeleteSecret($namespace: string, name: string): $CancellablePromise<void> {
-    return $Call.ByID(3126408934, $namespace, name);
+export function DeleteSecret(contextName: string, $namespace: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(3126408934, contextName, $namespace, name);
 }
 
 /**
  * DeleteWorkload deletes a Deployment, StatefulSet, Job, or CronJob and its dependents.
  */
-export function DeleteWorkload($namespace: string, kind: string, name: string): $CancellablePromise<void> {
-    return $Call.ByID(2522453619, $namespace, kind, name);
+export function DeleteWorkload(contextName: string, $namespace: string, kind: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(2522453619, contextName, $namespace, kind, name);
 }
 
 /**
@@ -346,37 +346,37 @@ export function PickSaveFile(title: string, defaultFilename: string): $Cancellab
 /**
  * RerunJob clones and triggers re-execution of an existing Job.
  */
-export function RerunJob($namespace: string, jobName: string): $CancellablePromise<$models.JobSummary | null> {
-    return $Call.ByID(162956480, $namespace, jobName);
+export function RerunJob(contextName: string, $namespace: string, jobName: string): $CancellablePromise<$models.JobSummary | null> {
+    return $Call.ByID(162956480, contextName, $namespace, jobName);
 }
 
 /**
  * RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
  * Pods without a controller are refused, because nothing would recreate them.
  */
-export function RestartPod($namespace: string, podName: string): $CancellablePromise<void> {
-    return $Call.ByID(2045186923, $namespace, podName);
+export function RestartPod(contextName: string, $namespace: string, podName: string): $CancellablePromise<void> {
+    return $Call.ByID(2045186923, contextName, $namespace, podName);
 }
 
 /**
  * RestartRollout triggers a rolling restart of a Deployment or StatefulSet.
  */
-export function RestartRollout($namespace: string, kind: string, name: string): $CancellablePromise<void> {
-    return $Call.ByID(3039862413, $namespace, kind, name);
+export function RestartRollout(contextName: string, $namespace: string, kind: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(3039862413, contextName, $namespace, kind, name);
 }
 
 /**
  * ScaleWorkload sets the replica count of a Deployment or StatefulSet.
  */
-export function ScaleWorkload($namespace: string, kind: string, name: string, replicas: number): $CancellablePromise<void> {
-    return $Call.ByID(529385844, $namespace, kind, name, replicas);
+export function ScaleWorkload(contextName: string, $namespace: string, kind: string, name: string, replicas: number): $CancellablePromise<void> {
+    return $Call.ByID(529385844, contextName, $namespace, kind, name, replicas);
 }
 
 /**
  * SetCronJobSuspend suspends or resumes a CronJob's schedule.
  */
-export function SetCronJobSuspend($namespace: string, name: string, suspend: boolean): $CancellablePromise<void> {
-    return $Call.ByID(1422828590, $namespace, name, suspend);
+export function SetCronJobSuspend(contextName: string, $namespace: string, name: string, suspend: boolean): $CancellablePromise<void> {
+    return $Call.ByID(1422828590, contextName, $namespace, name, suspend);
 }
 
 /**
@@ -429,6 +429,6 @@ export function SwitchContext(contextName: string): $CancellablePromise<void> {
 /**
  * TriggerCronJob creates and triggers an immediate execution of a new Job from a CronJob.
  */
-export function TriggerCronJob($namespace: string, cronJobName: string): $CancellablePromise<$models.JobSummary | null> {
-    return $Call.ByID(3056828530, $namespace, cronJobName);
+export function TriggerCronJob(contextName: string, $namespace: string, cronJobName: string): $CancellablePromise<$models.JobSummary | null> {
+    return $Call.ByID(3056828530, contextName, $namespace, cronJobName);
 }

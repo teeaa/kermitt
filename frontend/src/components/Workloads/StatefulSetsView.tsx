@@ -221,7 +221,7 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
 
   const handleScale = async (item: StatefulSetItem, replicas: number) => {
     try {
-      await kubeApi.scaleWorkload(item.namespace, "StatefulSet", item.name, replicas);
+      await kubeApi.scaleWorkload(activeContext, item.namespace, "StatefulSet", item.name, replicas);
       onToast(`Scaled statefulset "${item.name}" to ${replicas} replicas.`);
     } catch (err: any) {
       reportApiError(err, "scale statefulset", item.namespace);
@@ -237,10 +237,10 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
     setConfirmError(null);
     try {
       if (type === "restart") {
-        await kubeApi.restartRollout(item.namespace, "StatefulSet", item.name);
+        await kubeApi.restartRollout(activeContext, item.namespace, "StatefulSet", item.name);
         onToast(`Rollout restart triggered for "${item.name}".`);
       } else {
-        await kubeApi.deleteWorkload(item.namespace, "StatefulSet", item.name);
+        await kubeApi.deleteWorkload(activeContext, item.namespace, "StatefulSet", item.name);
         onToast(`StatefulSet "${item.name}" deleted.`);
       }
       closeConfirmDialog();

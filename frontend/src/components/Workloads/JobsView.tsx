@@ -1200,7 +1200,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                 </>
               ),
               onConfirm: async () => {
-                const created = await kubeApi.rerunJob(job.namespace, job.name);
+                const created = await kubeApi.rerunJob(activeContext, job.namespace, job.name);
                 const newName = created?.name || `${job.name}-rerun`;
                 onToast(`Job "${newName}" has been triggered for re-execution.`);
                 setConfirmDialog(null);
@@ -1217,7 +1217,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               itemName: job.name,
               namespace: job.namespace,
               onConfirm: async () => {
-                await kubeApi.deleteWorkload(job.namespace, "Job", job.name);
+                await kubeApi.deleteWorkload(activeContext, job.namespace, "Job", job.name);
                 onToast(`Job "${job.name}" deleted. Its pods are being cleaned up.`);
                 setConfirmDialog(null);
                 await refreshWorkloads();
@@ -1251,7 +1251,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                 </>
               ),
               onConfirm: async () => {
-                const created = await kubeApi.triggerCronJob(cron.namespace, cron.name);
+                const created = await kubeApi.triggerCronJob(activeContext, cron.namespace, cron.name);
                 const newName = created?.name || `${cron.name}-manual`;
                 onToast(`Triggered immediate job run for CronJob "${cron.name}" (Job: ${newName}).`);
                 setConfirmDialog(null);
@@ -1269,7 +1269,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               itemName: cron.name,
               namespace: cron.namespace,
               onConfirm: async () => {
-                await kubeApi.setCronJobSuspend(cron.namespace, cron.name, willSuspend);
+                await kubeApi.setCronJobSuspend(activeContext, cron.namespace, cron.name, willSuspend);
                 onToast(
                   willSuspend
                     ? `Suspended CronJob schedule "${cron.name}".`
@@ -1312,7 +1312,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               itemName: cron.name,
               namespace: cron.namespace,
               onConfirm: async () => {
-                await kubeApi.deleteWorkload(cron.namespace, "CronJob", cron.name);
+                await kubeApi.deleteWorkload(activeContext, cron.namespace, "CronJob", cron.name);
                 onToast(`CronJob "${cron.name}" was deleted.`);
                 setConfirmDialog(null);
                 await refreshWorkloads();

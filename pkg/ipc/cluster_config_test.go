@@ -76,13 +76,13 @@ func TestKubeBridge_ClusterConfig_NilClientManager(t *testing.T) {
 	}
 
 	// 9. DeleteConfigMap
-	err = bridge.DeleteConfigMap("default", "test-cm")
+	err = bridge.DeleteConfigMap("", "default", "test-cm")
 	if err == nil {
 		t.Fatal("expected error for nil client manager")
 	}
 
 	// 10. DeleteSecret
-	err = bridge.DeleteSecret("default", "test-sec")
+	err = bridge.DeleteSecret("", "default", "test-sec")
 	if err == nil {
 		t.Fatal("expected error for nil client manager")
 	}

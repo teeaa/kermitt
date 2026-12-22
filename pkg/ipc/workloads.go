@@ -399,17 +399,13 @@ func formatJobSummary(j *batchv1.Job) JobSummary {
 }
 
 // TriggerCronJob creates and triggers an immediate execution of a new Job from a CronJob.
-func (b *KubeBridge) TriggerCronJob(namespace, cronJobName string) (*JobSummary, error) {
-	slog.Info("TriggerCronJob called", "cronjob", cronJobName, "namespace", namespace)
+func (b *KubeBridge) TriggerCronJob(contextName, namespace, cronJobName string) (*JobSummary, error) {
+	slog.Info("TriggerCronJob called", "context", contextName, "cronjob", cronJobName, "namespace", namespace)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("TriggerCronJob failed: no active Kubernetes client manager", "cronjob", cronJobName, "namespace", namespace)
-		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("TriggerCronJob failed: unable to acquire clientset", "cronjob", cronJobName, "namespace", namespace, "error", err)
-		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		return nil, err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -430,17 +426,13 @@ func (b *KubeBridge) TriggerCronJob(namespace, cronJobName string) (*JobSummary,
 }
 
 // RerunJob clones and triggers re-execution of an existing Job.
-func (b *KubeBridge) RerunJob(namespace, jobName string) (*JobSummary, error) {
-	slog.Info("RerunJob called", "job", jobName, "namespace", namespace)
+func (b *KubeBridge) RerunJob(contextName, namespace, jobName string) (*JobSummary, error) {
+	slog.Info("RerunJob called", "context", contextName, "job", jobName, "namespace", namespace)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("RerunJob failed: no active Kubernetes client manager", "job", jobName, "namespace", namespace)
-		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("RerunJob failed: unable to acquire clientset", "job", jobName, "namespace", namespace, "error", err)
-		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		return nil, err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)

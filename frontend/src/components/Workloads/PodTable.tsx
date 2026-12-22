@@ -1296,13 +1296,12 @@ export const PodTable: React.FC<PodTableProps> = ({
           onCopyImage={async (pod) => {
             try {
               const details = await kubeApi.getContainerDetails(pod.namespace, pod.name);
-              const img = details[0]?.image || `registry.k8s.io/${pod.name.split("-")[0]}:v1.24.0`;
-              navigator.clipboard.writeText(img);
+              const img = details[0]?.image;
+              if (!img) throw new Error("no container image found");
+              await navigator.clipboard.writeText(img);
               onToast?.(`Copied container image "${img}" to clipboard.`);
-            } catch {
-              const fallbackImg = `registry.k8s.io/${pod.name.split("-")[0]}:v1.24.0`;
-              navigator.clipboard.writeText(fallbackImg);
-              onToast?.(`Copied container image "${fallbackImg}" to clipboard.`);
+            } catch (err: any) {
+              onToast?.(`Could not copy the image of pod "${pod.name}": ${err?.message || err}`);
             }
           }}
           onRestartPod={(pod) => {

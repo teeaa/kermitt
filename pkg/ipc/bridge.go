@@ -1134,17 +1134,13 @@ func (b *KubeBridge) GetClusterHealthInfo() (ClusterHealthInfo, error) {
 
 // DeletePod deletes a pod by name in the given namespace with an optional grace period.
 // DeletePod deletes a pod using the given context.
-func (b *KubeBridge) DeletePod(namespace, podName string, gracePeriodSeconds *int64) error {
-	slog.Info("DeletePod called", "namespace", namespace, "pod", podName)
+func (b *KubeBridge) DeletePod(contextName, namespace, podName string, gracePeriodSeconds *int64) error {
+	slog.Info("DeletePod called", "context", contextName, "namespace", namespace, "pod", podName)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("DeletePod failed: no active Kubernetes client manager", "namespace", namespace, "pod", podName)
-		return NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("DeletePod failed: unable to acquire clientset", "namespace", namespace, "pod", podName, "error", err)
-		return NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		return err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -1161,17 +1157,13 @@ func (b *KubeBridge) DeletePod(namespace, podName string, gracePeriodSeconds *in
 
 // RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
 // Pods without a controller are refused, because nothing would recreate them.
-func (b *KubeBridge) RestartPod(namespace, podName string) error {
-	slog.Info("RestartPod called", "namespace", namespace, "pod", podName)
+func (b *KubeBridge) RestartPod(contextName, namespace, podName string) error {
+	slog.Info("RestartPod called", "context", contextName, "namespace", namespace, "pod", podName)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("RestartPod failed: no active Kubernetes client manager", "namespace", namespace, "pod", podName)
-		return NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("RestartPod failed: unable to acquire clientset", "namespace", namespace, "pod", podName, "error", err)
-		return NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		return err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)

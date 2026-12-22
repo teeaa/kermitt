@@ -244,7 +244,7 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
 
   const handleScale = async (item: DeploymentItem, replicas: number) => {
     try {
-      await kubeApi.scaleWorkload(item.namespace, "Deployment", item.name, replicas);
+      await kubeApi.scaleWorkload(activeContext, item.namespace, "Deployment", item.name, replicas);
       onToast(`Scaled deployment "${item.name}" to ${replicas} replicas.`);
     } catch (err: any) {
       reportApiError(err, "scale deployment", item.namespace);
@@ -260,10 +260,10 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
     setConfirmError(null);
     try {
       if (type === "restart") {
-        await kubeApi.restartRollout(item.namespace, "Deployment", item.name);
+        await kubeApi.restartRollout(activeContext, item.namespace, "Deployment", item.name);
         onToast(`Rollout restart triggered for "${item.name}".`);
       } else {
-        await kubeApi.deleteWorkload(item.namespace, "Deployment", item.name);
+        await kubeApi.deleteWorkload(activeContext, item.namespace, "Deployment", item.name);
         onToast(`Deployment "${item.name}" deleted.`);
       }
       closeConfirmDialog();

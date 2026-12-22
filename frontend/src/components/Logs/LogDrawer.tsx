@@ -13,24 +13,17 @@ import {
   Maximize2,
   Minimize2,
   ChevronDown,
-  Trash2,
-  ArrowDownCircle,
-  Copy,
   Check,
   Search,
-  Clock,
-  WrapText,
   SlidersHorizontal,
   ChevronUp,
   Pin,
   Box,
   Layers,
   History,
-  Tag,
   Radio,
   Plus,
   AlertTriangle,
-  ExternalLink,
   FolderSync,
 } from "lucide-react";
 import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
@@ -61,7 +54,7 @@ import {
 } from "../../utils/logParser";
 import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
-import { LogToolbarExtras } from "./LogToolbarExtras";
+import { LogToolbarExtras, logToolbarButtonClass } from "./LogToolbarExtras";
 import { AddStreamPopover } from "./AddStreamPopover";
 import { StreamChipBar } from "./StreamChipBar";
 import { ExecTerminalView } from "./ExecTerminalView";
@@ -211,7 +204,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       return false;
     }
   });
-  const [copiedLogs, setCopiedLogs] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [filterModalOpen, setFilterModalOpen] = useState(false);
@@ -1715,13 +1707,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     const text = filteredLines.map((l) => l.raw ?? l.line).join("\n");
     const success = await copyText(text);
     if (success) {
-      setCopiedLogs(true);
       const msg = `Copied ${filteredLines.length} lines to clipboard`;
       setDrawerToast(msg);
       if (onToast) {
         onToast(msg);
       }
-      setTimeout(() => setCopiedLogs(false), 2000);
       setTimeout(() => setDrawerToast(null), 3000);
     }
   };
@@ -2035,11 +2025,9 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               <History className="w-3 h-3 text-amber-400" />
               <span>PREVIOUS</span>
             </span>
-          ) : isAnyStreamLive ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 flex-shrink-0 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              <span>LIVE ({activeTab.activeStreams.length} stream{activeTab.activeStreams.length === 1 ? "" : "s"})</span>
-            </span>
+          ) : isAnyStreamLive || activeTab.status === "connecting" ? (
+            // The tab's dot already shows this
+            null
           ) : (
             <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
               <span>PAUSED</span>
@@ -2052,7 +2040,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setContainerDropdownOpen(!containerDropdownOpen)}
-                className="bg-slate-950 hover:bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-xs text-slate-200 flex items-center space-x-1.5 transition-colors font-mono"
+                className={`${logToolbarButtonClass()} font-mono`}
                 title="Select container"
               >
                 <Box className="w-3 h-3 text-cyan-400 flex-shrink-0" />
@@ -2103,6 +2091,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               onTogglePodVisibility={togglePodVisibility}
               onRemoveStream={handleRemoveStream}
               canRemove={true}
+              namedElsewhere={activeTab.title}
               trailing={
                 <div className="relative">
                   <button
@@ -2111,10 +2100,10 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                       e.stopPropagation();
                       setAddStreamOpen((prev) => !prev);
                     }}
-                    className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                    className={logToolbarButtonClass()}
                     title="Add another pod stream to this tab"
                   >
-                    <Plus className="w-3 h-3 text-cyan-400" />
+                    <Plus className="w-3 h-3" />
                     <span>Stream</span>
                   </button>
 
@@ -2161,7 +2150,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             <span>xterm.js</span>
           </div>
         ) : (
-          <div className="flex items-center space-x-1.5 flex-shrink-0">
+          <div className="flex items-center space-x-1 flex-shrink-0">
           {/* Search Bar */}
           {isSearchOpen ? (
             <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">
@@ -2217,33 +2206,15 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               type="button"
               onClick={() => setIsSearchOpen(true)}
               title="Search logs (Ctrl+F)"
-              className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+              className={logToolbarButtonClass()}
             >
               <Search className="w-3.5 h-3.5" />
             </button>
           )}
 
-          {/* Filter & Highlight Rules Engine Button */}
-          <button
-            type="button"
-            onClick={() => setFilterModalOpen(true)}
-            title="Manage filter rules, capture highlights & saved presets"
-            className={`p-1 rounded text-xs transition-colors border flex items-center space-x-1 cursor-pointer ${
-              activeTab.filterRules.length > 0 || activeTab.highlightRules.length > 0
-                ? "bg-cyan-950/80 border-cyan-700 text-cyan-300 font-medium"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            {(activeTab.filterRules.length > 0 || activeTab.highlightRules.length > 0) && (
-              <span className="px-1 min-w-[14px] h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
-                {activeTab.filterRules.length + activeTab.highlightRules.length}
-              </span>
-            )}
-          </button>
-
-          {/* Saved Presets, Time Range, Jump-to-Timestamp & Export */}
+          {/* Filter, Time Range, Follow & More menus */}
           <LogToolbarExtras
+            ruleCount={activeTab.filterRules.length + activeTab.highlightRules.length}
             activeContext={activeContext}
             activeNamespace={activeTab.namespace}
             workloadName={activeTab.targetName}
@@ -2255,125 +2226,22 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             onSelectTimeRange={handleSelectTimeRange}
             disableTimeRange={Boolean(activeTab.isPrevious)}
             onJumpToTimestamp={handleJumpToTimestamp}
+            following={activeTab.autoScroll}
+            ended={Boolean(activeTab.isPrevious || activeTab.isTerminated)}
+            onStopFollowing={toggleAutoScroll}
+            onJumpToBottom={handleJumpToBottom}
+            showTimestamps={showTimestamps}
+            onToggleTimestamps={() => setShowTimestamps(!showTimestamps)}
+            wrapLines={wrapLines}
+            onToggleWrapLines={() => setWrapLines(!wrapLines)}
+            showPrefixes={activeTab.showPrefixes}
+            onTogglePrefixes={togglePrefixes}
             visibleLineCount={visibleLines.length}
             onExportLogs={handleExportLogs}
+            onCopyLogs={handleCopyAllLogs}
+            onClearLogs={handleClearActiveTabLogs}
+            onPopout={handlePopoutWindow}
           />
-
-          {/* Pod/Container Prefixes Toggle */}
-          <button
-            type="button"
-            onClick={togglePrefixes}
-            title={activeTab.showPrefixes ? "Hide pod prefixes" : "Show pod/container prefixes"}
-            className={`px-2 py-0.5 rounded text-xs transition-colors border flex items-center space-x-1 ${
-              activeTab.showPrefixes
-                ? "bg-cyan-950/80 border-cyan-700 text-cyan-300 font-medium"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <Tag className="w-3 h-3" />
-            <span className="hidden sm:inline text-[10px]">Prefixes</span>
-          </button>
-
-          {/* Timestamps Toggle */}
-          <button
-            type="button"
-            onClick={() => setShowTimestamps(!showTimestamps)}
-            title={showTimestamps ? "Hide timestamps" : "Show timestamps"}
-            className={`p-1 rounded text-xs transition-colors border ${
-              showTimestamps
-                ? "bg-cyan-950/60 border-cyan-800 text-cyan-400"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Wrap Lines Toggle */}
-          <button
-            type="button"
-            onClick={() => setWrapLines(!wrapLines)}
-            title={wrapLines ? "Disable word wrap" : "Enable word wrap"}
-            className={`p-1 rounded text-xs transition-colors border ${
-              wrapLines
-                ? "bg-cyan-950/60 border-cyan-800 text-cyan-400"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <WrapText className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Auto-scroll Toggle */}
-          <button
-            type="button"
-            onClick={toggleAutoScroll}
-            disabled={activeTab.isPrevious || activeTab.isTerminated}
-            title={
-              activeTab.isTerminated
-                ? "Pod no longer active"
-                : activeTab.isPrevious
-                ? "Auto-scroll disabled for terminated previous logs"
-                : activeTab.autoScroll
-                ? "Disable auto-scroll"
-                : "Enable auto-scroll"
-            }
-            className={`px-2 py-0.5 rounded text-xs flex items-center space-x-1 transition-colors border ${
-              activeTab.isPrevious || activeTab.isTerminated
-                ? "bg-slate-950/60 border-slate-800/60 text-slate-600 cursor-not-allowed opacity-50"
-                : activeTab.autoScroll
-                ? "bg-emerald-950/60 border-emerald-800 text-emerald-400"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <ArrowDownCircle className="w-3 h-3" />
-            <span className="hidden sm:inline text-[10px]">Auto-scroll</span>
-          </button>
-
-          {/* Jump to bottom */}
-          {!activeTab.autoScroll && visibleLines.length > 0 && (
-            <button
-              type="button"
-              onClick={handleJumpToBottom}
-              title="Jump to latest logs and re-enable auto-scroll"
-              className="px-2 py-0.5 rounded text-xs flex items-center space-x-1 bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-300 transition-colors animate-pulse"
-            >
-              <ArrowDownCircle className="w-3 h-3" />
-              <span className="hidden sm:inline text-[10px] font-medium">Bottom</span>
-            </button>
-          )}
-
-          {/* Copy All */}
-          <button
-            type="button"
-            onClick={handleCopyAllLogs}
-            title="Copy logs to clipboard"
-            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
-          >
-            {copiedLogs ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-          </button>
-
-          {/* Clear logs for active tab */}
-          <button
-            type="button"
-            onClick={handleClearActiveTabLogs}
-            title="Clear logs for active tab"
-            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Pop out to independent window */}
-          <button
-            type="button"
-            onClick={handlePopoutWindow}
-            title="Pop out logs into a new dedicated window"
-            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-cyan-300 hover:border-cyan-700 hover:bg-cyan-950/40 transition-colors cursor-pointer"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-          </button>
         </div>
       )}
     </div>
@@ -2585,15 +2453,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                 <div className="text-cyan-400">
                   Matches: <span className="font-mono">{totalSearchMatches}</span>
                 </div>
-              )}
-              {!activeTab.autoScroll && visibleLines.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleJumpToBottom}
-                  className="text-cyan-400 hover:text-cyan-300 underline font-medium cursor-pointer"
-                >
-                  ↓ Jump to bottom
-                </button>
               )}
             </>
           )}

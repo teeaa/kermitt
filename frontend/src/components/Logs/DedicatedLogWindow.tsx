@@ -7,19 +7,13 @@ import React, {
   useDeferredValue,
 } from "react";
 import {
-  ArrowDownCircle,
   Search,
   ChevronDown,
   ChevronUp,
   X,
-  WrapText,
-  Copy,
   Check,
-  Trash2,
   Box,
-  Clock,
   SlidersHorizontal,
-  Tag,
   Plus,
   AlertTriangle,
 } from "lucide-react";
@@ -47,7 +41,7 @@ import { copyText } from "../../utils/clipboard";
 import { ProcessedLogLine, createProcessedLogLine } from "../../utils/logParser";
 import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
-import { LogToolbarExtras } from "./LogToolbarExtras";
+import { LogToolbarExtras, logToolbarButtonClass } from "./LogToolbarExtras";
 import { AddStreamPopover } from "./AddStreamPopover";
 import { StreamChipBar } from "./StreamChipBar";
 import { HistoryInput } from "../Common/HistoryInput";
@@ -103,7 +97,6 @@ export function DedicatedLogWindow() {
   // JSON pretty-print expansion & clipboard feedback
   const [expandedLines, setExpandedLines] = useState<Set<string>>(new Set());
   const [copiedJsonLineId, setCopiedJsonLineId] = useState<string | null>(null);
-  const [copiedLogs, setCopiedLogs] = useState<boolean>(false);
   const [windowToast, setWindowToast] = useState<string | null>(null);
 
   // Filter, highlight, preset, time-range & jump state
@@ -892,9 +885,7 @@ export function DedicatedLogWindow() {
     const text = visibleLines.map((l) => l.raw ?? l.line).join("\n");
     const success = await copyText(text);
     if (success) {
-      setCopiedLogs(true);
       showToast(`Copied ${visibleLines.length} lines to clipboard`);
-      setTimeout(() => setCopiedLogs(false), 2000);
     }
   }, [visibleLines, showToast]);
 
@@ -978,12 +969,12 @@ export function DedicatedLogWindow() {
               <span>ERROR</span>
             </span>
           ) : isAnyStreamLive ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 flex-shrink-0 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              <span>
-                LIVE ({activeStreams.length} stream{activeStreams.length === 1 ? "" : "s"})
-              </span>
-            </span>
+            <span
+              role="img"
+              aria-label="Live"
+              title="Live"
+              className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse flex-shrink-0"
+            />
           ) : status === "connecting" ? (
             <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 flex-shrink-0 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
@@ -1001,7 +992,7 @@ export function DedicatedLogWindow() {
               <button
                 type="button"
                 onClick={() => setContainerDropdownOpen((prev) => !prev)}
-                className="bg-slate-950 hover:bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-xs text-slate-200 flex items-center space-x-1.5 transition-colors font-mono cursor-pointer"
+                className={`${logToolbarButtonClass()} font-mono`}
                 title="Select container"
               >
                 <Box className="w-3 h-3 text-cyan-400 flex-shrink-0" />
@@ -1056,6 +1047,7 @@ export function DedicatedLogWindow() {
               onTogglePodVisibility={togglePodVisibility}
               onRemoveStream={handleRemoveStream}
               canRemove={activeStreams.length > 1}
+              namedElsewhere={podName}
               trailing={
                 <div className="relative">
                   <button
@@ -1064,10 +1056,10 @@ export function DedicatedLogWindow() {
                       e.stopPropagation();
                       setAddStreamOpen((prev) => !prev);
                     }}
-                    className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                    className={logToolbarButtonClass()}
                     title="Add another pod stream to this window"
                   >
-                    <Plus className="w-3 h-3 text-cyan-400" />
+                    <Plus className="w-3 h-3" />
                     <span>Stream</span>
                   </button>
 
@@ -1092,10 +1084,10 @@ export function DedicatedLogWindow() {
                     e.stopPropagation();
                     setAddStreamOpen((prev) => !prev);
                   }}
-                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-800 flex items-center space-x-1 transition-colors cursor-pointer shadow-xs whitespace-nowrap"
+                  className={logToolbarButtonClass()}
                   title="Add another pod stream to this window"
                 >
-                  <Plus className="w-3 h-3 text-cyan-400" />
+                  <Plus className="w-3 h-3" />
                   <span>Stream</span>
                 </button>
 
@@ -1113,7 +1105,7 @@ export function DedicatedLogWindow() {
         </div>
 
         {/* Right: Search, Filters, Display & Utility Controls */}
-        <div className="flex items-center space-x-1.5 flex-shrink-0">
+        <div className="flex items-center space-x-1 flex-shrink-0">
           {/* Search Bar */}
           {isSearchOpen ? (
             <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">
@@ -1169,33 +1161,15 @@ export function DedicatedLogWindow() {
               type="button"
               onClick={() => setIsSearchOpen(true)}
               title="Search logs (Ctrl+F)"
-              className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+              className={logToolbarButtonClass()}
             >
               <Search className="w-3.5 h-3.5" />
             </button>
           )}
 
-          {/* Filter & Highlight Rules Engine Button */}
-          <button
-            type="button"
-            onClick={() => setFilterModalOpen(true)}
-            title="Manage filter rules, capture highlights & saved presets"
-            className={`p-1 rounded text-xs transition-colors border flex items-center space-x-1 cursor-pointer ${
-              filterRules.length > 0 || highlightRules.length > 0
-                ? "bg-cyan-950/80 border-cyan-700 text-cyan-300 font-medium"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            {(filterRules.length > 0 || highlightRules.length > 0) && (
-              <span className="px-1 min-w-[14px] h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
-                {filterRules.length + highlightRules.length}
-              </span>
-            )}
-          </button>
-
-          {/* Saved Presets, Time Range, Jump-to-Timestamp & Export */}
+          {/* Filter, Time Range, Follow & More menus */}
           <LogToolbarExtras
+            ruleCount={filterRules.length + highlightRules.length}
             activeNamespace={namespace}
             workloadName={podName}
             workloadKind="Pod"
@@ -1205,104 +1179,20 @@ export function DedicatedLogWindow() {
             timeRange={timeRange}
             onSelectTimeRange={handleSelectTimeRange}
             onJumpToTimestamp={handleJumpToTimestamp}
+            following={autoScroll}
+            onStopFollowing={() => setAutoScroll(false)}
+            onJumpToBottom={handleJumpToBottom}
+            showTimestamps={showTimestamps}
+            onToggleTimestamps={() => setShowTimestamps((prev) => !prev)}
+            wrapLines={wrapLines}
+            onToggleWrapLines={() => setWrapLines((prev) => !prev)}
+            showPrefixes={showPrefixes}
+            onTogglePrefixes={() => setShowPrefixes((prev) => !prev)}
             visibleLineCount={visibleLines.length}
             onExportLogs={handleExportLogs}
+            onCopyLogs={handleCopyAllLogs}
+            onClearLogs={handleClearLogs}
           />
-
-          {/* Pod/Container Prefixes Toggle */}
-          <button
-            type="button"
-            onClick={() => setShowPrefixes((prev) => !prev)}
-            title={showPrefixes ? "Hide pod prefixes" : "Show pod/container prefixes"}
-            className={`px-2 py-0.5 rounded text-xs transition-colors border flex items-center space-x-1 cursor-pointer ${
-              showPrefixes
-                ? "bg-cyan-950/80 border-cyan-700 text-cyan-300 font-medium"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <Tag className="w-3 h-3" />
-            <span className="hidden sm:inline text-[10px]">Prefixes</span>
-          </button>
-
-          {/* Timestamps Toggle */}
-          <button
-            type="button"
-            onClick={() => setShowTimestamps((prev) => !prev)}
-            title={showTimestamps ? "Hide timestamps" : "Show timestamps"}
-            className={`p-1 rounded text-xs transition-colors border cursor-pointer ${
-              showTimestamps
-                ? "bg-cyan-950/60 border-cyan-800 text-cyan-400"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Wrap Lines Toggle */}
-          <button
-            type="button"
-            onClick={() => setWrapLines((prev) => !prev)}
-            title={wrapLines ? "Disable word wrap" : "Enable word wrap"}
-            className={`p-1 rounded text-xs transition-colors border cursor-pointer ${
-              wrapLines
-                ? "bg-cyan-950/60 border-cyan-800 text-cyan-400"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <WrapText className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Auto-scroll Toggle */}
-          <button
-            type="button"
-            onClick={() => setAutoScroll((prev) => !prev)}
-            title={autoScroll ? "Disable auto-scroll" : "Enable auto-scroll"}
-            className={`px-2 py-0.5 rounded text-xs flex items-center space-x-1 transition-colors border cursor-pointer ${
-              autoScroll
-                ? "bg-emerald-950/60 border-emerald-800 text-emerald-400"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <ArrowDownCircle className="w-3 h-3" />
-            <span className="hidden sm:inline text-[10px]">Auto-scroll</span>
-          </button>
-
-          {/* Jump to bottom */}
-          {!autoScroll && visibleLines.length > 0 && (
-            <button
-              type="button"
-              onClick={handleJumpToBottom}
-              title="Jump to latest logs and re-enable auto-scroll"
-              className="px-2 py-0.5 rounded text-xs flex items-center space-x-1 bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-300 transition-colors animate-pulse cursor-pointer"
-            >
-              <ArrowDownCircle className="w-3 h-3" />
-              <span className="hidden sm:inline text-[10px] font-medium">Bottom</span>
-            </button>
-          )}
-
-          {/* Copy All */}
-          <button
-            type="button"
-            onClick={handleCopyAllLogs}
-            title="Copy logs to clipboard"
-            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            {copiedLogs ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-          </button>
-
-          {/* Clear Logs */}
-          <button
-            type="button"
-            onClick={handleClearLogs}
-            title="Clear logs"
-            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
         </div>
       </header>
 
@@ -1454,15 +1344,6 @@ export function DedicatedLogWindow() {
             <div className="text-cyan-400">
               Matches: <span className="font-mono">{totalSearchMatches}</span>
             </div>
-          )}
-          {!autoScroll && visibleLines.length > 0 && (
-            <button
-              type="button"
-              onClick={handleJumpToBottom}
-              className="text-cyan-400 hover:text-cyan-300 underline font-medium cursor-pointer"
-            >
-              ↓ Jump to bottom
-            </button>
           )}
         </div>
 

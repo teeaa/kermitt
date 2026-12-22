@@ -12,6 +12,13 @@ import {
   Boxes,
   FolderGit2,
 } from "lucide-react";
+import {
+  LiveContent,
+  ResourceEventList,
+  useResourceEvents,
+  useResourceMetadata,
+  useResourceYaml,
+} from "../Common/ResourceInspector";
 import { DeploymentItem } from "./DeploymentsView";
 import { StatefulSetItem } from "./StatefulSetsView";
 
@@ -49,108 +56,23 @@ export const WorkloadDetailsModal: React.FC<WorkloadDetailsModalProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
+  const kind = resourceType === "deployment" ? "Deployment" : "StatefulSet";
+  const namespace = item?.namespace ?? "";
+  const name = item?.name ?? "";
+  const canLoad = isOpen && !!item;
+  const yaml = useResourceYaml(canLoad && activeTab === "yaml", kind, namespace, name);
+  const metadata = useResourceMetadata(canLoad && activeTab === "spec", kind, namespace, name);
+  const events = useResourceEvents(canLoad && activeTab === "events", kind, namespace, name);
+
   if (!isOpen || !item) return null;
 
   const isDeployment = resourceType === "deployment";
   const dep = isDeployment ? (item as DeploymentItem) : null;
   const sts = !isDeployment ? (item as StatefulSetItem) : null;
 
-  // Synthesize realistic Kubernetes YAML manifest
-  const yamlContent = isDeployment
-    ? `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: ${dep?.name}
-  namespace: ${dep?.namespace}
-  labels:
-    app.kubernetes.io/name: ${dep?.name.split("-")[0]}
-    app.kubernetes.io/instance: ${dep?.name}
-    app.kubernetes.io/managed-by: kermitt
-spec:
-  replicas: ${dep?.totalReplicas ?? 1}
-  selector:
-    matchLabels:
-      app: ${dep?.name.split("-")[0]}
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 25%
-      maxUnavailable: 25%
-  template:
-    metadata:
-      labels:
-        app: ${dep?.name.split("-")[0]}
-    spec:
-      containers:
-      - name: ${dep?.name.split("-")[0]}
-        image: ghcr.io/kermit/${dep?.name.split("-")[0]}:v1.8.4
-        ports:
-        - containerPort: 8080
-          name: http
-        resources:
-          limits:
-            cpu: "500m"
-            memory: "512Mi"
-          requests:
-            cpu: "100m"
-            memory: "128Mi"
-status:
-  availableReplicas: ${dep?.available ?? 0}
-  readyReplicas: ${dep?.readyReplicas ?? 0}
-  replicas: ${dep?.totalReplicas ?? 0}
-  updatedReplicas: ${dep?.upToDate ?? 0}
-  conditions:
-  - type: Available
-    status: "${dep?.status === "Ready" ? "True" : "False"}"
-    reason: MinimumReplicasAvailable
-  - type: Progressing
-    status: "True"
-    reason: NewReplicaSetAvailable`
-    : `apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: ${sts?.name}
-  namespace: ${sts?.namespace}
-  labels:
-    app.kubernetes.io/name: ${sts?.name.split("-")[0]}
-    app.kubernetes.io/instance: ${sts?.name}
-    app.kubernetes.io/managed-by: kermitt
-spec:
-  serviceName: "${sts?.serviceName}"
-  replicas: ${sts?.totalReplicas ?? 1}
-  selector:
-    matchLabels:
-      app: ${sts?.name.split("-")[0]}
-  updateStrategy:
-    type: RollingUpdate
-  podManagementPolicy: OrderedReady
-  template:
-    metadata:
-      labels:
-        app: ${sts?.name.split("-")[0]}
-    spec:
-      containers:
-      - name: ${sts?.name.split("-")[0]}
-        image: docker.io/bitnami/${sts?.name.split("-")[0]}:latest
-        ports:
-        - containerPort: 6379
-          name: tcp
-  volumeClaimTemplates:
-  - metadata:
-      name: data
-    spec:
-      accessModes: [ "ReadWriteOnce" ]
-      resources:
-        requests:
-          storage: 10Gi
-status:
-  replicas: ${sts?.totalReplicas ?? 0}
-  readyReplicas: ${sts?.readyReplicas ?? 0}
-  currentReplicas: ${sts?.readyReplicas ?? 0}
-  updatedReplicas: ${sts?.totalReplicas ?? 0}`;
-
   const handleCopy = () => {
-    navigator.clipboard.writeText(yamlContent);
+    if (!yaml.data) return;
+    navigator.clipboard.writeText(yaml.data);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -257,28 +179,32 @@ status:
         {/* Tab Content */}
         <div className="flex-1 overflow-auto p-6 bg-slate-950/80">
           {activeTab === "yaml" ? (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="absolute right-3 top-3 p-1.5 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs flex items-center space-x-1 z-10 transition-colors shadow"
-              >
-                {copied ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span className="text-emerald-400 font-medium">Copied!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy YAML</span>
-                  </>
-                )}
-              </button>
-              <pre className="p-4 bg-slate-900 border border-slate-800 rounded-lg text-slate-300 font-mono text-xs overflow-x-auto leading-relaxed select-text">
-                {yamlContent}
-              </pre>
-            </div>
+            <LiveContent state={yaml} label="manifest">
+              {(content) => (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="absolute right-3 top-3 p-1.5 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs flex items-center space-x-1 z-10 transition-colors shadow"
+                  >
+                    {copied ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-emerald-400 font-medium">Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy YAML</span>
+                      </>
+                    )}
+                  </button>
+                  <pre className="p-4 bg-slate-900 border border-slate-800 rounded-lg text-slate-300 font-mono text-xs overflow-x-auto leading-relaxed select-text">
+                    {content}
+                  </pre>
+                </div>
+              )}
+            </LiveContent>
           ) : activeTab === "spec" ? (
             <div className="space-y-4">
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
@@ -313,17 +239,28 @@ status:
 
               <div className="p-4 bg-slate-900 border border-slate-800 rounded-lg space-y-2">
                 <div className="text-xs font-semibold text-slate-300">Selector & Labels</div>
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-cyan-300">
-                    app={item.name.split("-")[0]}
-                  </span>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-400">
-                    app.kubernetes.io/instance={item.name}
-                  </span>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-400">
-                    app.kubernetes.io/managed-by=kermitt
-                  </span>
-                </div>
+                <LiveContent state={metadata} label="labels">
+                  {(meta) => (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {meta.selector && (
+                        <span
+                          className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-cyan-300 break-all"
+                          title="Pod selector"
+                        >
+                          {meta.selector}
+                        </span>
+                      )}
+                      {Object.entries(meta.labels || {}).map(([key, value]) => (
+                        <span
+                          key={key}
+                          className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-400 break-all"
+                        >
+                          {key}={value}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </LiveContent>
               </div>
 
               {isDeployment && dep?.conditions && (
@@ -341,33 +278,7 @@ status:
                 Recent Kubernetes events for{" "}
                 <span className="font-mono text-slate-300">{item.name}</span>:
               </div>
-              <div className="space-y-2 font-mono text-xs">
-                <div className="p-3 bg-slate-900 border border-slate-800 rounded flex items-start space-x-3">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
-                      <span className="text-slate-300 font-semibold">ScalingReplicaSet</span>
-                      <span>15m ago</span>
-                    </div>
-                    <p className="text-slate-300 mt-1">
-                      Scaled up replica set {item.name}-6d8f58b to {item.readyReplicas}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="p-3 bg-slate-900 border border-slate-800 rounded flex items-start space-x-3">
-                  <Activity className="w-4 h-4 text-cyan-400 flex-shrink-0 mt-0.5" />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
-                      <span className="text-slate-300 font-semibold">SuccessfulCreate</span>
-                      <span>25m ago</span>
-                    </div>
-                    <p className="text-slate-300 mt-1">
-                      Created pod: {item.name}-6d8f58b-x7g9q
-                    </p>
-                  </div>
-                </div>
-              </div>
+              <ResourceEventList state={events} />
             </div>
           )}
         </div>

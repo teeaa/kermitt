@@ -314,22 +314,10 @@ func TestKubeBridge_ApplicationLogs(t *testing.T) {
 }
 
 func TestKubeBridge_DeletePod_Validation(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	bridge := NewKubeBridge(cm)
-
-	// Test with nil clientManager
 	bridgeNoCM := NewKubeBridge(nil)
-	err = bridgeNoCM.DeletePod("default", "pod-1", nil)
-	if err == nil {
+	if err := bridgeNoCM.DeletePod("default", "pod-1", nil); err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
-
-	// Call DeletePod on bridge (will attempt to reach cluster / error cleanly)
-	_ = bridge.DeletePod("default", "test-pod", nil)
 }
 
 func TestKubeBridge_RestartPod_Validation(t *testing.T) {

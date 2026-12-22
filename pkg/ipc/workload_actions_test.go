@@ -1,0 +1,366 @@
+package ipc
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/teeaa/kermitt/pkg/kube"
+	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+)
+
+type recordedRequest struct {
+	Method string
+	Path   string
+	Query  string
+	Body   []byte
+}
+
+// fakeAPI is a minimal Kubernetes API server that records every request it receives.
+type fakeAPI struct {
+	URL string
+
+	mu       sync.Mutex
+	requests []recordedRequest
+}
+
+func newFakeAPI(t *testing.T, handler http.HandlerFunc) *fakeAPI {
+	t.Helper()
+	api := &fakeAPI{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		api.mu.Lock()
+		api.requests = append(api.requests, recordedRequest{r.Method, r.URL.Path, r.URL.RawQuery, body})
+		api.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		handler(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	api.URL = srv.URL
+	return api
+}
+
+func (a *fakeAPI) find(method, path string) *recordedRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.requests {
+		if a.requests[i].Method == method && a.requests[i].Path == path {
+			return &a.requests[i]
+		}
+	}
+	return nil
+}
+
+func (a *fakeAPI) count(method, path string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, r := range a.requests {
+		if r.Method == method && r.Path == path {
+			n++
+		}
+	}
+	return n
+}
+
+// newBridgeFor builds a bridge whose kubeconfig has one context per named fake API server.
+// The first context is active.
+func newBridgeFor(t *testing.T, contexts ...struct {
+	name string
+	api  *fakeAPI
+}) *KubeBridge {
+	t.Helper()
+	var clusters, ctxs strings.Builder
+	for _, c := range contexts {
+		fmt.Fprintf(&clusters, "- {name: %s, cluster: {server: %q}}\n", c.name, c.api.URL)
+		fmt.Fprintf(&ctxs, "- {name: %s, context: {cluster: %s, user: u}}\n", c.name, c.name)
+	}
+	cfg := fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: %s\nusers: [{name: u, user: {}}]\nclusters:\n%scontexts:\n%s",
+		contexts[0].name, clusters.String(), ctxs.String())
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", path)
+	cm, err := kube.NewClientManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := NewKubeBridge(cm)
+	t.Cleanup(b.Close)
+	return b
+}
+
+type apiContext = struct {
+	name string
+	api  *fakeAPI
+}
+
+func TestScaleWorkload_UpdatesScaleSubresource(t *testing.T) {
+	for kind, plural := range map[string]string{"Deployment": "deployments", "StatefulSet": "statefulsets"} {
+		t.Run(kind, func(t *testing.T) {
+			path := "/apis/apps/v1/namespaces/shop/" + plural + "/api/scale"
+			api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, `{"kind":"Scale","apiVersion":"autoscaling/v1","metadata":{"name":"api","namespace":"shop","resourceVersion":"7"},"spec":{"replicas":1}}`)
+			})
+			b := newBridgeFor(t, apiContext{"a", api})
+
+			if err := b.ScaleWorkload("shop", kind, "api", 4); err != nil {
+				t.Fatal(err)
+			}
+			put := api.find(http.MethodPut, path)
+			if put == nil {
+				t.Fatalf("expected PUT %s, got %+v", path, api.requests)
+			}
+			if !strings.Contains(string(put.Body), "\x08\x04") && !strings.Contains(string(put.Body), `"replicas":4`) {
+				t.Errorf("expected replicas=4 in request body, got %q", put.Body)
+			}
+		})
+	}
+}
+
+func TestRestartRollout_StampsPodTemplate(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":"api","namespace":"shop"}}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+
+	if err := b.RestartRollout("shop", "Deployment", "api"); err != nil {
+		t.Fatal(err)
+	}
+	patch := api.find(http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/api")
+	if patch == nil {
+		t.Fatalf("expected a PATCH request, got %+v", api.requests)
+	}
+	if !strings.Contains(string(patch.Body), "kubectl.kubernetes.io/restartedAt") {
+		t.Errorf("expected restartedAt annotation in patch, got %s", patch.Body)
+	}
+}
+
+func TestRestartRollout_RefusesPausedDeployment(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":"api","namespace":"shop"},"spec":{"paused":true}}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+
+	if err := b.RestartRollout("shop", "Deployment", "api"); err == nil {
+		t.Fatal("expected an error for a paused deployment")
+	}
+	if api.count(http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/api") != 0 {
+		t.Error("a paused deployment must not be patched")
+	}
+}
+
+func TestDeleteWorkload_DeletesWithBackgroundPropagation(t *testing.T) {
+	for kind, path := range map[string]string{
+		"Deployment":  "/apis/apps/v1/namespaces/shop/deployments/x",
+		"StatefulSet": "/apis/apps/v1/namespaces/shop/statefulsets/x",
+		"Job":         "/apis/batch/v1/namespaces/shop/jobs/x",
+		"CronJob":     "/apis/batch/v1/namespaces/shop/cronjobs/x",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
+			})
+			b := newBridgeFor(t, apiContext{"a", api})
+			if err := b.DeleteWorkload("shop", kind, "x"); err != nil {
+				t.Fatal(err)
+			}
+			del := api.find(http.MethodDelete, path)
+			if del == nil {
+				t.Fatalf("expected DELETE %s, got %+v", path, api.requests)
+			}
+			if !strings.Contains(string(del.Body), "Background") {
+				t.Errorf("expected background propagation, got %q", del.Body)
+			}
+		})
+	}
+}
+
+func TestSetCronJobSuspend_PatchesSpec(t *testing.T) {
+	for _, suspend := range []bool{true, false} {
+		api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, `{"kind":"CronJob","apiVersion":"batch/v1","metadata":{"name":"nightly","namespace":"shop"}}`)
+		})
+		b := newBridgeFor(t, apiContext{"a", api})
+		if err := b.SetCronJobSuspend("shop", "nightly", suspend); err != nil {
+			t.Fatal(err)
+		}
+		patch := api.find(http.MethodPatch, "/apis/batch/v1/namespaces/shop/cronjobs/nightly")
+		if patch == nil {
+			t.Fatalf("expected a PATCH request, got %+v", api.requests)
+		}
+		var got batchv1.CronJob
+		if err := json.Unmarshal(patch.Body, &got); err != nil || got.Spec.Suspend == nil || *got.Spec.Suspend != suspend {
+			t.Errorf("expected suspend=%t in patch, got %s (err=%v)", suspend, patch.Body, err)
+		}
+	}
+}
+
+func TestWorkloadMutation_ReportsAPIFailure(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"nope"}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	err := b.DeleteWorkload("shop", "Deployment", "api")
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Code != ErrCodeForbidden {
+		t.Fatalf("expected a FORBIDDEN AppError, got %v", err)
+	}
+}
+
+func TestWorkloadMutation_NextListIsLive(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
+			return
+		}
+		io.WriteString(w, `{"kind":"DeploymentList","apiVersion":"apps/v1","items":[{"metadata":{"name":"api","namespace":"shop"}}]}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	list := "/apis/apps/v1/namespaces/shop/deployments"
+
+	_, _ = b.GetDeployments("shop")
+	_, _ = b.GetDeployments("shop")
+	if n := api.count(http.MethodGet, list); n != 1 {
+		t.Fatalf("expected the second read to be cached, got %d list calls", n)
+	}
+	if err := b.DeleteWorkload("shop", "Deployment", "other"); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = b.GetDeployments("shop")
+	if n := api.count(http.MethodGet, list); n != 2 {
+		t.Fatalf("expected a live read after a mutation, got %d list calls", n)
+	}
+}
+
+func TestWorkloadCache_Expires(t *testing.T) {
+	c := NewWorkloadCache()
+	c.SetDeployments("shop", []DeploymentSummary{{Name: "api"}})
+	if _, ok := c.GetDeployments("shop"); !ok {
+		t.Fatal("expected a fresh entry to be served")
+	}
+	c.workloadsUpdatedAt["deployments/shop"] = time.Now().Add(-workloadCacheTTL - time.Second)
+	if _, ok := c.GetDeployments("shop"); ok {
+		t.Fatal("expected an expired entry to be ignored")
+	}
+}
+
+// A list that started against cluster A must not be cached as cluster B's data when the user
+// switches context before it returns.
+func TestSwitchContext_DiscardsInFlightResponses(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	list := func(name string) string {
+		return `{"kind":"DeploymentList","apiVersion":"apps/v1","items":[{"metadata":{"name":"` + name + `","namespace":"shop"}}]}`
+	}
+	staging := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/deployments") {
+			once.Do(func() { close(started) })
+			<-release
+		}
+		io.WriteString(w, list("from-staging"))
+	})
+	prod := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, list("from-prod")) })
+	b := newBridgeFor(t, apiContext{"staging", staging}, apiContext{"prod", prod})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = b.GetDeployments("shop")
+	}()
+	<-started
+	if err := b.SwitchContext("prod"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+
+	got, err := b.GetDeployments("shop")
+	if err != nil || len(got) != 1 || got[0].Name != "from-prod" {
+		t.Fatalf("expected prod's deployments after switching, got %+v (err=%v)", got, err)
+	}
+}
+
+func TestGetResourceYAML_ReturnsLiveManifest(t *testing.T) {
+	for kind, want := range map[string]string{
+		"pod": "kind: Pod", "deployment": "kind: Deployment", "statefulset": "kind: StatefulSet",
+		"job": "kind: Job", "cronjob": "kind: CronJob",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				canonical, _ := canonicalKind(kind)
+				gvk := ""
+				for candidate := range scheme.Scheme.AllKnownTypes() {
+					if candidate.Kind == canonical && candidate.Version == "v1" {
+						gvk = candidate.GroupVersion().String()
+					}
+				}
+				fmt.Fprintf(w, `{"kind":%q,"apiVersion":%q,"metadata":{"name":"x","namespace":"shop","labels":{"team":"payments"},"managedFields":[{"manager":"kubectl"}]}}`, canonical, gvk)
+			})
+			b := newBridgeFor(t, apiContext{"a", api})
+			got, err := b.GetResourceYAML(kind, "shop", "x")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, fragment := range []string{want, "apiVersion: ", "team: payments"} {
+				if !strings.Contains(got, fragment) {
+					t.Errorf("expected %q in manifest:\n%s", fragment, got)
+				}
+			}
+			if strings.Contains(got, "managedFields") {
+				t.Error("managedFields should be stripped")
+			}
+		})
+	}
+}
+
+func TestGetResourceMetadata_ReturnsRealSelector(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":"api","labels":{"team":"payments"}},"spec":{"selector":{"matchLabels":{"run":"checkout"}}}}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	got, err := b.GetResourceMetadata("Deployment", "shop", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Selector != "run=checkout" || got.Labels["team"] != "payments" || got.Annotations == nil {
+		t.Errorf("unexpected metadata: %+v", got)
+	}
+}
+
+func TestGetResourceEvents_FiltersAndSortsNewestFirst(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	event := func(reason string, age time.Duration) string {
+		return fmt.Sprintf(`{"metadata":{"name":%q},"type":"Warning","reason":%q,"message":"m","count":3,"lastTimestamp":%q,"source":{"component":"kubelet"}}`,
+			reason, reason, metav1.NewTime(now.Add(-age)).Format(time.RFC3339))
+	}
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"kind":"EventList","apiVersion":"v1","items":[%s,%s]}`, event("Older", time.Hour), event("Newer", time.Minute))
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+
+	got, err := b.GetResourceEvents("pods", "shop", "api-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Reason != "Newer" || got[0].Count != 3 || got[0].Source != "kubelet" {
+		t.Fatalf("unexpected events: %+v", got)
+	}
+	req := api.find(http.MethodGet, "/api/v1/namespaces/shop/events")
+	if req == nil || !strings.Contains(req.Query, "involvedObject.name%3Dapi-1") || !strings.Contains(req.Query, "involvedObject.kind%3DPod") {
+		t.Errorf("expected events filtered to the pod, got %+v", req)
+	}
+}

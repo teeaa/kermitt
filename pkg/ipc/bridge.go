@@ -352,11 +352,10 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 		return NewAppError(ErrCodeInvalidRequest, "Context name cannot be empty", "", false)
 	}
 
-	if b.workloadCache != nil {
-		b.workloadCache.Clear()
-	}
-
 	if b.clientManager == nil {
+		if b.workloadCache != nil {
+			b.workloadCache.Clear()
+		}
 		b.mu.Lock()
 		b.activeContext = contextName
 		b.mu.Unlock()
@@ -368,6 +367,12 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 	if err := b.clientManager.SwitchContext(contextName); err != nil {
 		slog.Error("SwitchContext failed", "context", contextName, "error", err)
 		return NewAppError(ErrCodeContextNotFound, fmt.Sprintf("Failed to switch context to %q", contextName), err.Error(), false)
+	}
+
+	// Flush only once the new clientset is live. Requests still in flight against the previous
+	// cluster hold an older cache generation, so their results are discarded rather than cached.
+	if b.workloadCache != nil {
+		b.workloadCache.Clear()
 	}
 
 	// Notice: Log streams are preserved across context switches so dedicated
@@ -470,6 +475,7 @@ func (b *KubeBridge) GetNamespaces() ([]Namespace, error) {
 		slog.Info("GetNamespaces returned", "count", 0, "namespaces", []string{})
 		return make([]Namespace, 0), nil
 	}
+	cacheGen := b.workloadCache.Generation()
 	clientset, err := b.clientManager.GetClientset()
 	if err != nil {
 		slog.Warn("GetNamespaces: unable to acquire Clientset; falling back to context namespace", "context", activeCtx, "error", err)
@@ -521,9 +527,7 @@ func (b *KubeBridge) GetNamespaces() ([]Namespace, error) {
 		return namespaces[i].Name < namespaces[j].Name
 	})
 
-	if b.workloadCache != nil {
-		b.workloadCache.SetNamespaces(namespaces)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetNamespaces(namespaces) })
 
 	names := make([]string, 0, len(namespaces))
 	for _, ns := range namespaces {
@@ -717,10 +721,12 @@ func (b *KubeBridge) GetContainerDetails(namespace, podName string) ([]Container
 	total := len(pod.Spec.Containers) + len(pod.Spec.InitContainers)
 	details := make([]ContainerDetail, 0, total)
 
-	mapContainer := func(name, image string) ContainerDetail {
+	mapContainer := func(c corev1.Container) ContainerDetail {
+		name := c.Name
 		detail := ContainerDetail{
 			Name:  name,
-			Image: image,
+			Image: c.Image,
+			Ports: formatContainerPorts(c.Ports),
 		}
 		if cs, ok := statusMap[name]; ok {
 			detail.Ready = cs.Ready
@@ -773,10 +779,10 @@ func (b *KubeBridge) GetContainerDetails(namespace, podName string) ([]Container
 	}
 
 	for _, c := range pod.Spec.Containers {
-		details = append(details, mapContainer(c.Name, c.Image))
+		details = append(details, mapContainer(c))
 	}
 	for _, ic := range pod.Spec.InitContainers {
-		details = append(details, mapContainer(ic.Name, ic.Image))
+		details = append(details, mapContainer(ic))
 	}
 
 	containerNames := make([]string, 0, len(details))
@@ -1153,8 +1159,8 @@ func (b *KubeBridge) DeletePod(namespace, podName string, gracePeriodSeconds *in
 	return nil
 }
 
-// RestartPod restarts a pod by initiating standard deletion, prompting managing controllers to recreate it.
-// RestartPod restarts a pod using the given context.
+// RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
+// Pods without a controller are refused, because nothing would recreate them.
 func (b *KubeBridge) RestartPod(namespace, podName string) error {
 	slog.Info("RestartPod called", "namespace", namespace, "pod", podName)
 	ctx := b.getContext()
@@ -1174,6 +1180,9 @@ func (b *KubeBridge) RestartPod(namespace, podName string) error {
 	err = kube.RestartPod(timeoutCtx, clientset, namespace, podName)
 	if err != nil {
 		slog.Error("RestartPod failed", "namespace", namespace, "podName", podName, "error", err)
+		if errors.Is(err, kube.ErrPodNotManaged) {
+			return NewAppError(ErrCodeInvalidRequest, fmt.Sprintf("pod %s/%s has no controller to recreate it; use Delete Pod if you want to remove it", namespace, podName), err.Error(), false)
+		}
 		return NewAppError(ErrCodeInternalError, fmt.Sprintf("failed to restart pod %s/%s", namespace, podName), err.Error(), false)
 	}
 	slog.Info("RestartPod returned", "namespace", namespace, "pod", podName)

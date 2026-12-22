@@ -128,6 +128,7 @@ interface ConfigMapsSecretsViewProps {
   activeContext?: string;
   onToast: (msg: string, type?: "info" | "success" | "warning" | "error") => void;
   onCountsChange?: () => void;
+  mutationsDisabled?: boolean;
 }
 
 export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
@@ -135,6 +136,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
   activeContext = "current",
   onToast,
   onCountsChange,
+  mutationsDisabled = false,
 }) => {
   const [activeTab, setActiveTab] = useState<"configmaps" | "secrets">("configmaps");
   const [searchTerm, setSearchTerm] = useState("");
@@ -244,7 +246,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
   };
 
   const handleDeleteConfirm = async () => {
-    if (!deleteConfirmTarget) return;
+    if (!deleteConfirmTarget || mutationsDisabled) return;
     setIsDeleting(true);
     const { kind, item } = deleteConfirmTarget;
 
@@ -849,6 +851,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
             })
           }
           onToast={onToast}
+          mutationsDisabled={mutationsDisabled}
         />
       )}
 

@@ -70,6 +70,11 @@ export interface ContainerDetail {
     "ready": boolean;
     "restartCount": number;
     "state": ContainerState;
+
+    /**
+     * Ports lists declared container ports, e.g. "8080/TCP (http)".
+     */
+    "ports": string[] | null;
 }
 
 /**
@@ -345,6 +350,35 @@ export interface PodSummary {
     "memoryUsage"?: string;
     "memoryLimit"?: string;
     "memoryRequest"?: string;
+}
+
+/**
+ * ResourceEvent is a Kubernetes event recorded against a single resource.
+ */
+export interface ResourceEvent {
+    /**
+     * "Normal" or "Warning"
+     */
+    "type": string;
+    "reason": string;
+    "message": string;
+    "count": number;
+    "source": string;
+    "age": string;
+    "lastSeen": string;
+}
+
+/**
+ * ResourceMetadata carries the live labels, annotations, and pod selector of a resource.
+ */
+export interface ResourceMetadata {
+    "labels": { [_ in string]?: string } | null;
+    "annotations": { [_ in string]?: string } | null;
+
+    /**
+     * Selector is the formatted pod selector for workloads that have one, e.g. "app=api,tier=web".
+     */
+    "selector": string;
 }
 
 /**

@@ -74,6 +74,13 @@ export function DeleteSecret($namespace: string, name: string): $CancellableProm
 }
 
 /**
+ * DeleteWorkload deletes a Deployment, StatefulSet, Job, or CronJob and its dependents.
+ */
+export function DeleteWorkload($namespace: string, kind: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(2522453619, $namespace, kind, name);
+}
+
+/**
  * ExecResize pushes new columns and rows dimensions to the active terminal size queue.
  */
 export function ExecResize(sessionID: string, cols: number, rows: number): $CancellablePromise<void> {
@@ -255,7 +262,21 @@ export function GetPods($namespace: string): $CancellablePromise<$models.PodSumm
 }
 
 /**
- * GetResourceYAML fetches live resource YAML manifest.
+ * GetResourceEvents returns the events recorded against a resource, newest first.
+ * An empty list is normal: the API server only retains events for a limited time (1 hour by default).
+ */
+export function GetResourceEvents(kind: string, $namespace: string, name: string): $CancellablePromise<$models.ResourceEvent[] | null> {
+    return $Call.ByID(4163808514, kind, $namespace, name);
+}
+
+/**
+ * GetResourceMetadata returns the live labels, annotations, and pod selector of a resource.
+ */
+export function GetResourceMetadata(kind: string, $namespace: string, name: string): $CancellablePromise<$models.ResourceMetadata> {
+    return $Call.ByID(1522952122, kind, $namespace, name);
+}
+
+/**
  * GetResourceYAML fetches the live Kubernetes resource and marshals it to YAML.
  */
 export function GetResourceYAML(kind: string, $namespace: string, name: string): $CancellablePromise<string> {
@@ -330,11 +351,32 @@ export function RerunJob($namespace: string, jobName: string): $CancellablePromi
 }
 
 /**
- * RestartPod restarts a pod by initiating standard deletion, prompting managing controllers to recreate it.
- * RestartPod restarts a pod using the given context.
+ * RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
+ * Pods without a controller are refused, because nothing would recreate them.
  */
 export function RestartPod($namespace: string, podName: string): $CancellablePromise<void> {
     return $Call.ByID(2045186923, $namespace, podName);
+}
+
+/**
+ * RestartRollout triggers a rolling restart of a Deployment or StatefulSet.
+ */
+export function RestartRollout($namespace: string, kind: string, name: string): $CancellablePromise<void> {
+    return $Call.ByID(3039862413, $namespace, kind, name);
+}
+
+/**
+ * ScaleWorkload sets the replica count of a Deployment or StatefulSet.
+ */
+export function ScaleWorkload($namespace: string, kind: string, name: string, replicas: number): $CancellablePromise<void> {
+    return $Call.ByID(529385844, $namespace, kind, name, replicas);
+}
+
+/**
+ * SetCronJobSuspend suspends or resumes a CronJob's schedule.
+ */
+export function SetCronJobSuspend($namespace: string, name: string, suspend: boolean): $CancellablePromise<void> {
+    return $Call.ByID(1422828590, $namespace, name, suspend);
 }
 
 /**

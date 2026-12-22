@@ -37,6 +37,8 @@ export type {
     NodeSummary,
     PodFileEntry,
     PodSummary,
+    ResourceEvent,
+    ResourceMetadata,
     SecretSummary,
     ServiceSummary,
     StatefulSetSummary

@@ -2,12 +2,14 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestDeletePod(t *testing.T) {
@@ -48,24 +50,51 @@ func TestDeletePod_Validation(t *testing.T) {
 	}
 }
 
-func TestRestartPod(t *testing.T) {
+func TestRestartPod_DeletesManagedPodGracefully(t *testing.T) {
 	ctx := context.Background()
+	isController := true
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "nginx-pod",
+			Name:      "db-0",
 			Namespace: "prod",
+			UID:       "uid-1",
+			OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "db", UID: "uid-sts", Controller: &isController},
+			},
 		},
 	}
 	clientset := fake.NewSimpleClientset(pod)
 
-	err := RestartPod(ctx, clientset, "prod", "nginx-pod")
-	if err != nil {
+	if err := RestartPod(ctx, clientset, "prod", "db-0"); err != nil {
 		t.Fatalf("expected RestartPod to succeed, got: %v", err)
 	}
 
-	_, err = clientset.CoreV1().Pods("prod").Get(ctx, "nginx-pod", metav1.GetOptions{})
-	if err == nil {
-		t.Fatalf("expected pod to be deleted for restart, but it still exists")
+	var opts *metav1.DeleteOptions
+	for _, action := range clientset.Actions() {
+		if del, ok := action.(k8stesting.DeleteActionImpl); ok {
+			opts = &del.DeleteOptions
+		}
+	}
+	if opts == nil {
+		t.Fatal("expected the managed pod to be deleted")
+	}
+	if opts.GracePeriodSeconds != nil {
+		t.Errorf("restart must use the pod's own grace period, got override %d", *opts.GracePeriodSeconds)
+	}
+	if opts.Preconditions == nil || opts.Preconditions.UID == nil || *opts.Preconditions.UID != "uid-1" {
+		t.Errorf("expected delete to be pinned to the inspected pod UID, got %+v", opts.Preconditions)
+	}
+}
+
+func TestRestartPod_RefusesUnmanagedPod(t *testing.T) {
+	ctx := context.Background()
+	clientset := fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "debug", Namespace: "prod"}})
+
+	if err := RestartPod(ctx, clientset, "prod", "debug"); !errors.Is(err, ErrPodNotManaged) {
+		t.Fatalf("expected ErrPodNotManaged, got: %v", err)
+	}
+	if _, err := clientset.CoreV1().Pods("prod").Get(ctx, "debug", metav1.GetOptions{}); err != nil {
+		t.Fatalf("unmanaged pod must survive a refused restart, got: %v", err)
 	}
 }
 

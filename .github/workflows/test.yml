@@ -1,0 +1,68 @@
+name: Tests
+
+# Don't add `paths` filters here: a required check that never starts blocks the PR forever.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+# The job names below are what the branch ruleset on `main` requires. Renaming one means updating the ruleset.
+jobs:
+  backend:
+    name: Backend tests
+    # Same platform as the macOS release build, so Wails needs no extra system packages.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # main.go embeds frontend/dist, which is gitignored; the package won't compile without a file in it.
+      - name: Create placeholder frontend assets
+        run: |
+          mkdir -p frontend/dist
+          touch frontend/dist/index.html
+
+      - name: Run Go tests
+        run: go test ./...
+
+  frontend:
+    name: Frontend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check and build
+        run: npm run build
+
+      # Does nothing until package.json has a "test" script.
+      - name: Run frontend tests
+        run: npm test --if-present

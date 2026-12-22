@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { HistoryInput } from "../Common/HistoryInput";
 import {
   Boxes,
@@ -28,6 +28,7 @@ import { ScaleReplicasModal } from "../Common/ScaleReplicasModal";
 import { ConfirmDialog } from "../Common/ConfirmDialog";
 import { kubeApi } from "../../services/kubeApi";
 import { reportApiError } from "../../hooks/useNotificationStore";
+import { useWorkloadRefresh } from "../../hooks/useWorkloadRefresh";
 import { useTableDensity } from "../../context/TableDensityContext";
 
 export interface DeploymentItem {
@@ -156,37 +157,46 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
   const [deploymentsList, setDeploymentsList] = useState<DeploymentItem[]>([]);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    const fetchDeployments = async () => {
-      setLoading(true);
+  // Sequence number of the latest list request; older responses are ignored
+  const fetchSeqRef = useRef(0);
+
+  const fetchDeployments = useCallback(
+    async (silent = false) => {
+      const seq = ++fetchSeqRef.current;
+      if (!silent) setLoading(true);
       try {
         const data = await kubeApi.getDeployments(activeNamespace);
-        if (active) {
-          setDeploymentsList(
-            (data || []).map((d) => ({
-              ...d,
-              status: (d.status as "Ready" | "Progressing" | "Degraded") || "Ready",
-            }))
-          );
-        }
+        if (seq !== fetchSeqRef.current) return;
+        setDeploymentsList(
+          (data || []).map((d) => ({
+            ...d,
+            status: (d.status as "Ready" | "Progressing" | "Degraded") || "Ready",
+          }))
+        );
       } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
         console.error("[DEPLOYMENTS] Failed to fetch deployments:", err);
-        if (active) {
+        // A failed background refresh keeps the last known rows on screen
+        if (!silent) {
           setDeploymentsList([]);
           reportApiError(err, "deployments", activeNamespace);
         }
       } finally {
-        if (active) {
-          setLoading(false);
-        }
+        // Always clear: a silent refresh may have superseded the request that set it
+        if (seq === fetchSeqRef.current) setLoading(false);
       }
-    };
+    },
+    [activeNamespace]
+  );
+
+  useEffect(() => {
     fetchDeployments();
     return () => {
-      active = false;
+      fetchSeqRef.current++;
     };
-  }, [activeNamespace]);
+  }, [fetchDeployments]);
+
+  useWorkloadRefresh(() => fetchDeployments(true));
 
   // Context menu state
   const [rowContextMenu, setRowContextMenu] = useState<{
@@ -224,6 +234,47 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
     item: null,
   });
 
+  const [isConfirmSubmitting, setIsConfirmSubmitting] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+
+  const closeConfirmDialog = () => {
+    setConfirmDialog({ isOpen: false, type: "restart", item: null });
+    setConfirmError(null);
+  };
+
+  const handleScale = async (item: DeploymentItem, replicas: number) => {
+    try {
+      await kubeApi.scaleWorkload(item.namespace, "Deployment", item.name, replicas);
+      onToast(`Scaled deployment "${item.name}" to ${replicas} replicas.`);
+    } catch (err: any) {
+      reportApiError(err, "scale deployment", item.namespace);
+      onToast(`Failed to scale deployment "${item.name}": ${err?.message || err}`);
+    }
+    await fetchDeployments(true);
+  };
+
+  const handleConfirmAction = async () => {
+    const { item, type } = confirmDialog;
+    if (!item) return;
+    setIsConfirmSubmitting(true);
+    setConfirmError(null);
+    try {
+      if (type === "restart") {
+        await kubeApi.restartRollout(item.namespace, "Deployment", item.name);
+        onToast(`Rollout restart triggered for "${item.name}".`);
+      } else {
+        await kubeApi.deleteWorkload(item.namespace, "Deployment", item.name);
+        onToast(`Deployment "${item.name}" deleted.`);
+      }
+      closeConfirmDialog();
+    } catch (err: any) {
+      setConfirmError(err?.message || String(err));
+    } finally {
+      setIsConfirmSubmitting(false);
+    }
+    await fetchDeployments(true);
+  };
+
   const {
     columns: allColumns,
     visibleColumns,
@@ -253,6 +304,15 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
     setCopiedItem(text);
     onToast(`Copied ${label} "${text}" to clipboard.`);
     setTimeout(() => setCopiedItem(null), 1500);
+  };
+
+  const handleCopySelector = async (dep: DeploymentItem) => {
+    try {
+      const { selector } = await kubeApi.getResourceMetadata("Deployment", dep.namespace, dep.name);
+      handleCopy(selector, "selector labels");
+    } catch (err: any) {
+      onToast(`Could not read selector for "${dep.name}": ${err?.message || err}`);
+    }
   };
 
   // Row right-click context menu handler (never opens row details or log drawer)
@@ -749,9 +809,7 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
           setDetailsModal({ isOpen: true, item: dep, tab: "events" })
         }
         onCopyName={(dep) => handleCopy(dep.name, "deployment name")}
-        onCopySelector={(dep) =>
-          handleCopy(`app=${dep.name.split("-")[0]}`, "selector labels")
-        }
+        onCopySelector={handleCopySelector}
         onRestartRollout={(dep) =>
           setConfirmDialog({ isOpen: true, type: "restart", item: dep })
         }
@@ -777,22 +835,7 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
         <ScaleReplicasModal
           isOpen={scaleModal.isOpen}
           onClose={() => setScaleModal({ isOpen: false, item: null })}
-          onScale={(newReplicas) => {
-            if (!scaleModal.item) return;
-            const targetName = scaleModal.item.name;
-            setDeploymentsList((prev) =>
-              prev.map((d) =>
-                d.name === targetName
-                  ? {
-                      ...d,
-                      totalReplicas: newReplicas,
-                      ready: `${d.readyReplicas}/${newReplicas}`,
-                    }
-                  : d
-              )
-            );
-            onToast(`Scaled deployment "${targetName}" to ${newReplicas} replicas.`);
-          }}
+          onScale={(newReplicas) => scaleModal.item && handleScale(scaleModal.item, newReplicas)}
           itemName={scaleModal.item.name}
           resourceType="deployment"
           namespace={scaleModal.item.namespace}
@@ -805,18 +848,10 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
       {confirmDialog.item && (
         <ConfirmDialog
           isOpen={confirmDialog.isOpen}
-          onClose={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
-          onConfirm={() => {
-            if (!confirmDialog.item) return;
-            const targetName = confirmDialog.item.name;
-            if (confirmDialog.type === "restart") {
-              onToast(`Rollout restart triggered for "${targetName}".`);
-            } else if (confirmDialog.type === "delete") {
-              setDeploymentsList((prev) => prev.filter((d) => d.name !== targetName));
-              onToast(`Deployment "${targetName}" deleted.`);
-            }
-            setConfirmDialog({ isOpen: false, type: "restart", item: null });
-          }}
+          onClose={closeConfirmDialog}
+          onConfirm={handleConfirmAction}
+          isSubmitting={isConfirmSubmitting}
+          errorMessage={confirmError}
           title={
             confirmDialog.type === "restart"
               ? "Restart Deployment Rollout"

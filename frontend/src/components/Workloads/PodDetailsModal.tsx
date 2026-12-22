@@ -11,11 +11,16 @@ import {
   Network,
   Activity,
   FileCode,
-  AlertTriangle,
-  Info,
 } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
+import {
+  LiveContent,
+  ResourceEventList,
+  useResourceEvents,
+  useResourceMetadata,
+  useResourceYaml,
+} from "../Common/ResourceInspector";
 
 interface PodDetailsModalProps {
   pod: ipc.PodSummary | null;
@@ -70,6 +75,13 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
+  const namespace = pod?.namespace ?? "";
+  const name = pod?.name ?? "";
+  const canLoad = isOpen && !!pod;
+  const yaml = useResourceYaml(canLoad && activeTab === "yaml", "Pod", namespace, name);
+  const metadata = useResourceMetadata(canLoad && activeTab === "metadata", "Pod", namespace, name);
+  const events = useResourceEvents(canLoad && activeTab === "events", "Pod", namespace, name);
+
   if (!isOpen || !pod) return null;
 
   const handleCopy = (text: string, key: string) => {
@@ -77,56 +89,6 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1500);
   };
-
-  const isFailed =
-    pod.status === "CrashLoopBackOff" ||
-    pod.status === "Failed" ||
-    pod.restartCount > 0;
-
-  const generatedYaml = `apiVersion: v1
-kind: Pod
-metadata:
-  name: ${pod.name}
-  namespace: ${pod.namespace}
-  uid: 4b68e9f2-${pod.name.slice(0, 8)}-48cf-9a1b-3ef1a95b9c1d
-  resourceVersion: "3948571"
-  creationTimestamp: "${new Date(Date.now() - 3600000).toISOString()}"
-  labels:
-    app.kubernetes.io/name: ${pod.name.split("-")[0]}
-    app.kubernetes.io/instance: ${pod.namespace}-primary
-    pod-template-hash: "${pod.name.split("-")[1] || "75d69b9b5f"}"
-spec:
-  nodeName: ${pod.nodeName || "worker-pool-node-01"}
-  dnsPolicy: ClusterFirst
-  restartPolicy: Always
-  containers:
-${(containers.length > 0
-  ? containers
-  : pod.containers && pod.containers.length > 0
-  ? pod.containers.map((name) => ({ name, image: `registry.k8s.io/${name}:v1` }))
-  : [{ name: pod.name, image: `registry.k8s.io/${pod.name}:v1` }])
-  .map(
-    (c) => `  - name: ${c.name}
-    image: ${c.image || "registry.k8s.io/" + c.name + ":v1"}
-    imagePullPolicy: IfNotPresent
-    ports:
-    - containerPort: 8080
-      name: http
-      protocol: TCP
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: 500m
-        memory: 512Mi`
-  )
-  .join("\n")}
-status:
-  phase: ${pod.status}
-  podIP: ${pod.ip || "10.244.1.42"}
-  hostIP: 192.168.1.104
-  qosClass: Burstable`;
 
   return (
     <div
@@ -251,7 +213,9 @@ status:
                   >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center space-x-2">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                        <span
+                          className={`w-2 h-2 rounded-full ${c.ready ? "bg-emerald-400" : "bg-amber-400"}`}
+                        />
                         <span className="font-mono font-semibold text-slate-200">
                           {c.name}
                         </span>
@@ -290,12 +254,14 @@ status:
                       <div className="bg-slate-900/80 p-2 rounded border border-slate-800">
                         <span className="text-slate-500 text-[10px] block">State</span>
                         <span className="text-slate-200">
-                          {c.state?.status || "Running"}
+                          {c.state?.status || "unknown"}
                         </span>
                       </div>
                       <div className="bg-slate-900/80 p-2 rounded border border-slate-800">
                         <span className="text-slate-500 text-[10px] block">Ports</span>
-                        <span className="text-slate-200">8080/TCP, 9090/TCP</span>
+                        <span className="text-slate-200 break-words">
+                          {c.ports && c.ports.length > 0 ? c.ports.join(", ") : "None declared"}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -305,49 +271,54 @@ status:
           )}
 
           {activeTab === "metadata" && (
-            <div className="space-y-3">
-              <div>
-                <h3 className="text-xs font-semibold text-slate-300 mb-1.5 flex items-center space-x-1">
-                  <Tag className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Kubernetes Labels</span>
-                </h3>
-                <div className="flex flex-wrap gap-1.5">
-                  <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded font-mono text-[11px] text-slate-300">
-                    app.kubernetes.io/name={pod.name.split("-")[0]}
-                  </span>
-                  <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded font-mono text-[11px] text-slate-300">
-                    app.kubernetes.io/instance=kermit-prod
-                  </span>
-                  <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded font-mono text-[11px] text-slate-300">
-                    pod-template-hash={pod.name.split("-")[1] || "75d69b9b5f"}
-                  </span>
-                  <span className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded font-mono text-[11px] text-slate-300">
-                    version=v1.24.0
-                  </span>
-                </div>
-              </div>
+            <LiveContent state={metadata} label="metadata">
+              {(meta) => {
+                const labels = Object.entries(meta.labels || {});
+                const annotations = Object.entries(meta.annotations || {});
+                return (
+                  <div className="space-y-3">
+                    <div>
+                      <h3 className="text-xs font-semibold text-slate-300 mb-1.5 flex items-center space-x-1">
+                        <Tag className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>Kubernetes Labels</span>
+                      </h3>
+                      <div className="flex flex-wrap gap-1.5">
+                        {labels.length === 0 && <span className="text-slate-500">No labels</span>}
+                        {labels.map(([key, value]) => (
+                          <span
+                            key={key}
+                            className="px-2 py-0.5 bg-slate-950 border border-slate-800 rounded font-mono text-[11px] text-slate-300 break-all"
+                          >
+                            {key}={value}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
 
-              <div className="pt-2 border-t border-slate-800">
-                <h3 className="text-xs font-semibold text-slate-300 mb-1.5 flex items-center space-x-1">
-                  <Key className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Annotations</span>
-                </h3>
-                <div className="space-y-1 font-mono text-[11px]">
-                  <div className="bg-slate-950 p-2 rounded border border-slate-800 flex justify-between">
-                    <span className="text-slate-500 truncate mr-2">
-                      kubectl.kubernetes.io/restartedAt
-                    </span>
-                    <span className="text-slate-300">2026-09-02T18:30:00Z</span>
+                    <div className="pt-2 border-t border-slate-800">
+                      <h3 className="text-xs font-semibold text-slate-300 mb-1.5 flex items-center space-x-1">
+                        <Key className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Annotations</span>
+                      </h3>
+                      <div className="space-y-1 font-mono text-[11px]">
+                        {annotations.length === 0 && (
+                          <span className="text-slate-500 font-sans text-xs">No annotations</span>
+                        )}
+                        {annotations.map(([key, value]) => (
+                          <div
+                            key={key}
+                            className="bg-slate-950 p-2 rounded border border-slate-800 flex justify-between"
+                          >
+                            <span className="text-slate-500 mr-2 break-all">{key}</span>
+                            <span className="text-slate-300 text-right break-all">{value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   </div>
-                  <div className="bg-slate-950 p-2 rounded border border-slate-800 flex justify-between">
-                    <span className="text-slate-500 truncate mr-2">
-                      prometheus.io/scrape
-                    </span>
-                    <span className="text-emerald-400">true</span>
-                  </div>
-                </div>
-              </div>
-            </div>
+                );
+              }}
+            </LiveContent>
           )}
 
           {activeTab === "resources" && (
@@ -380,106 +351,46 @@ status:
                 <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
                   <div>
                     <span className="text-slate-400 block">CPU Request / Limit:</span>
-                    <span className="text-cyan-300 font-semibold">100m / 500m</span>
+                    <span className="text-cyan-300 font-semibold">{pod.cpuRequest || "not set"} / {pod.cpuLimit || "not set"}</span>
                   </div>
                   <div>
                     <span className="text-slate-400 block">Memory Request / Limit:</span>
-                    <span className="text-cyan-300 font-semibold">128Mi / 512Mi</span>
+                    <span className="text-cyan-300 font-semibold">{pod.memoryRequest || "not set"} / {pod.memoryLimit || "not set"}</span>
                   </div>
                 </div>
               </div>
             </div>
           )}
 
-          {activeTab === "events" && (
-            <div className="space-y-2 font-mono text-[11px]">
-              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800 flex items-start space-x-2.5">
-                <div className="w-5 h-5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <Info className="w-3 h-3" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                    <span className="text-emerald-400 font-semibold">Normal • Scheduled</span>
-                    <span>18m ago</span>
-                  </div>
-                  <p className="text-slate-200 mt-0.5">
-                    Successfully assigned {pod.namespace}/{pod.name} to {pod.nodeName || "worker-pool-node-01"}
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800 flex items-start space-x-2.5">
-                <div className="w-5 h-5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <Info className="w-3 h-3" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                    <span className="text-emerald-400 font-semibold">Normal • Pulled</span>
-                    <span>17m ago</span>
-                  </div>
-                  <p className="text-slate-200 mt-0.5">
-                    Container image &quot;registry.k8s.io/{pod.name.split("-")[0]}:v1.24.0&quot; already present on machine
-                  </p>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-950 rounded-lg border border-slate-800 flex items-start space-x-2.5">
-                <div className="w-5 h-5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0 mt-0.5">
-                  <Info className="w-3 h-3" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                    <span className="text-emerald-400 font-semibold">Normal • Started</span>
-                    <span>16m ago</span>
-                  </div>
-                  <p className="text-slate-200 mt-0.5">
-                    Started container &quot;app&quot;
-                  </p>
-                </div>
-              </div>
-
-              {isFailed && (
-                <div className="p-3 bg-rose-950/40 rounded-lg border border-rose-900/60 flex items-start space-x-2.5">
-                  <div className="w-5 h-5 rounded bg-rose-500/20 text-rose-400 border border-rose-500/30 flex items-center justify-center flex-shrink-0 mt-0.5">
-                    <AlertTriangle className="w-3 h-3" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                      <span className="text-rose-400 font-semibold">Warning • BackOff</span>
-                      <span>2m ago (x{pod.restartCount} over 15m)</span>
-                    </div>
-                    <p className="text-rose-300 mt-0.5">
-                      Back-off 5m0s restarting failed container=app pod={pod.name}_{pod.namespace}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          {activeTab === "events" && <ResourceEventList state={events} />}
 
           {activeTab === "yaml" && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => handleCopy(generatedYaml, "yaml")}
-                className="absolute right-3 top-3 p-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors flex items-center space-x-1 text-[11px]"
-              >
-                {copiedKey === "yaml" ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Copied!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy YAML</span>
-                  </>
-                )}
-              </button>
-              <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 overflow-x-auto leading-relaxed">
-                {generatedYaml}
-              </pre>
-            </div>
+            <LiveContent state={yaml} label="manifest">
+              {(content) => (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(content, "yaml")}
+                    className="absolute right-3 top-3 p-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors flex items-center space-x-1 text-[11px]"
+                  >
+                    {copiedKey === "yaml" ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy YAML</span>
+                      </>
+                    )}
+                  </button>
+                  <pre className="p-4 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300 overflow-x-auto leading-relaxed">
+                    {content}
+                  </pre>
+                </div>
+              )}
+            </LiveContent>
           )}
         </div>
 

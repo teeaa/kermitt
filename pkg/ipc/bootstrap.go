@@ -26,7 +26,13 @@ import (
 
 // WorkloadCache caches auxiliary workloads and counts in memory.
 type WorkloadCache struct {
+	// genMu guards generation. It is held across IfCurrent stores so that a flush can never
+	// interleave with a write that belongs to the previous generation.
+	genMu      sync.RWMutex
+	generation uint64
+
 	mu                  sync.RWMutex
+	workloadsUpdatedAt  map[string]time.Time
 	deployments         map[string][]DeploymentSummary
 	statefulSets        map[string][]StatefulSetSummary
 	jobs                map[string][]JobSummary
@@ -42,6 +48,8 @@ type WorkloadCache struct {
 // NewWorkloadCache initializes a clean WorkloadCache instance.
 func NewWorkloadCache() *WorkloadCache {
 	return &WorkloadCache{
+		workloadsUpdatedAt: make(map[string]time.Time),
+
 		deployments:  make(map[string][]DeploymentSummary),
 		statefulSets: make(map[string][]StatefulSetSummary),
 		jobs:         make(map[string][]JobSummary),
@@ -54,8 +62,13 @@ func NewWorkloadCache() *WorkloadCache {
 
 // Clear flushes all cached workloads (e.g. upon context switch).
 func (c *WorkloadCache) Clear() {
+	c.genMu.Lock()
+	defer c.genMu.Unlock()
+	c.generation++
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.workloadsUpdatedAt = make(map[string]time.Time)
 	c.deployments = make(map[string][]DeploymentSummary)
 	c.statefulSets = make(map[string][]StatefulSetSummary)
 	c.jobs = make(map[string][]JobSummary)
@@ -68,56 +81,123 @@ func (c *WorkloadCache) Clear() {
 	c.counts = make(map[string]int)
 }
 
+// InvalidateWorkloads drops cached workload lists after a mutation so the next read is live.
+func (c *WorkloadCache) InvalidateWorkloads() {
+	if c == nil {
+		return
+	}
+	c.genMu.Lock()
+	defer c.genMu.Unlock()
+	c.generation++
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.workloadsUpdatedAt = make(map[string]time.Time)
+	c.deployments = make(map[string][]DeploymentSummary)
+	c.statefulSets = make(map[string][]StatefulSetSummary)
+	c.jobs = make(map[string][]JobSummary)
+	c.cronJobs = make(map[string][]CronJobSummary)
+}
+
+// Generation identifies the current cache epoch. Capture it before querying the cluster and pass
+// it to IfCurrent when storing the result.
+func (c *WorkloadCache) Generation() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.genMu.RLock()
+	defer c.genMu.RUnlock()
+	return c.generation
+}
+
+// IfCurrent runs store only if the cache has not been flushed since generation was captured. This
+// stops a slow response from a previous context (or from before a mutation) being cached as current.
+// It reports whether store ran.
+func (c *WorkloadCache) IfCurrent(generation uint64, store func()) bool {
+	if c == nil {
+		return false
+	}
+	c.genMu.RLock()
+	defer c.genMu.RUnlock()
+	if c.generation != generation {
+		return false
+	}
+	store()
+	return true
+}
+
+// isFreshLocked reports whether a workload entry was stored within workloadCacheTTL.
+// Caller must hold c.mu.
+func (c *WorkloadCache) isFreshLocked(key string) bool {
+	return time.Since(c.workloadsUpdatedAt[key]) <= workloadCacheTTL
+}
+
 func (c *WorkloadCache) SetDeployments(ns string, items []DeploymentSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.deployments[ns] = items
+	c.workloadsUpdatedAt["deployments/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetDeployments(ns string) ([]DeploymentSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.deployments[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("deployments/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 func (c *WorkloadCache) SetStatefulSets(ns string, items []StatefulSetSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.statefulSets[ns] = items
+	c.workloadsUpdatedAt["statefulSets/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetStatefulSets(ns string) ([]StatefulSetSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.statefulSets[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("statefulSets/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 func (c *WorkloadCache) SetJobs(ns string, items []JobSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.jobs[ns] = items
+	c.workloadsUpdatedAt["jobs/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetJobs(ns string) ([]JobSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.jobs[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("jobs/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 func (c *WorkloadCache) SetCronJobs(ns string, items []CronJobSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cronJobs[ns] = items
+	c.workloadsUpdatedAt["cronJobs/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetCronJobs(ns string) ([]CronJobSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.cronJobs[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("cronJobs/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 func (c *WorkloadCache) SetNodes(items []NodeSummary) {
@@ -161,7 +241,12 @@ func (c *WorkloadCache) GetIngresses(ns string) ([]IngressSummary, bool) {
 	return items, ok
 }
 
-const namespaceCacheTTL = 3 * time.Second
+const (
+	namespaceCacheTTL = 3 * time.Second
+	// workloadCacheTTL keeps repeated reads cheap while letting rollouts, scaling, and job
+	// progress show up without a context switch.
+	workloadCacheTTL = 3 * time.Second
+)
 
 func (c *WorkloadCache) SetNamespaces(items []Namespace) {
 	c.mu.Lock()
@@ -454,6 +539,7 @@ func (b *Bootstrapper) loadAllContexts(activeContext string) {
 // loadAllNamespaces queries cluster namespaces, caches them, and emits k8s:namespaces:ready.
 func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Interface, activeNamespace string) {
 	slog.Info("loadAllNamespaces called", "activeNamespace", activeNamespace)
+	cacheGen := b.cache.Generation()
 	nsCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -493,7 +579,10 @@ func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Inte
 		sort.Slice(namespaceObjs, func(i, j int) bool {
 			return namespaceObjs[i].Name < namespaceObjs[j].Name
 		})
-		b.cache.SetNamespaces(namespaceObjs)
+		if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetNamespaces(namespaceObjs) }) {
+			slog.Info("loadAllNamespaces discarded: context changed while loading")
+			return
+		}
 	}
 
 	if b.emitter != nil {
@@ -505,6 +594,7 @@ func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Inte
 // loadAuxiliaryWorkloads queries deployments, statefulsets, jobs, cronjobs, nodes, and services/ingress concurrently.
 func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes.Interface, activeNamespace string) {
 	slog.Info("loadAuxiliaryWorkloads called", "namespace", activeNamespace)
+	cacheGen := b.cache.Generation()
 	workloadCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
@@ -541,7 +631,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			mu.Lock()
 			deployments = summaries
 			mu.Unlock()
-			b.cache.SetDeployments(activeNamespace, summaries)
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetDeployments(activeNamespace, summaries) })
 		}
 		return nil
 	})
@@ -561,7 +651,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			mu.Lock()
 			statefulSets = summaries
 			mu.Unlock()
-			b.cache.SetStatefulSets(activeNamespace, summaries)
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetStatefulSets(activeNamespace, summaries) })
 		}
 		return nil
 	})
@@ -581,7 +671,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			mu.Lock()
 			jobs = summaries
 			mu.Unlock()
-			b.cache.SetJobs(activeNamespace, summaries)
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetJobs(activeNamespace, summaries) })
 		}
 		return nil
 	})
@@ -601,7 +691,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			mu.Lock()
 			cronJobs = summaries
 			mu.Unlock()
-			b.cache.SetCronJobs(activeNamespace, summaries)
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetCronJobs(activeNamespace, summaries) })
 		}
 		return nil
 	})
@@ -621,7 +711,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			mu.Lock()
 			nodes = summaries
 			mu.Unlock()
-			b.cache.SetNodes(summaries)
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetNodes(summaries) })
 		}
 		return nil
 	})
@@ -641,7 +731,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			mu.Lock()
 			services = summaries
 			mu.Unlock()
-			b.cache.SetServices(activeNamespace, summaries)
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetServices(activeNamespace, summaries) })
 		}
 		return nil
 	})
@@ -660,7 +750,7 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			mu.Lock()
 			ingresses = summaries
 			mu.Unlock()
-			b.cache.SetIngresses(activeNamespace, summaries)
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetIngresses(activeNamespace, summaries) })
 		}
 		return nil
 	})
@@ -687,7 +777,10 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		"servicesIngressCount": len(services) + len(ingresses),
 	}
 
-	b.cache.SetCounts(countsMap)
+	if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetCounts(countsMap) }) {
+		slog.Info("loadAuxiliaryWorkloads discarded: context changed while loading", "namespace", activeNamespace)
+		return
+	}
 
 	if b.emitter != nil {
 		b.emitter(EventSidebarCountsUpdated, countsMap)

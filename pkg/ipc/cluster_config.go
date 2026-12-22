@@ -12,7 +12,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/yaml"
 )
 
 // ============================================================================
@@ -35,6 +34,7 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 		}
 	}
 
+	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
 	if b.clientManager == nil {
 		slog.Warn("GetNodes: client manager is nil")
@@ -108,9 +108,7 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 			Age:        FormatAge(n.CreationTimestamp.Time),
 		})
 	}
-	if b.workloadCache != nil {
-		b.workloadCache.SetNodes(res)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetNodes(res) })
 
 	names := make([]string, 0, len(res))
 	for _, n := range res {
@@ -145,6 +143,7 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 		}
 	}
 
+	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
 	if b.clientManager == nil {
 		slog.Warn("GetServices: client manager is nil")
@@ -222,9 +221,7 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 			Selector:   s.Spec.Selector,
 		})
 	}
-	if b.workloadCache != nil {
-		b.workloadCache.SetServices(ns, res)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetServices(ns, res) })
 
 	names := make([]string, 0, len(res))
 	for _, s := range res {
@@ -255,6 +252,7 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 		}
 	}
 
+	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
 	if b.clientManager == nil {
 		slog.Warn("GetIngresses: client manager is nil")
@@ -319,9 +317,7 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 			Age:       FormatAge(ing.CreationTimestamp.Time),
 		})
 	}
-	if b.workloadCache != nil {
-		b.workloadCache.SetIngresses(ns, res)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetIngresses(ns, res) })
 
 	names := make([]string, 0, len(res))
 	for _, ing := range res {
@@ -673,80 +669,4 @@ func (b *KubeBridge) DeleteSecret(namespace, name string) error {
 	}
 	slog.Info("DeleteSecret returned", "namespace", namespace, "name", name)
 	return nil
-}
-
-// GetResourceYAML fetches live resource YAML manifest.
-// GetResourceYAML fetches the live Kubernetes resource and marshals it to YAML.
-func (b *KubeBridge) GetResourceYAML(kind, namespace, name string) (string, error) {
-	slog.Info("GetResourceYAML called", "kind", kind, "namespace", namespace, "name", name)
-	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("GetResourceYAML failed: client manager not initialized", "kind", kind, "namespace", namespace, "name", name)
-		return "", NewAppError(ErrCodeInternalError, "Client manager not initialized", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
-	if err != nil {
-		slog.Error("GetResourceYAML failed: unable to acquire clientset", "kind", kind, "namespace", namespace, "name", name, "error", err)
-		return "", err
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	var obj interface{}
-	normalizedKind := strings.ToLower(strings.TrimSpace(kind))
-
-	switch normalizedKind {
-	case "node", "nodes":
-		n, err := clientset.CoreV1().Nodes().Get(timeoutCtx, name, metav1.GetOptions{})
-		if err != nil {
-			slog.Error("GetResourceYAML failed: get node failed", "name", name, "error", err)
-			return "", err
-		}
-		n.ManagedFields = nil
-		obj = n
-	case "service", "services", "svc":
-		s, err := clientset.CoreV1().Services(namespace).Get(timeoutCtx, name, metav1.GetOptions{})
-		if err != nil {
-			slog.Error("GetResourceYAML failed: get service failed", "namespace", namespace, "name", name, "error", err)
-			return "", err
-		}
-		s.ManagedFields = nil
-		obj = s
-	case "ingress", "ingresses", "ing":
-		ing, err := clientset.NetworkingV1().Ingresses(namespace).Get(timeoutCtx, name, metav1.GetOptions{})
-		if err != nil {
-			slog.Error("GetResourceYAML failed: get ingress failed", "namespace", namespace, "name", name, "error", err)
-			return "", err
-		}
-		ing.ManagedFields = nil
-		obj = ing
-	case "configmap", "configmaps", "cm":
-		cm, err := clientset.CoreV1().ConfigMaps(namespace).Get(timeoutCtx, name, metav1.GetOptions{})
-		if err != nil {
-			slog.Error("GetResourceYAML failed: get configmap failed", "namespace", namespace, "name", name, "error", err)
-			return "", err
-		}
-		cm.ManagedFields = nil
-		obj = cm
-	case "secret", "secrets":
-		sec, err := clientset.CoreV1().Secrets(namespace).Get(timeoutCtx, name, metav1.GetOptions{})
-		if err != nil {
-			slog.Error("GetResourceYAML failed: get secret failed", "namespace", namespace, "name", name, "error", err)
-			return "", err
-		}
-		sec.ManagedFields = nil
-		obj = sec
-	default:
-		slog.Error("GetResourceYAML failed: unsupported kind", "kind", kind)
-		return "", fmt.Errorf("unsupported resource kind for YAML inspection: %q", kind)
-	}
-
-	yamlBytes, err := yaml.Marshal(obj)
-	if err != nil {
-		slog.Error("GetResourceYAML failed: yaml marshal failed", "kind", kind, "error", err)
-		return "", fmt.Errorf("failed to marshal resource to YAML: %w", err)
-	}
-	slog.Info("GetResourceYAML returned", "kind", kind, "namespace", namespace, "name", name)
-	return string(yamlBytes), nil
 }

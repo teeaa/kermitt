@@ -599,7 +599,7 @@ export const kubeApi = {
   },
 
   /**
-   * Restarts a pod via standard deletion prompting controller recreation
+   * Gracefully restarts a controller-managed pod; pods without a controller are refused
    */
   restartPod: async (namespace: string, podName: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling RestartPod:", { namespace, podName });
@@ -876,6 +876,96 @@ export const kubeApi = {
       return await bridge.GetResourceYAML(kind, namespace, name);
     } catch (err) {
       console.error("[IPC-ERR] GetResourceYAML failed:", err);
+      throw err;
+    }
+  },
+
+  /**
+   * Retrieves live events recorded against a resource, newest first
+   */
+  getResourceEvents: async (kind: string, namespace: string, name: string): Promise<ipc.ResourceEvent[]> => {
+    console.debug("[IPC-REQ] Calling GetResourceEvents:", { kind, namespace, name });
+    try {
+      const bridge = getBridge();
+      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
+      return (await bridge.GetResourceEvents(kind, namespace, name)) || [];
+    } catch (err) {
+      console.error("[IPC-ERR] GetResourceEvents failed:", err);
+      throw err;
+    }
+  },
+
+  /**
+   * Retrieves live labels, annotations, and pod selector for a resource
+   */
+  getResourceMetadata: async (kind: string, namespace: string, name: string): Promise<ipc.ResourceMetadata> => {
+    console.debug("[IPC-REQ] Calling GetResourceMetadata:", { kind, namespace, name });
+    try {
+      const bridge = getBridge();
+      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
+      return await bridge.GetResourceMetadata(kind, namespace, name);
+    } catch (err) {
+      console.error("[IPC-ERR] GetResourceMetadata failed:", err);
+      throw err;
+    }
+  },
+
+  /**
+   * Sets the replica count of a Deployment or StatefulSet
+   */
+  scaleWorkload: async (namespace: string, kind: string, name: string, replicas: number): Promise<void> => {
+    console.debug("[IPC-REQ] Calling ScaleWorkload:", { namespace, kind, name, replicas });
+    try {
+      const bridge = getBridge();
+      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
+      await bridge.ScaleWorkload(namespace, kind, name, replicas);
+    } catch (err) {
+      console.error("[IPC-ERR] ScaleWorkload failed:", err);
+      throw err;
+    }
+  },
+
+  /**
+   * Triggers a rolling restart of a Deployment or StatefulSet
+   */
+  restartRollout: async (namespace: string, kind: string, name: string): Promise<void> => {
+    console.debug("[IPC-REQ] Calling RestartRollout:", { namespace, kind, name });
+    try {
+      const bridge = getBridge();
+      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
+      await bridge.RestartRollout(namespace, kind, name);
+    } catch (err) {
+      console.error("[IPC-ERR] RestartRollout failed:", err);
+      throw err;
+    }
+  },
+
+  /**
+   * Deletes a Deployment, StatefulSet, Job, or CronJob and its dependents
+   */
+  deleteWorkload: async (namespace: string, kind: string, name: string): Promise<void> => {
+    console.debug("[IPC-REQ] Calling DeleteWorkload:", { namespace, kind, name });
+    try {
+      const bridge = getBridge();
+      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
+      await bridge.DeleteWorkload(namespace, kind, name);
+    } catch (err) {
+      console.error("[IPC-ERR] DeleteWorkload failed:", err);
+      throw err;
+    }
+  },
+
+  /**
+   * Suspends or resumes a CronJob's schedule
+   */
+  setCronJobSuspend: async (namespace: string, name: string, suspend: boolean): Promise<void> => {
+    console.debug("[IPC-REQ] Calling SetCronJobSuspend:", { namespace, name, suspend });
+    try {
+      const bridge = getBridge();
+      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
+      await bridge.SetCronJobSuspend(namespace, name, suspend);
+    } catch (err) {
+      console.error("[IPC-ERR] SetCronJobSuspend failed:", err);
       throw err;
     }
   },

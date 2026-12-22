@@ -225,6 +225,27 @@ type ContainerDetail struct {
 	Ready        bool           `json:"ready"`
 	RestartCount int32          `json:"restartCount"`
 	State        ContainerState `json:"state"`
+	// Ports lists declared container ports, e.g. "8080/TCP (http)".
+	Ports []string `json:"ports"`
+}
+
+// ResourceEvent is a Kubernetes event recorded against a single resource.
+type ResourceEvent struct {
+	Type     string    `json:"type"` // "Normal" or "Warning"
+	Reason   string    `json:"reason"`
+	Message  string    `json:"message"`
+	Count    int32     `json:"count"`
+	Source   string    `json:"source"`
+	Age      string    `json:"age"`
+	LastSeen time.Time `json:"lastSeen"`
+}
+
+// ResourceMetadata carries the live labels, annotations, and pod selector of a resource.
+type ResourceMetadata struct {
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	// Selector is the formatted pod selector for workloads that have one, e.g. "app=api,tier=web".
+	Selector string `json:"selector"`
 }
 
 // DeploymentSummary represents a flattened Kubernetes apps/v1 Deployment DTO.
@@ -518,7 +539,7 @@ type KubeBridgeContract interface {
 	// DeletePod deletes a pod by name in the given namespace with an optional grace period.
 	DeletePod(namespace, podName string, gracePeriodSeconds *int64) error
 
-	// RestartPod restarts a pod by initiating standard deletion, triggering controller recreation.
+	// RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
 	RestartPod(namespace, podName string) error
 
 	// GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job.
@@ -553,6 +574,24 @@ type KubeBridgeContract interface {
 
 	// GetResourceYAML fetches a resource by kind, namespace, and name, returning its authentic YAML manifest.
 	GetResourceYAML(kind, namespace, name string) (string, error)
+
+	// GetResourceEvents returns the events recorded against a resource, newest first.
+	GetResourceEvents(kind, namespace, name string) ([]ResourceEvent, error)
+
+	// GetResourceMetadata returns the live labels, annotations, and pod selector of a resource.
+	GetResourceMetadata(kind, namespace, name string) (ResourceMetadata, error)
+
+	// ScaleWorkload sets the replica count of a Deployment or StatefulSet.
+	ScaleWorkload(namespace, kind, name string, replicas int32) error
+
+	// RestartRollout triggers a rolling restart of a Deployment or StatefulSet.
+	RestartRollout(namespace, kind, name string) error
+
+	// DeleteWorkload deletes a Deployment, StatefulSet, Job, or CronJob and its dependents.
+	DeleteWorkload(namespace, kind, name string) error
+
+	// SetCronJobSuspend suspends or resumes a CronJob's schedule.
+	SetCronJobSuspend(namespace, name string, suspend bool) error
 
 	// GetConfigMapData returns all key-value entries for a configmap.
 	GetConfigMapData(namespace, name string) (map[string]string, error)

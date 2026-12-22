@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { HistoryInput } from "../Common/HistoryInput";
 import {
   FolderGit2,
@@ -27,6 +27,7 @@ import { WorkloadDetailsModal } from "./WorkloadDetailsModal";
 import { ScaleReplicasModal } from "../Common/ScaleReplicasModal";
 import { ConfirmDialog } from "../Common/ConfirmDialog";
 import { kubeApi } from "../../services/kubeApi";
+import { useWorkloadRefresh } from "../../hooks/useWorkloadRefresh";
 import { reportApiError } from "../../hooks/useNotificationStore";
 
 export interface StatefulSetItem {
@@ -133,37 +134,46 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
   const [statefulSetsList, setStatefulSetsList] = useState<StatefulSetItem[]>([]);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    const fetchStatefulSets = async () => {
-      setLoading(true);
+  // Sequence number of the latest list request; older responses are ignored
+  const fetchSeqRef = useRef(0);
+
+  const fetchStatefulSets = useCallback(
+    async (silent = false) => {
+      const seq = ++fetchSeqRef.current;
+      if (!silent) setLoading(true);
       try {
         const data = await kubeApi.getStatefulSets(activeNamespace);
-        if (active) {
-          setStatefulSetsList(
-            (data || []).map((s) => ({
-              ...s,
-              status: (s.status as "Ready" | "Progressing" | "Degraded") || "Ready",
-            }))
-          );
-        }
+        if (seq !== fetchSeqRef.current) return;
+        setStatefulSetsList(
+          (data || []).map((s) => ({
+            ...s,
+            status: (s.status as "Ready" | "Progressing" | "Degraded") || "Ready",
+          }))
+        );
       } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
         console.error("[STATEFULSETS] Failed to fetch statefulsets:", err);
-        if (active) {
+        // A failed background refresh keeps the last known rows on screen
+        if (!silent) {
           setStatefulSetsList([]);
           reportApiError(err, "statefulsets", activeNamespace);
         }
       } finally {
-        if (active) {
-          setLoading(false);
-        }
+        // Always clear: a silent refresh may have superseded the request that set it
+        if (seq === fetchSeqRef.current) setLoading(false);
       }
-    };
+    },
+    [activeNamespace]
+  );
+
+  useEffect(() => {
     fetchStatefulSets();
     return () => {
-      active = false;
+      fetchSeqRef.current++;
     };
-  }, [activeNamespace]);
+  }, [fetchStatefulSets]);
+
+  useWorkloadRefresh(() => fetchStatefulSets(true));
 
   // Context menu state
   const [rowContextMenu, setRowContextMenu] = useState<{
@@ -200,6 +210,47 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
     type: "restart",
     item: null,
   });
+
+  const [isConfirmSubmitting, setIsConfirmSubmitting] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+
+  const closeConfirmDialog = () => {
+    setConfirmDialog({ isOpen: false, type: "restart", item: null });
+    setConfirmError(null);
+  };
+
+  const handleScale = async (item: StatefulSetItem, replicas: number) => {
+    try {
+      await kubeApi.scaleWorkload(item.namespace, "StatefulSet", item.name, replicas);
+      onToast(`Scaled statefulset "${item.name}" to ${replicas} replicas.`);
+    } catch (err: any) {
+      reportApiError(err, "scale statefulset", item.namespace);
+      onToast(`Failed to scale statefulset "${item.name}": ${err?.message || err}`);
+    }
+    await fetchStatefulSets(true);
+  };
+
+  const handleConfirmAction = async () => {
+    const { item, type } = confirmDialog;
+    if (!item) return;
+    setIsConfirmSubmitting(true);
+    setConfirmError(null);
+    try {
+      if (type === "restart") {
+        await kubeApi.restartRollout(item.namespace, "StatefulSet", item.name);
+        onToast(`Rollout restart triggered for "${item.name}".`);
+      } else {
+        await kubeApi.deleteWorkload(item.namespace, "StatefulSet", item.name);
+        onToast(`StatefulSet "${item.name}" deleted.`);
+      }
+      closeConfirmDialog();
+    } catch (err: any) {
+      setConfirmError(err?.message || String(err));
+    } finally {
+      setIsConfirmSubmitting(false);
+    }
+    await fetchStatefulSets(true);
+  };
 
   const {
     columns: allColumns,
@@ -714,22 +765,7 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
         <ScaleReplicasModal
           isOpen={scaleModal.isOpen}
           onClose={() => setScaleModal({ isOpen: false, item: null })}
-          onScale={(newReplicas) => {
-            if (!scaleModal.item) return;
-            const targetName = scaleModal.item.name;
-            setStatefulSetsList((prev) =>
-              prev.map((s) =>
-                s.name === targetName
-                  ? {
-                      ...s,
-                      totalReplicas: newReplicas,
-                      ready: `${s.readyReplicas}/${newReplicas}`,
-                    }
-                  : s
-              )
-            );
-            onToast(`Scaled statefulset "${targetName}" to ${newReplicas} replicas.`);
-          }}
+          onScale={(newReplicas) => scaleModal.item && handleScale(scaleModal.item, newReplicas)}
           itemName={scaleModal.item.name}
           resourceType="statefulset"
           namespace={scaleModal.item.namespace}
@@ -742,18 +778,10 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
       {confirmDialog.item && (
         <ConfirmDialog
           isOpen={confirmDialog.isOpen}
-          onClose={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
-          onConfirm={() => {
-            if (!confirmDialog.item) return;
-            const targetName = confirmDialog.item.name;
-            if (confirmDialog.type === "restart") {
-              onToast(`Rollout restart triggered for "${targetName}".`);
-            } else if (confirmDialog.type === "delete") {
-              setStatefulSetsList((prev) => prev.filter((s) => s.name !== targetName));
-              onToast(`StatefulSet "${targetName}" deleted.`);
-            }
-            setConfirmDialog({ isOpen: false, type: "restart", item: null });
-          }}
+          onClose={closeConfirmDialog}
+          onConfirm={handleConfirmAction}
+          isSubmitting={isConfirmSubmitting}
+          errorMessage={confirmError}
           title={
             confirmDialog.type === "restart"
               ? "Restart StatefulSet Rollout"

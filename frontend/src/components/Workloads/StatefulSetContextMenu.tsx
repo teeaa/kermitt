@@ -195,11 +195,12 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
 
       <button
         type="button"
+        disabled={mutationsDisabled}
         onClick={() => {
           onClose();
           onRestartRollout(statefulSet);
         }}
-        className="w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-amber-950/30 hover:text-amber-300 text-zinc-300 cursor-pointer"
+        className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-amber-950/30 hover:text-amber-300 text-zinc-300 cursor-pointer"
       >
         <RotateCw className="w-3.5 h-3.5 text-amber-400" />
         <span>Restart Rollout</span>
@@ -207,11 +208,12 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
 
       <button
         type="button"
+        disabled={mutationsDisabled}
         onClick={() => {
           onClose();
           onScaleReplicas(statefulSet);
         }}
-        className="w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-cyan-950/30 hover:text-cyan-300 text-zinc-300 cursor-pointer"
+        className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-cyan-950/30 hover:text-cyan-300 text-zinc-300 cursor-pointer"
       >
         <Sliders className="w-3.5 h-3.5 text-cyan-400" />
         <span>Scale Replicas...</span>
@@ -219,11 +221,12 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
 
       <button
         type="button"
+        disabled={mutationsDisabled}
         onClick={() => {
           onClose();
           onDelete(statefulSet);
         }}
-        className="w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-rose-950/40 hover:text-rose-300 text-rose-400/90 cursor-pointer"
+        className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-rose-950/40 hover:text-rose-300 text-rose-400/90 cursor-pointer"
       >
         <Trash2 className="w-3.5 h-3.5 text-rose-400" />
         <span>Delete StatefulSet</span>

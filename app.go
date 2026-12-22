@@ -95,11 +95,6 @@ func (a *App) ServiceStartup(ctx context.Context, options application.ServiceOpt
 	return nil
 }
 
-// startup is kept for backward compatibility with existing tests and callers.
-func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
-}
-
 // GetInitialState delegates to KubeBridge.GetInitialState.
 func (a *App) GetInitialState() (*ipc.InitialBootstrapState, error) {
 	if a.kubeBridge != nil {

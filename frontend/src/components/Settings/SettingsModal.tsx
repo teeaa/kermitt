@@ -21,12 +21,11 @@ import {
   Radio,
 } from "lucide-react";
 import { useAlertSettings } from "../../hooks/useAlertSettings";
-import { useTheme, ThemeMode, ThemePreset } from "../../hooks/useTheme";
-import { useQuickTools, QuickToolId } from "../../hooks/useQuickTools";
+import { useTheme, ThemeMode } from "../../hooks/useTheme";
+import { useQuickTools } from "../../hooks/useQuickTools";
 import { useTableDensity } from "../../context/TableDensityContext";
 import {
   useLogTypography,
-  LOG_FONT_FAMILIES,
   DEFAULT_LOG_FONT_SIZE,
   MIN_LOG_FONT_SIZE,
   MAX_LOG_FONT_SIZE,

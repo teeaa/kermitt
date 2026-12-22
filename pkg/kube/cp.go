@@ -374,7 +374,7 @@ func CopyToPod(
 	}
 
 	rawRemote := strings.TrimSpace(opts.RemotePath)
-	remoteDir := rawRemote
+	var remoteDir string
 	targetName := filepath.Base(filepath.Clean(opts.LocalPath))
 
 	if !strings.HasSuffix(rawRemote, "/") {

@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestWorkloadCache_CRUD(t *testing.T) {

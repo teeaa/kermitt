@@ -189,7 +189,7 @@ export const ScaleReplicasModal: React.FC<ScaleReplicasModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={replicas === currentReplicas}
+            disabled={mutationsDisabled || replicas === currentReplicas}
             onClick={handleConfirm}
             className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:hover:bg-cyan-600 text-white font-medium text-xs transition-colors shadow-sm shadow-cyan-950/40"
           >

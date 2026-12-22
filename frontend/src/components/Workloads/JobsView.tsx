@@ -6,15 +6,11 @@ import {
   Search,
   CheckCircle2,
   AlertCircle,
-  Clock,
   RotateCw,
   Copy,
   Check,
-  Filter,
   XCircle,
-  FileCode,
   Layers,
-  Terminal,
   ChevronUp,
   ChevronDown,
   ArrowUpDown,
@@ -288,11 +284,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   useWorkloadRefresh(refreshWorkloads);
 
   useEffect(() => {
-    let active = true;
     fetchWorkloads();
-    return () => {
-      active = false;
-    };
   }, [fetchWorkloads]);
 
   // Synchronous Position Right-Click Context Menu States
@@ -1360,6 +1352,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           itemName={confirmDialog.itemName}
           description={confirmDialog.description}
           isSubmitting={isConfirmSubmitting}
+          mutationsDisabled={mutationsDisabled}
           errorMessage={confirmError}
         />
       )}

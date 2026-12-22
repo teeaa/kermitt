@@ -219,6 +219,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
 
   useEffect(() => {
     fetchData();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- fetchData is new on every render; listing it would refetch endlessly
   }, [activeNamespace]);
 
   // Columns hook for Services

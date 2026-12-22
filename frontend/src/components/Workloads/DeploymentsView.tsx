@@ -5,7 +5,6 @@ import {
   Search,
   CheckCircle2,
   AlertCircle,
-  Clock,
   RotateCw,
   Copy,
   Check,
@@ -192,6 +191,7 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
   useEffect(() => {
     fetchDeployments();
     return () => {
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- a counter, not a DOM node; the latest value is wanted
       fetchSeqRef.current++;
     };
   }, [fetchDeployments]);
@@ -851,6 +851,7 @@ export const DeploymentsView: React.FC<DeploymentsViewProps> = ({
           onClose={closeConfirmDialog}
           onConfirm={handleConfirmAction}
           isSubmitting={isConfirmSubmitting}
+          mutationsDisabled={mutationsDisabled}
           errorMessage={confirmError}
           title={
             confirmDialog.type === "restart"

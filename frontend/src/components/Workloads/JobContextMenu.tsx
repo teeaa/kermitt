@@ -183,12 +183,13 @@ export const JobContextMenu: React.FC<JobContextMenuProps> = ({
       <div className="py-0.5">
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onRerunJob(job);
             onClose();
           }}
           title="Rerun this job"
-          className="w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-zinc-800 hover:text-amber-400 cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-zinc-800 hover:text-amber-400 cursor-pointer"
         >
           <span className="flex items-center space-x-2">
             <RotateCw className="w-3.5 h-3.5 text-amber-400" />
@@ -198,12 +199,13 @@ export const JobContextMenu: React.FC<JobContextMenuProps> = ({
 
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onDeleteJob(job);
             onClose();
           }}
           title="Delete this job"
-          className="w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-rose-950/40 text-rose-400 hover:text-rose-300 cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-rose-950/40 text-rose-400 hover:text-rose-300 cursor-pointer"
         >
           <span className="flex items-center space-x-2">
             <Trash2 className="w-3.5 h-3.5" />
@@ -308,12 +310,13 @@ export const CronJobContextMenu: React.FC<CronJobContextMenuProps> = ({
       <div className="py-0.5 border-b border-zinc-800/80 mb-1 pb-1">
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onTriggerRun(cronJob);
             onClose();
           }}
           title="Trigger an immediate run"
-          className="w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-zinc-800 hover:text-emerald-400 cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-zinc-800 hover:text-emerald-400 cursor-pointer"
         >
           <span className="flex items-center space-x-2">
             <Play className="w-3.5 h-3.5 text-emerald-400" />
@@ -323,12 +326,13 @@ export const CronJobContextMenu: React.FC<CronJobContextMenuProps> = ({
 
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onToggleSuspend(cronJob);
             onClose();
           }}
           title={cronJob.suspend ? "Resume recurring schedule" : "Suspend recurring schedule"}
-          className="w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-zinc-800 hover:text-amber-400 cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-zinc-800 hover:text-amber-400 cursor-pointer"
         >
           <span className="flex items-center space-x-2">
             {cronJob.suspend ? (
@@ -416,12 +420,13 @@ export const CronJobContextMenu: React.FC<CronJobContextMenuProps> = ({
       <div className="py-0.5">
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onDeleteCronJob(cronJob);
             onClose();
           }}
           title="Delete this CronJob"
-          className="w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-rose-950/40 text-rose-400 hover:text-rose-300 cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors hover:bg-rose-950/40 text-rose-400 hover:text-rose-300 cursor-pointer"
         >
           <span className="flex items-center space-x-2">
             <Trash2 className="w-3.5 h-3.5" />

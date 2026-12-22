@@ -5,7 +5,6 @@ import {
   Search,
   CheckCircle2,
   AlertCircle,
-  Clock,
   RotateCw,
   Copy,
   Check,
@@ -169,6 +168,7 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
   useEffect(() => {
     fetchStatefulSets();
     return () => {
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- a counter, not a DOM node; the latest value is wanted
       fetchSeqRef.current++;
     };
   }, [fetchStatefulSets]);
@@ -781,6 +781,7 @@ export const StatefulSetsView: React.FC<StatefulSetsViewProps> = ({
           onClose={closeConfirmDialog}
           onConfirm={handleConfirmAction}
           isSubmitting={isConfirmSubmitting}
+          mutationsDisabled={mutationsDisabled}
           errorMessage={confirmError}
           title={
             confirmDialog.type === "restart"

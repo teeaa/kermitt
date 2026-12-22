@@ -23,7 +23,7 @@ const tailwindV4Plugin = () => {
             scan(fullPath);
           } else if (/\.(tsx|ts|jsx|js|html)$/.test(entry.name)) {
             const content = fs.readFileSync(fullPath, 'utf8');
-            const matches = content.match(/[a-zA-Z0-9_:\-\/\[\]\.]+/g);
+            const matches = content.match(/[a-zA-Z0-9_:\-/[\].]+/g);
             if (matches) {
               for (const m of matches) {
                 candidates.add(m);
@@ -37,7 +37,7 @@ const tailwindV4Plugin = () => {
       const indexHtml = path.resolve(__dirname, 'index.html');
       if (fs.existsSync(indexHtml)) {
         const content = fs.readFileSync(indexHtml, 'utf8');
-        const matches = content.match(/[a-zA-Z0-9_:\-\/\[\]\.]+/g);
+        const matches = content.match(/[a-zA-Z0-9_:\-/[\].]+/g);
         if (matches) {
           for (const m of matches) {
             candidates.add(m);

@@ -1,6 +1,7 @@
 package ipc
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/teeaa/kermitt/pkg/kube"
@@ -45,7 +46,7 @@ func TestKubeBridge_SwitchContext_Invalid(t *testing.T) {
 		t.Fatalf("expected error switching to invalid context, got nil")
 	}
 
-	appErr, ok := err.(*AppError)
+	appErr, ok := errors.AsType[*AppError](err)
 	if !ok {
 		t.Fatalf("expected *AppError envelope, got %T", err)
 	}
@@ -279,7 +280,7 @@ func TestKubeBridge_StartStopLogStream_Validation(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error with empty podName, got nil")
 	}
-	appErr, ok := err.(*AppError)
+	appErr, ok := errors.AsType[*AppError](err)
 	if !ok || appErr.Code != ErrCodeInvalidRequest {
 		t.Errorf("expected ErrCodeInvalidRequest, got %v", err)
 	}
@@ -451,4 +452,3 @@ func TestKubeBridge_SetNamespace(t *testing.T) {
 		t.Errorf("expected active namespace kube-system, got %s", cm.GetActiveNamespace())
 	}
 }
-

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { HistoryInput } from "../Common/HistoryInput";
 import {
   Database,
@@ -12,9 +12,6 @@ import {
   ChevronDown,
   ArrowUpDown,
   Sliders,
-  KeyRound,
-  FileCode,
-  Trash2,
 } from "lucide-react";
 import {
   useTableColumns,
@@ -176,28 +173,35 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
     type: "configmap" | "secret";
   } | null>(null);
 
+  // Sequence number of the latest list request; older responses are ignored
+  const fetchSeqRef = useRef(0);
+
   const fetchData = async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     try {
       const [cmData, secData] = await Promise.all([
         kubeApi.getConfigMaps(activeNamespace),
         kubeApi.getSecrets(activeNamespace),
       ]);
+      if (seq !== fetchSeqRef.current) return;
       setConfigMapsList(Array.isArray(cmData) ? cmData : []);
       setSecretsList(Array.isArray(secData) ? secData : []);
       if (onCountsChange) {
         onCountsChange();
       }
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       console.error("[CONFIG-SECRETS] Failed to fetch data:", err);
       reportApiError(err, "configmaps & secrets", activeNamespace);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchData();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- fetchData is new on every render; listing it would refetch endlessly
   }, [activeNamespace]);
 
   // Columns hook for ConfigMaps
@@ -891,6 +895,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
           namespace={deleteConfirmTarget.item.namespace}
           itemName={deleteConfirmTarget.item.name}
           isSubmitting={isDeleting}
+          mutationsDisabled={mutationsDisabled}
           description={
             <div className="space-y-2">
               <p>

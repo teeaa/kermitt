@@ -7,7 +7,6 @@ import React, {
   useDeferredValue,
 } from "react";
 import {
-  Terminal,
   SquareTerminal,
   FileText,
   X,
@@ -344,6 +343,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   // Clean up all active streams on component unmount
   useEffect(() => {
     return () => {
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- holds the live streams, not a DOM node; the latest value is wanted
       activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }) => {
         try {
           unsubscribe();
@@ -352,7 +352,9 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           stop();
         } catch {}
       });
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- holds the live streams, not a DOM node; the latest value is wanted
       activeStreamsRegistryRef.current.clear();
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- holds queued lines, not a DOM node; the latest value is wanted
       incomingQueuesRef.current.clear();
     };
   }, []);
@@ -1326,6 +1328,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   // Synchronize local searchInput when switching active tab
   useEffect(() => {
     setSearchInput(activeTab?.searchQuery || "");
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- only on tab switch; searchQuery lags behind typing and would overwrite it
   }, [activeTab?.id]);
 
   // Keep activeTab.searchQuery updated with deferredQuery
@@ -1333,6 +1336,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     if (activeTab && activeTab.searchQuery !== deferredQuery) {
       updateActiveTab((t) => ({ ...t, searchQuery: deferredQuery }));
     }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- activeTab changes with every batch of log lines
   }, [deferredQuery, activeTab?.id, updateActiveTab]);
 
   // Web Worker off-thread filtering for buffers >= 2,000 lines
@@ -1358,6 +1362,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     } else {
       setWorkerFilteredIndices(null);
     }
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- lists the activeTab fields it reads, so other tab changes do not re-filter large logs
   }, [deferredQuery, isSearchOpen, activeTab?.id, activeTab?.lines, activeTab?.kind]);
 
   // Filtered indices: uses worker results for >= 2000 lines, synchronous inline for < 2000 lines
@@ -1755,14 +1760,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     if (totalSearchMatches === 0) return;
     setActiveMatchIndex((prev) => (prev - 1 + totalSearchMatches) % totalSearchMatches);
   };
-
-  const handleClearSearch = useCallback(() => {
-    setSearchInput("");
-    setWorkerFilteredIndices(null);
-    updateActiveTab((t) => ({ ...t, searchQuery: "" }));
-    setActiveMatchIndex(0);
-    searchInputRef.current?.focus();
-  }, [updateActiveTab]);
 
   const handleCloseSearch = useCallback(() => {
     setIsSearchOpen(false);

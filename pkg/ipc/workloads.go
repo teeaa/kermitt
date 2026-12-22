@@ -459,4 +459,3 @@ func (b *KubeBridge) RerunJob(namespace, jobName string) (*JobSummary, error) {
 	slog.Info("RerunJob returned", "job", jobName, "namespace", namespace, "newJob", summary.Name)
 	return &summary, nil
 }
-

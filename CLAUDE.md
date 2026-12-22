@@ -19,6 +19,12 @@ go test ./pkg/kube -run TestAuthGate -v         # matching tests in one package
 wails3 generate bindings -clean=true -ts -i     # regenerate frontend/bindings
 ```
 
+```bash
+wails3 task lint              # backend and frontend linters
+wails3 task lint:be           # golangci-lint only (.golangci.yml)
+wails3 task lint:fe           # oxlint only (frontend/.oxlintrc.json)
+```
+
 In `frontend/`:
 
 ```bash
@@ -27,7 +33,7 @@ npx vitest run src/utils/logParser.test.ts      # one file (add -t "name" for on
 npm run build                                   # type check (tsc) and production build
 ```
 
-- No linter is configured. CI runs `go test ./...`, `npm run build` and `npm test`.
+- CI runs `go test ./...`, `npm run build` and `npm test`, but not the linters.
 - `main.go` embeds `frontend/dist`, which is gitignored. In a fresh checkout the root package won't compile until that directory contains a file: run a frontend build, or `mkdir -p frontend/dist && touch frontend/dist/index.html`.
 - `scripts/kermitt-test-pods.sh up|down|status|restart` manages log-producing test workloads in a real cluster. Pass `--context <name>`, otherwise it acts on the current kubectl context.
 - The CI job names in `.github/workflows/test.yml` are required checks in the `main` branch ruleset, so renaming one means updating the ruleset. Don't add `paths` filters there.

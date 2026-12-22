@@ -5,7 +5,6 @@ import {
   FolderGit2,
   HardDrive,
   Network,
-  Lock,
   Boxes,
   PanelLeftClose,
   Pin,

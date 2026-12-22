@@ -34,10 +34,7 @@ import { DedicatedLogWindow } from "./components/Logs/DedicatedLogWindow";
 import { usePodAlertMonitor } from "./hooks/usePodAlertMonitor";
 import {
   AlertCircle,
-  Server,
-  Settings,
   CheckCircle2,
-  PanelLeftOpen,
 } from "lucide-react";
 
 export function App() {
@@ -56,7 +53,10 @@ export function App() {
   if (isLogWindow) {
     return <DedicatedLogWindow />;
   }
+  return <MainWindow />;
+}
 
+function MainWindow() {
   // Quick tools configuration hook
   const { enabledTools } = useQuickTools();
 
@@ -382,48 +382,6 @@ export function App() {
     fetchWorkloadCounts();
   }, [fetchWorkloadCounts]);
 
-  // Live cluster health status
-  const clusterHealth = useMemo(() => {
-    const isConnected = !!activeContext && !errorMessage && !loadingContext;
-    if (!isConnected) {
-      return {
-        running: 0,
-        pending: 0,
-        issues: 0,
-        isConnected: false,
-        connectionError: errorMessage || "Disconnected from cluster",
-      };
-    }
-
-    let running = 0;
-    let pending = 0;
-    let issues = 0;
-
-    if (pods.length > 0) {
-      pods.forEach((p) => {
-        const s = (p.status || "").toLowerCase();
-        if (s === "running" || s === "completed" || s === "succeeded") {
-          running++;
-        } else if (s === "pending" || s === "containercreating") {
-          pending++;
-        } else {
-          issues++;
-        }
-      });
-    } else if (clusterOverview) {
-      running = clusterOverview.runningPods;
-      pending = clusterOverview.pendingPods;
-      issues = clusterOverview.failedPods;
-    }
-
-    return {
-      running,
-      pending,
-      issues,
-      isConnected: true,
-    };
-  }, [activeContext, errorMessage, loadingContext, pods, clusterOverview]);
-
   // Switch to pods view and filter by workload name
   const handleShowWorkloadPods = useCallback((workloadName: string, namespace: string) => {
     setActiveResource("pods");
@@ -434,7 +392,7 @@ export function App() {
     setPodSearchTerm(cleanPrefix);
     setToastMessage(`Filtered pods for: ${workloadName}`);
     setTimeout(() => setToastMessage(null), 3500);
-  }, []);
+  }, [setActiveResource]);
 
   // Handler: Change active namespace with state logging and backend IPC sync
   const handleSelectNamespace = useCallback(async (ns: string) => {
@@ -1326,6 +1284,7 @@ export function App() {
           isForce={isForceTermination}
           onToggleForce={setIsForceTermination}
           isSubmitting={isActionSubmitting}
+          mutationsDisabled={loadingContext}
         />
       )}
     </div>

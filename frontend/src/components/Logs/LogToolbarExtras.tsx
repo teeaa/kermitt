@@ -9,7 +9,6 @@ import {
   Box,
   Layers,
   Globe,
-  SlidersHorizontal,
 } from "lucide-react";
 import {
   LogFilterPreset,

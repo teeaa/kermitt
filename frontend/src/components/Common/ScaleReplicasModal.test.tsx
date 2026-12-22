@@ -41,6 +41,13 @@ describe("ScaleReplicasModal", () => {
     expect(submit().disabled).toBe(true);
   });
 
+  it("cannot submit while mutations are disabled", () => {
+    render(modal({ mutationsDisabled: true }));
+    type("5");
+    fireEvent.click(submit());
+    expect(onScale).not.toHaveBeenCalled();
+  });
+
   it("limits typed values to 0-100", () => {
     render(modal());
     type("5000");

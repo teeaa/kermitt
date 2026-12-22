@@ -10,8 +10,6 @@ import {
   Filter,
   Boxes,
   XCircle,
-  Pin,
-  X,
   Sliders,
   ChevronUp,
   ChevronDown,
@@ -222,12 +220,6 @@ interface PodTableProps {
 }
 
 type StatusFilterType = "ALL" | "RUNNING" | "ISSUES" | "PENDING" | "COMPLETED";
-type SortDirection = "asc" | "desc";
-
-interface SortConfig {
-  column: ColumnKey;
-  direction: SortDirection;
-}
 
 export const PodTable: React.FC<PodTableProps> = ({
   pods,
@@ -479,7 +471,7 @@ export const PodTable: React.FC<PodTableProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
 
-  const { focusedIndex, clearFocus } = useKeyboardNav<ipc.PodSummary>({
+  const { focusedIndex } = useKeyboardNav<ipc.PodSummary>({
     items: sortedAndFilteredPods,
     onEnter: (pod) => {
       setSelectedPodNames([pod.name]);
@@ -1000,7 +992,6 @@ export const PodTable: React.FC<PodTableProps> = ({
               sortedAndFilteredPods.map((pod, index) => {
                 const isRowSelected = selectedPodNames.includes(pod.name) || selectedPod?.name === pod.name;
                 const allReady = pod.readyContainers === pod.totalContainers;
-                const isPinned = isPodPinned ? isPodPinned(pod) : false;
 
                 return (
                   <tr

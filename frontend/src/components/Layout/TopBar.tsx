@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
 import {
-  Server,
   Layers,
   ChevronDown,
   Check,
@@ -109,7 +108,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     (!!activeContext && !loadingContext && !switching && clusterHealthInfo?.status !== "disconnected");
 
   const isConnecting = loadingContext || switching;
-  const isDisconnected = !isConnected && !isConnecting;
 
   const handleMouseEnterStatus = () => {
     if (contextDropdownOpen) return;

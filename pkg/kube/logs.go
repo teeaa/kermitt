@@ -3,6 +3,7 @@ package kube
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -180,7 +181,7 @@ func (m *LogStreamManager) StartStream(
 			}
 		}
 
-		if scanErr := scanner.Err(); scanErr != nil && streamCtx.Err() == nil && scanErr != io.EOF {
+		if scanErr := scanner.Err(); scanErr != nil && streamCtx.Err() == nil && !errors.Is(scanErr, io.EOF) {
 			slog.Warn("[LOGS] Stream scanner encountered error", "streamId", streamID, "error", scanErr)
 			if onError != nil {
 				onError(scanErr)

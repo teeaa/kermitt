@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -12,7 +13,7 @@ func TestKubeBridge_CopyToClipboard_NoContext(t *testing.T) {
 		t.Fatalf("expected error when context is not initialized, got nil")
 	}
 
-	appErr, ok := err.(*AppError)
+	appErr, ok := errors.AsType[*AppError](err)
 	if !ok {
 		t.Fatalf("expected *AppError envelope, got %T", err)
 	}
@@ -32,7 +33,7 @@ func TestKubeBridge_CopyToClipboard_InvalidContext(t *testing.T) {
 		t.Fatalf("expected error when context lacks Wails frontend, got nil")
 	}
 
-	appErr, ok := err.(*AppError)
+	appErr, ok := errors.AsType[*AppError](err)
 	if !ok {
 		t.Fatalf("expected *AppError envelope, got %T", err)
 	}

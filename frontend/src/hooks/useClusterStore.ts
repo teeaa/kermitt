@@ -1,4 +1,4 @@
-import { useSyncExternalStore, useEffect } from "react";
+import { useSyncExternalStore } from "react";
 import { ipc } from "../../wailsjs/go/models";
 import { kubeApi } from "../services/kubeApi";
 

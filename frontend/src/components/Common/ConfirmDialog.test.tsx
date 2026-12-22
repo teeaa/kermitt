@@ -42,6 +42,14 @@ describe("ConfirmDialog", () => {
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
+  it("can be cancelled but not confirmed while mutations are disabled", () => {
+    render(dialog({ mutationsDisabled: true }));
+    fireEvent.click(screen.getByText("Confirm & Kill Pod"));
+    expect(onConfirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("cannot be dismissed or confirmed twice while the action is running", () => {
     render(dialog({ isSubmitting: true }));
     fireEvent.keyDown(window, { key: "Escape" });

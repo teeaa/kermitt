@@ -1,9 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   Pin,
   PinOff,
-  Terminal,
   FileText,
   SquareTerminal,
   History,
@@ -14,7 +13,6 @@ import {
   Box,
   RotateCw,
   Trash2,
-  Lock,
   Layers,
   ExternalLink,
   FolderSync,
@@ -329,11 +327,12 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
       <div className="py-0.5">
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onRestartPod(pod);
             onClose();
           }}
-          className="w-full px-3 py-1.5 text-left flex items-center space-x-2 hover:bg-amber-950/40 hover:text-amber-300 text-amber-400 transition-colors cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 hover:bg-amber-950/40 hover:text-amber-300 text-amber-400 transition-colors cursor-pointer"
         >
           <RotateCw className="w-3.5 h-3.5" />
           <span>Restart Pod</span>
@@ -341,11 +340,12 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
 
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onKillPod(pod);
             onClose();
           }}
-          className="w-full px-3 py-1.5 text-left flex items-center space-x-2 hover:bg-rose-950/40 hover:text-rose-300 text-rose-400 transition-colors cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 hover:bg-rose-950/40 hover:text-rose-300 text-rose-400 transition-colors cursor-pointer"
         >
           <Trash2 className="w-3.5 h-3.5" />
           <span>Delete / Kill Pod</span>

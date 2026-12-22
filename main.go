@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	goRuntime "runtime"
 	"strings"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
@@ -196,7 +195,7 @@ func main() {
 	appMenu := app.NewMenu()
 
 	// 1. Kermitt App Menu (macOS)
-	if goRuntime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" {
 		kermittMenu := appMenu.AddSubmenu("Kermitt")
 		kermittMenu.Add("About Kermitt").OnClick(func(ctx *application.Context) {
 			if mainWindow != nil {
@@ -241,7 +240,7 @@ func main() {
 	})
 	viewMenu.AddSeparator()
 	devToolsShortcut := "CmdOrCtrl+Shift+i"
-	if goRuntime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" {
 		devToolsShortcut = "CmdOrCtrl+Option+i"
 	}
 	viewMenu.Add("Developer Tools").SetAccelerator(devToolsShortcut).OnClick(func(ctx *application.Context) {

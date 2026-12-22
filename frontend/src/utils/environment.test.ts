@@ -11,6 +11,10 @@ describe("classifyEnvironment", () => {
     ["minikube", "local", "LOCAL"],
     ["kind-kind", "local", "LOCAL"],
     ["team-dev", "dev", "DEV"],
+    ["prod2-eu", "production", "PROD"],
+    ["acmeProd", "production", "PROD"],
+    ["dev01", "dev", "DEV"],
+    ["k3d-demo", "local", "LOCAL"],
     ["acme-eu-1", "default", null],
     ["", "default", null],
   ])("classifies %j as %s", (name, envType, badgeLabel) => {
@@ -28,9 +32,8 @@ describe("classifyEnvironment", () => {
     }
   );
 
-  // Known bug. `it.fails` passes while the bug exists and fails once it is fixed; then change it to `it`.
-  // Tiers are matched anywhere in the name: "latest" contains "test", and "delivery" contains "live".
-  it.fails("matches tier names as whole words", () => {
+  // "latest" contains "test", and "delivery" contains "live".
+  it("matches tier names as whole words", () => {
     expect(classifyEnvironment("prod-latest").envType).toBe("production");
     expect(classifyEnvironment("delivery-eu").envType).toBe("default");
   });

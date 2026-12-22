@@ -68,9 +68,7 @@ export function usePinnedItems() {
           return parsed.filter(
             (p: PinnedItem) =>
               p.context !== "kermit-dev-local" &&
-              p.namespace !== "kermit-dev" &&
-              !p.podPattern?.includes("payment-processor") &&
-              !p.podPattern?.includes("auth-service")
+              p.namespace !== "kermit-dev"
           );
         }
       }
@@ -109,13 +107,13 @@ export function usePinnedItems() {
 
   const getPinForPod = useCallback(
     (context: string, namespace: string, podName: string): PinnedItem | undefined => {
+      // Compare whole workload names: a prefix match would confuse "web" with "web-api"
       const pattern = extractPodPattern(podName);
-      const prefix = pattern.replace(/-\*$/, "");
       return pinnedItems.find(
         (p) =>
           p.context === context &&
           p.namespace === namespace &&
-          (p.podPattern === pattern || podName.startsWith(prefix))
+          p.podPattern === pattern
       );
     },
     [pinnedItems]

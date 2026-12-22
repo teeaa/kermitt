@@ -47,21 +47,26 @@ describe("usePinnedItems", () => {
     ]);
   });
 
-  // Known bugs. `it.fails` passes while the bug exists and fails once it is fixed; then change it to `it`.
-  it.fails("does not show other workloads in the namespace as pinned", () => {
+  it("does not show other workloads in the namespace as pinned", () => {
     const { result } = renderHook(() => usePinnedItems());
     act(() => void result.current.togglePin("ctx", "ns", "redis-0"));
     expect(result.current.isPinned("ctx", "ns", "web-589fc485f5-9m74p")).toBe(false);
   });
 
-  it.fails("can pin two workloads in one namespace", () => {
+  it("can pin two workloads in one namespace", () => {
     const { result } = renderHook(() => usePinnedItems());
     act(() => void result.current.togglePin("ctx", "ns", "redis-0"));
     act(() => void result.current.togglePin("ctx", "ns", "web-589fc485f5-9m74p"));
     expect(result.current.pinnedItems).toHaveLength(2);
   });
 
-  it.fails("keeps a pin for a workload called auth-service across restarts", () => {
+  it("tells apart workloads whose names share a prefix", () => {
+    const { result } = renderHook(() => usePinnedItems());
+    act(() => void result.current.togglePin("ctx", "ns", "web-589fc485f5-9m74p"));
+    expect(result.current.isPinned("ctx", "ns", "web-api-589fc485f5-9m74p")).toBe(false);
+  });
+
+  it("keeps a pin for a workload called auth-service across restarts", () => {
     const first = renderHook(() => usePinnedItems());
     act(() => void first.result.current.togglePin("ctx", "ns", "auth-service-0"));
     first.unmount();

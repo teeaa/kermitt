@@ -893,10 +893,11 @@ export function App() {
   };
 
   const isPodCurrentlyPinned = useCallback(
-    (podName: string) => {
-      return isPinned(activeContext, activeNamespace, podName);
+    (pod: ipc.PodSummary) => {
+      // Not activeNamespace: that is "all" when every namespace is shown
+      return isPinned(activeContext, pod.namespace, pod.name);
     },
-    [isPinned, activeContext, activeNamespace]
+    [isPinned, activeContext]
   );
 
   const handleTogglePodPin = useCallback(
@@ -1212,7 +1213,7 @@ export function App() {
               activeContext={activeContext}
               initialPrevious={selectedPodIsPrevious}
               onClose={handleCloseDrawer}
-              isPinned={selectedPod ? isPodCurrentlyPinned(selectedPod.name) : false}
+              isPinned={selectedPod ? isPodCurrentlyPinned(selectedPod) : false}
               onTogglePin={() => selectedPod && handleTogglePodPin(selectedPod)}
               onToast={(msg) => {
                 setToastMessage(msg);

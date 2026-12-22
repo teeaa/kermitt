@@ -5,10 +5,27 @@
  * to main-thread synchronous filtering when workers are not supported.
  */
 
+interface PendingRequest {
+  query: string;
+  lines: string[];
+  resolve: (indices: number[] | null) => void;
+}
+
+function filterOnMainThread(query: string, lines: string[]): number[] {
+  const matches: number[] = [];
+  const len = lines.length;
+  for (let i = 0; i < len; i++) {
+    if (lines[i].includes(query)) {
+      matches.push(i);
+    }
+  }
+  return matches;
+}
+
 class LogFilterWorkerClient {
   private worker: Worker | null = null;
   private requestId = 0;
-  private pendingCallbacks = new Map<number, (indices: number[] | null) => void>();
+  private pending = new Map<number, PendingRequest>();
   private isSupported = typeof window !== "undefined" && typeof Worker !== "undefined";
 
   constructor() {
@@ -27,10 +44,10 @@ class LogFilterWorkerClient {
         event: MessageEvent<{ id: number; indices: Int32Array | null }>
       ) => {
         const { id, indices } = event.data;
-        const cb = this.pendingCallbacks.get(id);
-        if (cb) {
-          this.pendingCallbacks.delete(id);
-          cb(indices ? Array.from(indices) : null);
+        const request = this.pending.get(id);
+        if (request) {
+          this.pending.delete(id);
+          request.resolve(indices ? Array.from(indices) : null);
         }
       };
 
@@ -39,6 +56,7 @@ class LogFilterWorkerClient {
           "[LogWorker] Web Worker error, falling back to main-thread filtering:",
           err
         );
+        this.fallBackToMainThread();
       };
     } catch (err) {
       console.warn(
@@ -46,6 +64,17 @@ class LogFilterWorkerClient {
         err
       );
       this.worker = null;
+    }
+  }
+
+  /** Drops the broken worker and answers the requests it left waiting. */
+  private fallBackToMainThread() {
+    this.worker?.terminate();
+    this.worker = null;
+    const requests = [...this.pending.values()];
+    this.pending.clear();
+    for (const { query, lines, resolve } of requests) {
+      resolve(filterOnMainThread(query, lines));
     }
   }
 
@@ -63,20 +92,13 @@ class LogFilterWorkerClient {
 
     if (this.worker) {
       return new Promise<number[] | null>((resolve) => {
-        this.pendingCallbacks.set(currentId, resolve);
+        this.pending.set(currentId, { query: q, lines, resolve });
         this.worker!.postMessage({ id: currentId, query: q, lines });
       });
     }
 
     // Synchronous fallback
-    const matches: number[] = [];
-    const len = lines.length;
-    for (let i = 0; i < len; i++) {
-      if (lines[i].includes(q)) {
-        matches.push(i);
-      }
-    }
-    return Promise.resolve(matches);
+    return Promise.resolve(filterOnMainThread(q, lines));
   }
 
   public terminate() {
@@ -84,7 +106,7 @@ class LogFilterWorkerClient {
       this.worker.terminate();
       this.worker = null;
     }
-    this.pendingCallbacks.clear();
+    this.pending.clear();
   }
 }
 

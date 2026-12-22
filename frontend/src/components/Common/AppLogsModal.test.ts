@@ -20,10 +20,16 @@ describe("parseAppLogLine", () => {
     expect(parseAppLogLine("just text", 0)).toMatchObject({ level: "INFO", message: "just text" });
   });
 
-  // Known bug. `it.fails` passes while the bug exists and fails once it is fixed; then change it to `it`.
-  it.fails("reads a message containing escaped quotes in full", () => {
+  it("reads a message containing escaped quotes in full", () => {
     expect(parseAppLogLine(String.raw`level=ERROR msg="pod \"api\" gone" code=1`, 0)).toMatchObject({
       message: 'pod "api" gone',
+      attributes: "code=1",
+    });
+  });
+
+  it("decodes other escapes without mistaking an escaped backslash for one", () => {
+    expect(parseAppLogLine(String.raw`msg="C:\\new\tline\u00a0" code=1`, 0)).toMatchObject({
+      message: "C:\\new\tline\u00a0",
       attributes: "code=1",
     });
   });

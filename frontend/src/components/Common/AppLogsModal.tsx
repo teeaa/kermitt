@@ -21,6 +21,27 @@ export interface ParsedAppLog {
   attributes?: string;
 }
 
+const GO_ESCAPES: Record<string, string> = {
+  a: "\x07",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+};
+
+/** Decodes the escapes Go's strconv.Quote writes, which slog uses for quoted values. */
+function unescapeGoString(value: string): string {
+  return value.replace(
+    /\\(?:x([0-9a-f]{2})|u([0-9a-f]{4})|U([0-9a-f]{8})|(.))/g,
+    (_, x, u, U, char) => {
+      const hex = x ?? u ?? U;
+      return hex ? String.fromCodePoint(parseInt(hex, 16)) : (GO_ESCAPES[char] ?? char);
+    }
+  );
+}
+
 export function parseAppLogLine(raw: string, index: number): ParsedAppLog {
   const id = `backend-log-${index}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -66,9 +87,9 @@ export function parseAppLogLine(raw: string, index: number): ParsedAppLog {
   }
 
   // 3. Extract msg="..." and trailing key-value attributes
-  const msgMatch = raw.match(/\bmsg="([^"]*)"/);
+  const msgMatch = raw.match(/\bmsg="((?:[^"\\]|\\.)*)"/);
   if (msgMatch) {
-    message = msgMatch[1];
+    message = unescapeGoString(msgMatch[1]);
     const afterMsg = raw.slice((msgMatch.index || 0) + msgMatch[0].length).trim();
     if (afterMsg) {
       attributes = afterMsg;

@@ -10,11 +10,19 @@ export interface EnvironmentInfo {
   triggerBorderClass: string;
 }
 
-const PROD_REGEX = /(prod|production|live|main|prd)/i;
-const NON_PROD_QUALIFIERS = /(test|qa|dev|staging|stage|local|mock|sandbox|demo)/i;
-const STAGING_REGEX = /(staging|stage|qa)/i;
-const LOCAL_REGEX = /(local|kind|minikube|k3d|docker-desktop)/i;
-const DEV_REGEX = /(dev|development|test)/i;
+// Matches whole words only, so "latest" is not "test" and "delivery" is not "live".
+// Anything but a letter ends a word, so "prod2" and "eu_prod" still match.
+const words = (alternatives: string) => new RegExp(`(?:^|[^a-z])(?:${alternatives})(?![a-z])`);
+
+const PROD_REGEX = words("prod|production|live|main|prd");
+const NON_PROD_QUALIFIERS = words(
+  "test|testing|qa|dev|development|staging|stage|local|localhost|mock|sandbox|demo"
+);
+const STAGING_REGEX = words("staging|stage|qa");
+const LOCAL_REGEX = words("local|localhost|kind|minikube|k3d|docker-desktop");
+const DEV_REGEX = words("dev|development|test|testing");
+const LIVE_REGEX = words("live");
+const QA_REGEX = words("qa");
 
 /**
  * Classifies a Kubernetes context name into an environment tier (Production, Staging, Dev, Local, Default)
@@ -33,7 +41,10 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
     };
   }
 
-  const cleanName = contextName.trim().toLowerCase();
+  const cleanName = contextName
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1-$2") // "acmeProd" -> "acme-Prod"
+    .toLowerCase();
 
   // Check if context name matches production patterns
   const matchesProd = PROD_REGEX.test(cleanName);
@@ -43,7 +54,7 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
   const isProd = matchesProd && !hasNonProdQualifier;
 
   if (isProd) {
-    const isLive = /live/i.test(cleanName);
+    const isLive = LIVE_REGEX.test(cleanName);
     return {
       isProd: true,
       isNonProd: false,
@@ -59,7 +70,7 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
 
   // Check non-production tiers
   if (STAGING_REGEX.test(cleanName)) {
-    const isQa = /qa/i.test(cleanName);
+    const isQa = QA_REGEX.test(cleanName);
     return {
       isProd: false,
       isNonProd: true,

@@ -56,8 +56,7 @@ describe("with a Web Worker", () => {
     expect(await second).toEqual([1]);
   });
 
-  // Known bug. `it.fails` passes while the bug exists and fails once it is fixed; then change it to `it`.
-  it.fails("falls back to the main thread when the worker crashes", async () => {
+  it("falls back to the main thread when the worker crashes", async () => {
     let worker!: { onerror: (e: unknown) => void };
     vi.stubGlobal(
       "Worker",
@@ -67,6 +66,7 @@ describe("with a Web Worker", () => {
           worker = this;
         }
         postMessage() {}
+        terminate() {}
       }
     );
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -76,5 +76,7 @@ describe("with a Web Worker", () => {
     worker.onerror(new Event("error"));
     const timeout = new Promise((resolve) => setTimeout(resolve, 100, "never answered"));
     expect(await Promise.race([result, timeout])).toEqual([0, 2]);
+    // Later searches must not go to the dead worker either
+    expect(await client.filter("post", lines)).toEqual([1]);
   });
 });

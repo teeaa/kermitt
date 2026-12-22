@@ -202,7 +202,7 @@ interface PodTableProps {
   activeNamespace: string;
   onSelectNamespace?: (namespace: string) => void;
   // Pinning actions
-  isPodPinned?: (podName: string) => boolean;
+  isPodPinned?: (pod: ipc.PodSummary) => boolean;
   onTogglePin?: (pod: ipc.PodSummary) => void;
   // Controlled or external search term
   searchTerm?: string;
@@ -1000,7 +1000,7 @@ export const PodTable: React.FC<PodTableProps> = ({
               sortedAndFilteredPods.map((pod, index) => {
                 const isRowSelected = selectedPodNames.includes(pod.name) || selectedPod?.name === pod.name;
                 const allReady = pod.readyContainers === pod.totalContainers;
-                const isPinned = isPodPinned ? isPodPinned(pod.name) : false;
+                const isPinned = isPodPinned ? isPodPinned(pod) : false;
 
                 return (
                   <tr
@@ -1272,7 +1272,7 @@ export const PodTable: React.FC<PodTableProps> = ({
           pod={contextMenuTarget.pod}
           position={contextMenuTarget.position}
           onClose={() => setContextMenuTarget(null)}
-          isPinned={isPodPinned ? isPodPinned(contextMenuTarget.pod.name) : false}
+          isPinned={isPodPinned ? isPodPinned(contextMenuTarget.pod) : false}
           onTogglePin={(pod) => {
             onTogglePin?.(pod);
           }}

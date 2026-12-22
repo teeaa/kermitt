@@ -889,12 +889,17 @@ func DeterminePodStatus(pod *corev1.Pod) string {
 	}
 
 	// 2. Check regular container statuses
-	hasRunning := false
+	// "Completed" only describes the pod when nothing else runs, waits or failed, so it is decided last
+	hasRunning, hasCompleted := false, false
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
 			return cs.State.Waiting.Reason
 		}
 		if cs.State.Terminated != nil {
+			if cs.State.Terminated.Reason == "Completed" {
+				hasCompleted = true
+				continue
+			}
 			if cs.State.Terminated.Reason != "" {
 				return cs.State.Terminated.Reason
 			}
@@ -902,9 +907,12 @@ func DeterminePodStatus(pod *corev1.Pod) string {
 				return fmt.Sprintf("ExitCode:%d", cs.State.Terminated.ExitCode)
 			}
 		}
-		if cs.State.Running != nil && cs.Ready {
+		if cs.State.Running != nil {
 			hasRunning = true
 		}
+	}
+	if hasCompleted && !hasRunning {
+		return "Completed"
 	}
 
 	if pod.Status.Reason != "" {
@@ -993,11 +1001,20 @@ func MapStatefulSetToSummary(s appsv1.StatefulSet) StatefulSetSummary {
 
 // MapJobToSummary converts a batch/v1 Job to JobSummary.
 func MapJobToSummary(j batchv1.Job) JobSummary {
+	// Only the conditions say a job is over: the counters also move while it still runs or retries
 	status := "Running"
-	if j.Status.Succeeded > 0 {
-		status = "Completed"
-	} else if j.Status.Failed > 0 {
-		status = "Failed"
+	finishedAt := j.Status.CompletionTime
+	for _, c := range j.Status.Conditions {
+		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch c.Type {
+		case batchv1.JobComplete:
+			status = "Completed"
+		case batchv1.JobFailed:
+			status = "Failed"
+			finishedAt = &c.LastTransitionTime // failed jobs have no CompletionTime
+		}
 	}
 
 	completionsReq := int32(1)
@@ -1008,8 +1025,8 @@ func MapJobToSummary(j batchv1.Job) JobSummary {
 
 	duration := "-"
 	if j.Status.StartTime != nil {
-		if j.Status.CompletionTime != nil {
-			d := j.Status.CompletionTime.Sub(j.Status.StartTime.Time).Round(time.Second)
+		if finishedAt != nil {
+			d := finishedAt.Sub(j.Status.StartTime.Time).Round(time.Second)
 			duration = d.String()
 		} else {
 			d := time.Since(j.Status.StartTime.Time).Round(time.Second)

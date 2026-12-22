@@ -51,3 +51,35 @@ describe("Copy Container Image", () => {
     expect(writeText).not.toHaveBeenCalled();
   });
 });
+
+describe("status filter", () => {
+  const pods = ["Running", "Pending"].map((status) => ({
+    name: `pod-${status}`,
+    namespace: "ns",
+    status,
+    containers: [],
+  })) as unknown as ipc.PodSummary[];
+  const renderTable = (searchTerm?: string) =>
+    render(
+      <PodTable
+        pods={pods}
+        selectedPod={null}
+        onSelectPod={() => {}}
+        activeNamespace="ns"
+        searchTerm={searchTerm}
+      />
+    );
+
+  it("shows running pods by default and the rest when All is chosen", () => {
+    renderTable("");
+    expect(screen.getByText("pod-Running")).toBeTruthy();
+    expect(screen.queryByText("pod-Pending")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Filter pods by status"), { target: { value: "ALL" } });
+    expect(screen.getByText("pod-Pending")).toBeTruthy();
+  });
+
+  it("starts on All when opened with a search", () => {
+    renderTable("pod");
+    expect(screen.getByText("pod-Pending")).toBeTruthy();
+  });
+});

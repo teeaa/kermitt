@@ -4,12 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sort"
-	"strings"
 	"sync"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -61,52 +58,7 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 
 	res := make([]NodeSummary, 0, len(list.Items))
 	for _, n := range list.Items {
-		status := "NotReady"
-		for _, cond := range n.Status.Conditions {
-			if cond.Type == corev1.NodeReady && cond.Status == corev1.ConditionTrue {
-				status = "Ready"
-				break
-			}
-		}
-
-		var roles []string
-		for k := range n.Labels {
-			if strings.HasPrefix(k, "node-role.kubernetes.io/") {
-				role := strings.TrimPrefix(k, "node-role.kubernetes.io/")
-				if role != "" {
-					roles = append(roles, role)
-				}
-			}
-		}
-		if len(roles) == 0 {
-			if r, ok := n.Labels["kubernetes.io/role"]; ok && r != "" {
-				roles = append(roles, r)
-			} else {
-				roles = append(roles, "worker")
-			}
-		}
-		sort.Strings(roles)
-
-		internalIP := "<none>"
-		for _, addr := range n.Status.Addresses {
-			if addr.Type == corev1.NodeInternalIP {
-				internalIP = addr.Address
-				break
-			}
-		}
-		if internalIP == "<none>" && len(n.Status.Addresses) > 0 {
-			internalIP = n.Status.Addresses[0].Address
-		}
-
-		res = append(res, NodeSummary{
-			Name:       n.Name,
-			Status:     status,
-			Roles:      strings.Join(roles, ", "),
-			Version:    n.Status.NodeInfo.KubeletVersion,
-			InternalIP: internalIP,
-			OSImage:    n.Status.NodeInfo.OSImage,
-			Age:        FormatAge(n.CreationTimestamp.Time),
-		})
+		res = append(res, MapNodeToSummary(n))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetNodes(res) })
 
@@ -170,56 +122,7 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 
 	res := make([]ServiceSummary, 0, len(list.Items))
 	for _, s := range list.Items {
-		var externalIPs []string
-		for _, ing := range s.Status.LoadBalancer.Ingress {
-			if ing.IP != "" {
-				externalIPs = append(externalIPs, ing.IP)
-			} else if ing.Hostname != "" {
-				externalIPs = append(externalIPs, ing.Hostname)
-			}
-		}
-		if len(externalIPs) == 0 && len(s.Spec.ExternalIPs) > 0 {
-			externalIPs = append(externalIPs, s.Spec.ExternalIPs...)
-		}
-		extIPStr := "<none>"
-		if len(externalIPs) > 0 {
-			extIPStr = strings.Join(externalIPs, ", ")
-		} else if s.Spec.Type == corev1.ServiceTypeLoadBalancer {
-			extIPStr = "<pending>"
-		}
-
-		var portStrs []string
-		for _, p := range s.Spec.Ports {
-			proto := string(p.Protocol)
-			if proto == "" {
-				proto = "TCP"
-			}
-			if p.NodePort != 0 {
-				portStrs = append(portStrs, fmt.Sprintf("%d:%d/%s", p.Port, p.NodePort, proto))
-			} else {
-				portStrs = append(portStrs, fmt.Sprintf("%d/%s", p.Port, proto))
-			}
-		}
-		portsStr := "<none>"
-		if len(portStrs) > 0 {
-			portsStr = strings.Join(portStrs, ", ")
-		}
-
-		clusterIP := s.Spec.ClusterIP
-		if clusterIP == "" {
-			clusterIP = "<none>"
-		}
-
-		res = append(res, ServiceSummary{
-			Name:       s.Name,
-			Namespace:  s.Namespace,
-			Type:       string(s.Spec.Type),
-			ClusterIP:  clusterIP,
-			ExternalIP: extIPStr,
-			Ports:      portsStr,
-			Age:        FormatAge(s.CreationTimestamp.Time),
-			Selector:   s.Spec.Selector,
-		})
+		res = append(res, MapServiceToSummary(s))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetServices(ns, res) })
 
@@ -279,43 +182,7 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 
 	res := make([]IngressSummary, 0, len(list.Items))
 	for _, ing := range list.Items {
-		var hosts []string
-		for _, r := range ing.Spec.Rules {
-			if r.Host != "" {
-				hosts = append(hosts, r.Host)
-			}
-		}
-		hostsStr := "*"
-		if len(hosts) > 0 {
-			hostsStr = strings.Join(hosts, ", ")
-		}
-
-		var endpoints []string
-		for _, lb := range ing.Status.LoadBalancer.Ingress {
-			if lb.IP != "" {
-				endpoints = append(endpoints, lb.IP)
-			} else if lb.Hostname != "" {
-				endpoints = append(endpoints, lb.Hostname)
-			}
-		}
-		endpointStr := "<none>"
-		if len(endpoints) > 0 {
-			endpointStr = strings.Join(endpoints, ", ")
-		}
-
-		className := "<default>"
-		if ing.Spec.IngressClassName != nil && *ing.Spec.IngressClassName != "" {
-			className = *ing.Spec.IngressClassName
-		}
-
-		res = append(res, IngressSummary{
-			Name:      ing.Name,
-			Namespace: ing.Namespace,
-			Hosts:     hostsStr,
-			Endpoints: endpointStr,
-			ClassName: className,
-			Age:       FormatAge(ing.CreationTimestamp.Time),
-		})
+		res = append(res, MapIngressToSummary(ing))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetIngresses(ns, res) })
 

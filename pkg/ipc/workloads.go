@@ -7,9 +7,6 @@ import (
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
-	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -62,42 +59,7 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 
 	res := make([]DeploymentSummary, 0, len(list.Items))
 	for _, d := range list.Items {
-		totalReplicas := int32(1)
-		if d.Spec.Replicas != nil {
-			totalReplicas = *d.Spec.Replicas
-		}
-		readyReplicas := d.Status.ReadyReplicas
-		status := "Ready"
-		if readyReplicas < totalReplicas {
-			if d.Status.UnavailableReplicas > 0 {
-				status = "Degraded"
-			} else {
-				status = "Progressing"
-			}
-		}
-		if totalReplicas == 0 {
-			status = "Ready"
-		}
-
-		conditions := "Available: True"
-		for _, c := range d.Status.Conditions {
-			if c.Type == appsv1.DeploymentAvailable && c.Status != corev1.ConditionTrue {
-				conditions = fmt.Sprintf("Available: %s (%s)", c.Status, c.Reason)
-			}
-		}
-
-		res = append(res, DeploymentSummary{
-			Name:          d.Name,
-			Namespace:     d.Namespace,
-			Status:        status,
-			Ready:         fmt.Sprintf("%d/%d", readyReplicas, totalReplicas),
-			ReadyReplicas: readyReplicas,
-			TotalReplicas: totalReplicas,
-			UpToDate:      d.Status.UpdatedReplicas,
-			Available:     d.Status.AvailableReplicas,
-			Age:           FormatAge(d.CreationTimestamp.Time),
-			Conditions:    conditions,
-		})
+		res = append(res, MapDeploymentToSummary(d))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetDeployments(ns, res) })
 
@@ -157,33 +119,7 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 
 	res := make([]StatefulSetSummary, 0, len(list.Items))
 	for _, s := range list.Items {
-		totalReplicas := int32(1)
-		if s.Spec.Replicas != nil {
-			totalReplicas = *s.Spec.Replicas
-		}
-		readyReplicas := s.Status.ReadyReplicas
-		status := "Ready"
-		if readyReplicas < totalReplicas {
-			if readyReplicas == 0 && totalReplicas > 0 {
-				status = "Degraded"
-			} else {
-				status = "Progressing"
-			}
-		}
-		if totalReplicas == 0 {
-			status = "Ready"
-		}
-
-		res = append(res, StatefulSetSummary{
-			Name:          s.Name,
-			Namespace:     s.Namespace,
-			Status:        status,
-			Ready:         fmt.Sprintf("%d/%d", readyReplicas, totalReplicas),
-			ReadyReplicas: readyReplicas,
-			TotalReplicas: totalReplicas,
-			Age:           FormatAge(s.CreationTimestamp.Time),
-			ServiceName:   s.Spec.ServiceName,
-		})
+		res = append(res, MapStatefulSetToSummary(s))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetStatefulSets(ns, res) })
 
@@ -243,7 +179,7 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 
 	res := make([]JobSummary, 0, len(list.Items))
 	for _, j := range list.Items {
-		res = append(res, formatJobSummary(&j))
+		res = append(res, MapJobToSummary(j))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetJobs(ns, res) })
 
@@ -303,26 +239,7 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 
 	res := make([]CronJobSummary, 0, len(list.Items))
 	for _, cj := range list.Items {
-		suspend := false
-		if cj.Spec.Suspend != nil {
-			suspend = *cj.Spec.Suspend
-		}
-
-		lastSchedule := "-"
-		if cj.Status.LastScheduleTime != nil {
-			lastSchedule = FormatAge(cj.Status.LastScheduleTime.Time) + " ago"
-		}
-
-		res = append(res, CronJobSummary{
-			Name:                cj.Name,
-			Namespace:           cj.Namespace,
-			Schedule:            cj.Spec.Schedule,
-			ScheduleDescription: formatScheduleDescription(cj.Spec.Schedule),
-			Suspend:             suspend,
-			ActiveJobs:          len(cj.Status.Active),
-			LastSchedule:        lastSchedule,
-			Age:                 FormatAge(cj.CreationTimestamp.Time),
-		})
+		res = append(res, MapCronJobToSummary(cj))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetCronJobs(ns, res) })
 
@@ -332,70 +249,6 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 	}
 	slog.Info("GetCronJobs returned", "namespace", ns, "count", len(res), "cronjobs", names)
 	return res, nil
-}
-
-func formatScheduleDescription(schedule string) string {
-	switch schedule {
-	case "0 * * * *":
-		return "Every hour at minute 0"
-	case "0 0 * * *":
-		return "Every day at midnight"
-	case "0 2 * * *":
-		return "Every day at 02:00 UTC"
-	case "0 0 * * 0":
-		return "Every Sunday at midnight"
-	case "*/5 * * * *":
-		return "Every 5 minutes"
-	case "*/15 * * * *":
-		return "Every 15 minutes"
-	default:
-		return fmt.Sprintf("Cron: %s", schedule)
-	}
-}
-
-// formatJobSummary converts a Kubernetes batchv1.Job to JobSummary.
-func formatJobSummary(j *batchv1.Job) JobSummary {
-	if j == nil {
-		return JobSummary{}
-	}
-	status := "Running"
-	if j.Status.Succeeded > 0 {
-		status = "Completed"
-	} else if j.Status.Failed > 0 {
-		status = "Failed"
-	}
-
-	completionsReq := int32(1)
-	if j.Spec.Completions != nil {
-		completionsReq = *j.Spec.Completions
-	}
-	completions := fmt.Sprintf("%d/%d", j.Status.Succeeded, completionsReq)
-
-	duration := "-"
-	if j.Status.StartTime != nil {
-		if j.Status.CompletionTime != nil {
-			d := j.Status.CompletionTime.Sub(j.Status.StartTime.Time).Round(time.Second)
-			duration = d.String()
-		} else {
-			d := time.Since(j.Status.StartTime.Time).Round(time.Second)
-			duration = fmt.Sprintf("%s (running)", d.String())
-		}
-	}
-
-	image := ""
-	if len(j.Spec.Template.Spec.Containers) > 0 {
-		image = j.Spec.Template.Spec.Containers[0].Image
-	}
-
-	return JobSummary{
-		Name:        j.Name,
-		Namespace:   j.Namespace,
-		Status:      status,
-		Completions: completions,
-		Duration:    duration,
-		Age:         FormatAge(j.CreationTimestamp.Time),
-		Image:       image,
-	}
 }
 
 // TriggerCronJob creates and triggers an immediate execution of a new Job from a CronJob.
@@ -420,7 +273,7 @@ func (b *KubeBridge) TriggerCronJob(contextName, namespace, cronJobName string) 
 		return nil, NewAppError(ErrCodeInternalError, fmt.Sprintf("failed to trigger cronjob %s/%s", namespace, cronJobName), err.Error(), false)
 	}
 
-	summary := formatJobSummary(createdJob)
+	summary := MapJobToSummary(*createdJob)
 	slog.Info("TriggerCronJob returned", "cronjob", cronJobName, "namespace", namespace, "triggeredJob", summary.Name)
 	return &summary, nil
 }
@@ -447,7 +300,7 @@ func (b *KubeBridge) RerunJob(contextName, namespace, jobName string) (*JobSumma
 		return nil, NewAppError(ErrCodeInternalError, fmt.Sprintf("failed to rerun job %s/%s", namespace, jobName), err.Error(), false)
 	}
 
-	summary := formatJobSummary(createdJob)
+	summary := MapJobToSummary(*createdJob)
 	slog.Info("RerunJob returned", "job", jobName, "namespace", namespace, "newJob", summary.Name)
 	return &summary, nil
 }

@@ -245,7 +245,10 @@ export const PodTable: React.FC<PodTableProps> = ({
   const safePods = useMemo(() => (Array.isArray(pods) ? pods : []), [pods]);
 
   const [internalSearchTerm, setInternalSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilterType>("ALL");
+  const [statusFilter, setStatusFilter] = useState<StatusFilterType>(
+    // Arriving from a workload's "show pods" sets a search; its failing pods must be visible
+    externalSearchTerm ? "ALL" : "RUNNING"
+  );
   const [showCompleted, setShowCompleted] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_SHOW_COMPLETED);
@@ -262,9 +265,6 @@ export const PodTable: React.FC<PodTableProps> = ({
       try {
         localStorage.setItem(STORAGE_KEY_SHOW_COMPLETED, String(next));
       } catch {}
-      if (!next && statusFilter === "COMPLETED") {
-        setStatusFilter("ALL");
-      }
       return next;
     });
   };
@@ -405,7 +405,7 @@ export const PodTable: React.FC<PodTableProps> = ({
         return pod.status === "Pending";
       }
 
-      // Default ALL view hides Completed/Succeeded pods unless toggled on
+      // ALL view hides Completed/Succeeded pods unless toggled on
       return showCompleted || !isCompletedPod(pod);
     });
   }, [safePods, activeSearchTerm, statusFilter, showCompleted]);
@@ -615,116 +615,56 @@ export const PodTable: React.FC<PodTableProps> = ({
 
         {/* Search & Quick Filters */}
         <div className="flex items-center space-x-2.5">
-          {/* Quick Filter Tabs */}
-          <div className="hidden md:flex items-center p-0.5 bg-slate-950 border border-slate-800 rounded-lg text-xs">
-            <button
-              type="button"
-              onClick={() => setStatusFilter("ALL")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "ALL"
-                  ? "bg-slate-800 text-slate-100 font-medium shadow-xs"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              All ({counts.all})
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter("RUNNING")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "RUNNING"
-                  ? "bg-emerald-950/80 text-emerald-300 font-medium border border-emerald-800/60 shadow-xs"
-                  : "text-slate-400 hover:text-emerald-400"
-              }`}
-            >
-              Running ({counts.running})
-            </button>
+          <select
+            aria-label="Filter pods by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as StatusFilterType)}
+            className="bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+          >
+            <option value="ALL">All ({counts.all})</option>
+            <option value="RUNNING">Running ({counts.running})</option>
+            <option value="ISSUES">Issues ({counts.issues})</option>
+            <option value="PENDING">Pending ({counts.pending})</option>
+            <option value="COMPLETED">Completed ({counts.completed})</option>
+          </select>
 
-            {/* Accentuated Issues Filter Tab */}
+          {/* Completed toggle only affects the All view */}
+          {statusFilter === "ALL" && (
             <button
               type="button"
-              onClick={() => setStatusFilter("ISSUES")}
-              className={`px-2.5 py-1 rounded-md transition-colors flex items-center space-x-1.5 ${
-                statusFilter === "ISSUES"
-                  ? "bg-rose-950 text-rose-300 font-medium border border-rose-800 shadow-xs ring-1 ring-rose-500/40"
-                  : counts.issues > 0
-                  ? "bg-rose-500/20 text-rose-400 border border-rose-500/40 font-semibold hover:bg-rose-500/30"
-                  : "text-slate-400 hover:text-rose-400"
+              onClick={toggleShowCompleted}
+              title={
+                showCompleted
+                  ? "Hide completed pods from the All view"
+                  : "Include completed pods in the All view"
+              }
+              className={`px-2 py-1.5 rounded-md text-xs border transition-colors flex items-center space-x-1.5 flex-shrink-0 cursor-pointer ${
+                showCompleted
+                  ? "bg-blue-950/70 border-blue-700/80 text-blue-300 font-medium"
+                  : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
               }`}
             >
-              <span>Issues</span>
+              {showCompleted ? (
+                <Eye className="w-3.5 h-3.5 text-blue-400" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+              )}
+              <span className="hidden lg:inline">
+                {showCompleted ? "Showing Completed" : "Completed"}
+              </span>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                  counts.issues > 0
-                    ? "bg-rose-500/30 text-rose-300 font-bold border border-rose-500/50"
-                    : "bg-slate-800 text-slate-400"
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                  showCompleted
+                    ? "bg-blue-500/20 text-blue-200"
+                    : counts.completed > 0
+                    ? "bg-slate-800 text-slate-300"
+                    : "bg-slate-900 text-slate-500"
                 }`}
               >
-                {counts.issues}
+                {counts.completed}
               </span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter("PENDING")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "PENDING"
-                  ? "bg-amber-950/80 text-amber-300 font-medium border border-amber-800/60 shadow-xs"
-                  : "text-slate-400 hover:text-amber-400"
-              }`}
-            >
-              Pending ({counts.pending})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter("COMPLETED")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "COMPLETED"
-                  ? "bg-blue-950/80 text-blue-300 font-medium border border-blue-800/60 shadow-xs"
-                  : "text-slate-400 hover:text-blue-400"
-              }`}
-              title="Show only Completed / Succeeded pods"
-            >
-              Completed ({counts.completed})
-            </button>
-          </div>
-
-          {/* Easy One-Click Toggle for Completed Pods in Default View */}
-          <button
-            type="button"
-            onClick={toggleShowCompleted}
-            title={
-              showCompleted
-                ? "Hide completed pods from the default All view"
-                : "Include completed pods in the default All view"
-            }
-            className={`px-2 py-1.5 rounded-md text-xs border transition-colors flex items-center space-x-1.5 flex-shrink-0 cursor-pointer ${
-              showCompleted
-                ? "bg-blue-950/70 border-blue-700/80 text-blue-300 font-medium"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
-            }`}
-          >
-            {showCompleted ? (
-              <Eye className="w-3.5 h-3.5 text-blue-400" />
-            ) : (
-              <EyeOff className="w-3.5 h-3.5 text-slate-500" />
-            )}
-            <span className="hidden lg:inline">
-              {showCompleted ? "Showing Completed" : "Completed"}
-            </span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                showCompleted
-                  ? "bg-blue-500/20 text-blue-200"
-                  : counts.completed > 0
-                  ? "bg-slate-800 text-slate-300"
-                  : "bg-slate-900 text-slate-500"
-              }`}
-            >
-              {counts.completed}
-            </span>
-          </button>
+          )}
 
           {/* Substring Search Input */}
           <div className="relative min-w-[220px]">
@@ -960,8 +900,10 @@ export const PodTable: React.FC<PodTableProps> = ({
                         statusFilter === "ALL" &&
                         !showCompleted &&
                         counts.completed > 0
-                          ? "Completed pods are hidden in the default view."
-                          : `No pods match "${activeSearchTerm}" with status "${statusFilter}".`}
+                          ? "Completed pods are hidden in the All view."
+                          : activeSearchTerm
+                          ? `No pods match "${activeSearchTerm}" with status "${statusFilter}".`
+                          : `No pods with status "${statusFilter}".`}
                       </p>
                     </div>
                     {!activeSearchTerm &&
@@ -981,7 +923,7 @@ export const PodTable: React.FC<PodTableProps> = ({
                         onClick={resetFilters}
                         className="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors border border-slate-700"
                       >
-                        Reset Filters
+                        Show All Pods
                       </button>
                     )}
                   </div>

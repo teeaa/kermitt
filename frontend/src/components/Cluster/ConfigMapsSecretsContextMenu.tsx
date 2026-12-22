@@ -20,6 +20,7 @@ interface ConfigMapsSecretsContextMenuProps {
   onInspectYaml: (item: ipc.ConfigMapSummary | ipc.SecretSummary) => void;
   onDelete: (item: ipc.ConfigMapSummary | ipc.SecretSummary) => void;
   onToast: (msg: string) => void;
+  mutationsDisabled?: boolean;
 }
 
 export const ConfigMapsSecretsContextMenu: React.FC<ConfigMapsSecretsContextMenuProps> = ({
@@ -32,6 +33,7 @@ export const ConfigMapsSecretsContextMenu: React.FC<ConfigMapsSecretsContextMenu
   onInspectYaml,
   onDelete,
   onToast,
+  mutationsDisabled = false,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
   const [copiedAction, setCopiedAction] = React.useState<string | null>(null);
@@ -142,11 +144,12 @@ export const ConfigMapsSecretsContextMenu: React.FC<ConfigMapsSecretsContextMenu
 
         <button
           type="button"
+          disabled={mutationsDisabled}
           onClick={() => {
             onDelete(item);
             onClose();
           }}
-          className="w-full px-3 py-1.5 flex items-center space-x-2.5 hover:bg-rose-950/60 text-rose-300 hover:text-rose-200 text-left transition-colors cursor-pointer"
+          className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 flex items-center space-x-2.5 hover:bg-rose-950/60 text-rose-300 hover:text-rose-200 text-left transition-colors cursor-pointer"
         >
           <Trash2 className="w-3.5 h-3.5 text-rose-400" />
           <span>Delete {typeLabel}</span>

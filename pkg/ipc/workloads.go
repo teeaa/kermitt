@@ -35,6 +35,7 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 		}
 	}
 
+	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
 	if b.clientManager == nil {
 		slog.Warn("GetDeployments: client manager is nil")
@@ -98,9 +99,7 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 			Conditions:    conditions,
 		})
 	}
-	if b.workloadCache != nil {
-		b.workloadCache.SetDeployments(ns, res)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetDeployments(ns, res) })
 
 	names := make([]string, 0, len(res))
 	for _, d := range res {
@@ -131,6 +130,7 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 		}
 	}
 
+	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
 	if b.clientManager == nil {
 		slog.Warn("GetStatefulSets: client manager is nil")
@@ -185,9 +185,7 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 			ServiceName:   s.Spec.ServiceName,
 		})
 	}
-	if b.workloadCache != nil {
-		b.workloadCache.SetStatefulSets(ns, res)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetStatefulSets(ns, res) })
 
 	names := make([]string, 0, len(res))
 	for _, s := range res {
@@ -218,6 +216,7 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 		}
 	}
 
+	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
 	if b.clientManager == nil {
 		slog.Warn("GetJobs: client manager is nil")
@@ -246,9 +245,7 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 	for _, j := range list.Items {
 		res = append(res, formatJobSummary(&j))
 	}
-	if b.workloadCache != nil {
-		b.workloadCache.SetJobs(ns, res)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetJobs(ns, res) })
 
 	names := make([]string, 0, len(res))
 	for _, j := range res {
@@ -279,6 +276,7 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 		}
 	}
 
+	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
 	if b.clientManager == nil {
 		slog.Warn("GetCronJobs: client manager is nil")
@@ -326,9 +324,7 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 			Age:                 FormatAge(cj.CreationTimestamp.Time),
 		})
 	}
-	if b.workloadCache != nil {
-		b.workloadCache.SetCronJobs(ns, res)
-	}
+	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetCronJobs(ns, res) })
 
 	names := make([]string, 0, len(res))
 	for _, cj := range res {

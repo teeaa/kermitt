@@ -649,13 +649,19 @@ export function App() {
     };
   }, [activeContext]);
 
+  // Sequence number of the latest pod request; responses to older ones (from a previous context
+  // or namespace) are ignored.
+  const podRequestSeqRef = useRef(0);
+
   // Fetch pods whenever activeContext or activeNamespace changes after bootstrap
   const refreshPods = useCallback(async () => {
     if (!activeContext) return;
+    const seq = ++podRequestSeqRef.current;
     setLoadingPods(true);
     setErrorMessage(null);
     try {
       const podList = await kubeApi.getPods(activeNamespace);
+      if (seq !== podRequestSeqRef.current) return;
       const safePods = Array.isArray(podList) ? podList : [];
       setPods(safePods);
       workloadsStore.setPods(safePods);
@@ -670,12 +676,13 @@ export function App() {
         handleRefreshNamespaces();
       }
     } catch (err: any) {
+      if (seq !== podRequestSeqRef.current) return;
       console.error("[APP] Failed to retrieve pods from cluster:", err);
       setPods([]);
       reportApiError(err, "pods", activeNamespace);
       setErrorMessage(err?.message || "Failed to retrieve pods from cluster");
     } finally {
-      setLoadingPods(false);
+      if (seq === podRequestSeqRef.current) setLoadingPods(false);
     }
   }, [activeContext, activeNamespace, handleRefreshNamespaces]);
 
@@ -725,6 +732,16 @@ export function App() {
     setLoadingContext(true);
     try {
       await kubeApi.switchContext(contextName);
+      // Everything on screen belongs to the previous cluster. Drop it, and anything still in
+      // flight, so no action can target a same-named resource in the new one.
+      podRequestSeqRef.current++;
+      setPods([]);
+      setClusterOverview(null);
+      setDetailsPod(null);
+      setIsDetailsOpen(false);
+      setConfirmAction(null);
+      setFileTransferTarget(null);
+      setExecTarget(null);
       setActiveContext(contextName);
       const savedSettings = await kubeApi.getAppSettings().catch(() => null);
       const restoredNs =
@@ -742,6 +759,8 @@ export function App() {
       setClusterHealthInfo(healthInfo ?? null);
       setIsContextsLoading(false);
       setIsNamespacesLoading(false);
+      // Reconnecting to the same context changes no state, so nothing else would reload the pods
+      if (contextName === activeContext) refreshPods();
     } catch (err: any) {
       console.error("[APP] Failed to switch context:", err);
       setErrorMessage(err?.message || `Failed to switch context to ${contextName}`);
@@ -1073,7 +1092,7 @@ export function App() {
                   onSearchTermChange={setPodSearchTerm}
                   enabledTools={enabledTools}
                   onExecuteTool={handleExecuteQuickTool}
-                  mutationsDisabled={false}
+                  mutationsDisabled={loadingContext}
                   onInspectPod={(pod, tab) => {
                     setDetailsPod(pod);
                     setDetailsInitialTab(tab || "containers");
@@ -1096,9 +1115,10 @@ export function App() {
             ) : activeResource === "deployments" ? (
               <div className="h-full flex flex-col min-w-0">
                 <DeploymentsView
+                  key={activeContext}
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
-                  mutationsDisabled={false}
+                  mutationsDisabled={loadingContext}
                   onToast={(msg) => {
                     setToastMessage(msg);
                     setTimeout(() => setToastMessage(null), 3500);
@@ -1111,9 +1131,10 @@ export function App() {
             ) : activeResource === "statefulsets" ? (
               <div className="h-full flex flex-col min-w-0">
                 <StatefulSetsView
+                  key={activeContext}
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
-                  mutationsDisabled={false}
+                  mutationsDisabled={loadingContext}
                   onToast={(msg) => {
                     setToastMessage(msg);
                     setTimeout(() => setToastMessage(null), 3500);
@@ -1147,6 +1168,8 @@ export function App() {
             ) : activeResource === "configmaps" ? (
               <div className="h-full flex flex-col min-w-0">
                 <ConfigMapsSecretsView
+                  key={activeContext}
+                  mutationsDisabled={loadingContext}
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
                   onToast={(msg) => {
@@ -1159,10 +1182,11 @@ export function App() {
             ) : (
               <div className="h-full flex flex-col min-w-0">
                 <JobsView
+                  key={activeContext}
                   resourceType={activeResource}
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
-                  mutationsDisabled={false}
+                  mutationsDisabled={loadingContext}
                   onToast={(msg) => {
                     setToastMessage(msg);
                     setTimeout(() => setToastMessage(null), 3500);
@@ -1289,7 +1313,8 @@ export function App() {
                 <strong className="font-mono text-cyan-300">
                   {confirmAction.pod.namespace}
                 </strong>
-                ? If backed by a controller, a replacement pod will spin up automatically.
+                ? It will shut down gracefully and its controller will start a replacement. Pods
+                without a controller can&apos;t be restarted.
               </>
             )
           }

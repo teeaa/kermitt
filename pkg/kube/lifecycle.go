@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -9,6 +10,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
+
+// ErrPodNotManaged is returned when a restart is requested for a pod that no controller would recreate.
+var ErrPodNotManaged = errors.New("pod is not managed by a controller, so deleting it would not restart it")
 
 // DeletePod deletes a pod in the specified namespace with an optional grace period.
 func DeletePod(ctx context.Context, clientset kubernetes.Interface, namespace, podName string, gracePeriodSeconds *int64) error {
@@ -35,8 +39,10 @@ func DeletePod(ctx context.Context, clientset kubernetes.Interface, namespace, p
 	return nil
 }
 
-// RestartPod restarts a pod by initiating standard deletion, prompting managing controllers
-// (Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs) to spin up a new healthy replacement.
+// RestartPod restarts a pod by deleting it so that its managing controller creates a replacement.
+// The pod's own termination grace period applies, so containers can shut down cleanly.
+// Pods without a controller are refused: nothing would recreate them, so "restarting" one would
+// permanently delete it.
 func RestartPod(ctx context.Context, clientset kubernetes.Interface, namespace, podName string) error {
 	if clientset == nil {
 		return fmt.Errorf("kubernetes clientset is nil")
@@ -45,30 +51,24 @@ func RestartPod(ctx context.Context, clientset kubernetes.Interface, namespace, 
 		return fmt.Errorf("namespace and podName must not be empty")
 	}
 
-	// Attempt to inspect owner references to verify if pod is managed by a controller
 	pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
-	if err == nil && pod != nil && len(pod.OwnerReferences) > 0 {
-		slog.Info("[LIFECYCLE] Triggered pod restart",
-			"namespace", namespace,
-			"pod", podName,
-			"ownerKind", pod.OwnerReferences[0].Kind,
-			"ownerName", pod.OwnerReferences[0].Name,
-		)
-	} else {
-		slog.Info("[LIFECYCLE] Triggered pod restart", "namespace", namespace, "pod", podName)
+	if err != nil {
+		return fmt.Errorf("failed to get pod %s/%s: %w", namespace, podName, err)
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil {
+		return fmt.Errorf("%w: %s/%s", ErrPodNotManaged, namespace, podName)
 	}
 
-	gracePeriod := int64(0)
-	deleteOptions := metav1.DeleteOptions{
-		GracePeriodSeconds: &gracePeriod,
-	}
-	err = clientset.CoreV1().Pods(namespace).Delete(ctx, podName, deleteOptions)
-	if err != nil {
+	// The UID precondition guarantees we delete the pod we just inspected, not a namesake
+	// (StatefulSet replacements reuse the same name).
+	deleteOptions := metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(pod.UID))}
+	if err := clientset.CoreV1().Pods(namespace).Delete(ctx, podName, deleteOptions); err != nil {
 		slog.Error("[LIFECYCLE] Failed to restart pod", "namespace", namespace, "pod", podName, "error", err)
 		return fmt.Errorf("failed to restart pod %s/%s: %w", namespace, podName, err)
 	}
 
-	slog.Info("[LIFECYCLE] Pod restart deletion completed successfully", "namespace", namespace, "pod", podName)
+	slog.Info("[LIFECYCLE] Triggered pod restart", "namespace", namespace, "pod", podName, "ownerKind", owner.Kind, "ownerName", owner.Name)
 	return nil
 }
 

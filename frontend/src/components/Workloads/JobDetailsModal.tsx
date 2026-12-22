@@ -5,12 +5,15 @@ import {
   Activity,
   Copy,
   Check,
-  CheckCircle2,
-  AlertCircle,
-  Clock,
   Briefcase,
   CalendarClock,
 } from "lucide-react";
+import {
+  LiveContent,
+  ResourceEventList,
+  useResourceEvents,
+  useResourceYaml,
+} from "../Common/ResourceInspector";
 import { JobItem, CronJobItem } from "./JobsView";
 
 export interface JobDetailsModalProps {
@@ -47,146 +50,22 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
+  const isJob = itemType === "jobs";
+  const kind = isJob ? "Job" : "CronJob";
+  const namespace = item?.namespace ?? "";
+  const name = item?.name ?? "";
+  const canLoad = isOpen && !!item;
+  const yaml = useResourceYaml(canLoad, kind, namespace, name);
+  const events = useResourceEvents(canLoad, kind, namespace, name);
+
   if (!isOpen || !item) return null;
 
-  const isJob = itemType === "jobs";
-  const job = isJob ? (item as JobItem) : null;
-  const cron = !isJob ? (item as CronJobItem) : null;
-
-  // Synthesize realistic Kubernetes YAML manifest
-  const yamlContent = isJob
-    ? `apiVersion: batch/v1
-kind: Job
-metadata:
-  name: ${job?.name}
-  namespace: ${job?.namespace}
-  labels:
-    app.kubernetes.io/name: ${job?.name.split("-")[0]}
-    app.kubernetes.io/managed-by: kermitt
-    job-name: ${job?.name}
-spec:
-  completions: 1
-  parallelism: 1
-  backoffLimit: 4
-  template:
-    metadata:
-      labels:
-        job-name: ${job?.name}
-    spec:
-      restartPolicy: OnFailure
-      containers:
-      - name: worker
-        image: ${job?.image}
-        resources:
-          limits:
-            cpu: "500m"
-            memory: "512Mi"
-          requests:
-            cpu: "100m"
-            memory: "128Mi"
-status:
-  conditions:
-  - type: ${job?.status === "Completed" ? "Complete" : job?.status === "Failed" ? "Failed" : "Active"}
-    status: "True"
-    lastProbeTime: "2026-09-03T12:00:00Z"
-    lastTransitionTime: "2026-09-03T12:00:15Z"
-  startTime: "2026-09-03T12:00:00Z"
-  completionTime: "${job?.status === "Completed" ? "2026-09-03T12:04:12Z" : ""}"
-  succeeded: ${job?.status === "Completed" ? 1 : 0}
-  failed: ${job?.status === "Failed" ? 1 : 0}
-  active: ${job?.status === "Running" ? 1 : 0}`
-    : `apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: ${cron?.name}
-  namespace: ${cron?.namespace}
-  labels:
-    app.kubernetes.io/name: ${cron?.name.split("-")[0]}
-    app.kubernetes.io/managed-by: kermitt
-spec:
-  schedule: "${cron?.schedule}"
-  concurrencyPolicy: Forbid
-  suspend: ${cron?.suspend}
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 1
-  jobTemplate:
-    spec:
-      template:
-        spec:
-          restartPolicy: OnFailure
-          containers:
-          - name: runner
-            image: registry.k8s.io/${cron?.name.split("-")[0]}:latest
-status:
-  lastScheduleTime: "2026-09-03T10:30:00Z"
-  active: ${cron && cron.activeJobs > 0 ? `\n  - apiVersion: batch/v1\n    kind: Job\n    name: ${cron?.name}-manual` : "[]"}`;
-
-  // Synthesize realistic Kubernetes event timeline
-  const events = isJob
-    ? [
-        {
-          type: "Normal",
-          reason: "SuccessfulCreate",
-          age: job?.age || "10m",
-          message: `Created pod: ${job?.name}-w8x4l`,
-        },
-        {
-          type: "Normal",
-          reason: "Scheduled",
-          age: job?.age || "9m",
-          message: `Successfully assigned ${job?.namespace}/${job?.name}-w8x4l to node-worker-01`,
-        },
-        {
-          type: "Normal",
-          reason: "Pulled",
-          age: job?.age || "8m",
-          message: `Container image "${job?.image}" already present on machine`,
-        },
-        job?.status === "Failed"
-          ? {
-              type: "Warning",
-              reason: "BackOff",
-              age: job?.age || "2m",
-              message: "Back-off restarting failed container worker in pod",
-            }
-          : {
-              type: "Normal",
-              reason: "Completed",
-              age: job?.age || "5m",
-              message: "Job completed successfully with 1/1 completions",
-            },
-      ]
-    : [
-        {
-          type: "Normal",
-          reason: "Scheduled",
-          age: cron?.lastSchedule || "15m ago",
-          message: `CronJob ${cron?.name} scheduled job run: ${cron?.name}-28492019`,
-        },
-        {
-          type: "Normal",
-          reason: "SuccessfulCreate",
-          age: cron?.lastSchedule || "15m ago",
-          message: `Created Job ${cron?.name}-28492019 from CronJob spec`,
-        },
-        cron?.suspend
-          ? {
-              type: "Warning",
-              reason: "Suspended",
-              age: "1d ago",
-              message: `CronJob ${cron?.name} schedule is suspended (spec.suspend=true)`,
-            }
-          : {
-              type: "Normal",
-              reason: "SawCompletedJob",
-              age: cron?.lastSchedule || "10m ago",
-              message: `Saw completed job: ${cron?.name}-28492019, status: Succeeded`,
-            },
-      ];
+  const copyContent =
+    activeTab === "yaml" ? yaml.data : events.data && JSON.stringify(events.data, null, 2);
 
   const handleCopy = () => {
-    const textToCopy = activeTab === "yaml" ? yamlContent : JSON.stringify(events, null, 2);
-    navigator.clipboard.writeText(textToCopy);
+    if (!copyContent) return;
+    navigator.clipboard.writeText(copyContent);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -225,7 +104,8 @@ status:
             <button
               type="button"
               onClick={handleCopy}
-              className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors border border-slate-700/60 flex items-center space-x-1 text-xs"
+              disabled={!copyContent}
+              className="disabled:opacity-40 p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors border border-slate-700/60 flex items-center space-x-1 text-xs"
               title="Copy content"
             >
               {copied ? (
@@ -276,51 +156,22 @@ status:
             }`}
           >
             <Activity className="w-3.5 h-3.5" />
-            <span>Events ({events.length})</span>
+            <span>Events{events.data ? ` (${events.data.length})` : ""}</span>
           </button>
         </div>
 
         {/* Tab Content */}
         <div className="p-4 overflow-y-auto flex-1 text-xs font-mono">
           {activeTab === "yaml" ? (
-            <pre className="p-3 bg-slate-950 border border-slate-800/80 rounded-lg text-slate-300 text-[11px] leading-5 overflow-x-auto selection:bg-cyan-950 selection:text-cyan-200">
-              {yamlContent}
-            </pre>
+            <LiveContent state={yaml} label="manifest">
+              {(content) => (
+                <pre className="p-3 bg-slate-950 border border-slate-800/80 rounded-lg text-slate-300 text-[11px] leading-5 overflow-x-auto selection:bg-cyan-950 selection:text-cyan-200">
+                  {content}
+                </pre>
+              )}
+            </LiveContent>
           ) : (
-            <div className="space-y-2">
-              {events.map((evt, idx) => (
-                <div
-                  key={idx}
-                  className={`p-3 rounded-lg border flex items-start space-x-3 transition-colors ${
-                    evt.type === "Warning"
-                      ? "bg-rose-950/20 border-rose-900/40 text-rose-300"
-                      : "bg-slate-950/60 border-slate-800 text-slate-300"
-                  }`}
-                >
-                  <div className="mt-0.5 flex-shrink-0">
-                    {evt.type === "Warning" ? (
-                      <AlertCircle className="w-4 h-4 text-rose-400" />
-                    ) : (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="font-semibold text-slate-200 font-sans text-xs">
-                        {evt.reason}
-                      </span>
-                      <span className="text-[10px] text-slate-500 font-sans flex items-center space-x-1">
-                        <Clock className="w-3 h-3" />
-                        <span>{evt.age}</span>
-                      </span>
-                    </div>
-                    <p className="text-[11px] leading-relaxed text-slate-400 break-words">
-                      {evt.message}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <ResourceEventList state={events} />
           )}
         </div>
       </div>

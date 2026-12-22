@@ -26,6 +26,8 @@ export namespace ipc {
     export type NodeSummary = models.NodeSummary;
     export type PodFileEntry = models.PodFileEntry;
     export type PodSummary = models.PodSummary;
+    export type ResourceEvent = models.ResourceEvent;
+    export type ResourceMetadata = models.ResourceMetadata;
     export type SecretSummary = models.SecretSummary;
     export type ServiceSummary = models.ServiceSummary;
     export type StatefulSetSummary = models.StatefulSetSummary;

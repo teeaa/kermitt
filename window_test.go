@@ -3,21 +3,35 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestWindowSizePersistence(t *testing.T) {
-	// Test load with defaults when file doesn't exist or custom path
-	tmpDir, err := os.MkdirTemp("", "kermitt-window-test-*")
+// isolateConfigDir redirects os.UserConfigDir on every platform to a temporary directory so tests
+// never touch the developer's saved window state.
+func isolateConfigDir(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AppData", dir)
+
+	resolved, err := os.UserConfigDir()
 	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
+		t.Fatalf("failed to resolve config dir: %v", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	if !strings.HasPrefix(resolved, dir) {
+		t.Fatalf("config dir %q is not isolated under %q", resolved, dir)
+	}
+}
+
+func TestWindowSizePersistence(t *testing.T) {
+	isolateConfigDir(t)
 
 	// Test default fallback
 	w, h := loadWindowSize(1350, 850)
-	if w < 800 || h < 600 {
-		t.Errorf("expected loaded window size to be at least 800x600, got %dx%d", w, h)
+	if w != 1350 || h != 850 {
+		t.Errorf("expected default window size 1350x850 with no saved state, got %dx%d", w, h)
 	}
 
 	// Test saving valid size
@@ -33,13 +47,11 @@ func TestWindowSizePersistence(t *testing.T) {
 	if wIgnored != 1400 || hIgnored != 900 {
 		t.Errorf("expected size to remain 1400x900, got %dx%d", wIgnored, hIgnored)
 	}
-
-	// Clean up persisted file for testing environment
-	configPath := getWindowConfigPath()
-	_ = os.Remove(configPath)
 }
 
 func TestGetWindowConfigPath(t *testing.T) {
+	isolateConfigDir(t)
+
 	path := getWindowConfigPath()
 	if path == "" {
 		t.Fatal("expected non-empty config path")

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { HistoryInput } from "../Common/HistoryInput";
 import {
   Briefcase,
@@ -31,6 +31,7 @@ import {
 import { ColumnVisibilityMenu } from "../Common/ColumnVisibilityMenu";
 import { kubeApi } from "../../services/kubeApi";
 import { reportApiError } from "../../hooks/useNotificationStore";
+import { useWorkloadRefresh } from "../../hooks/useWorkloadRefresh";
 
 export interface JobItem {
   name: string;
@@ -261,23 +262,30 @@ export const JobsView: React.FC<JobsViewProps> = ({
     }
   }, [resourceType, activeNamespace]);
 
+  const activeNamespaceRef = useRef(activeNamespace);
+  activeNamespaceRef.current = activeNamespace;
+
+  // Background refresh: keeps the last known rows if a list fails or the namespace changed meanwhile
   const refreshWorkloads = useCallback(async () => {
-    try {
-      const [jobsData, cronData] = await Promise.all([
-        kubeApi.getJobs(activeNamespace).catch(() => []),
-        kubeApi.getCronJobs(activeNamespace).catch(() => []),
-      ]);
+    const [jobsResult, cronResult] = await Promise.allSettled([
+      kubeApi.getJobs(activeNamespace),
+      kubeApi.getCronJobs(activeNamespace),
+    ]);
+    if (activeNamespaceRef.current !== activeNamespace) return;
+    if (jobsResult.status === "fulfilled") {
       setJobsList(
-        (jobsData || []).map((j) => ({
+        (jobsResult.value || []).map((j) => ({
           ...j,
           status: (j.status as "Completed" | "Running" | "Failed") || "Running",
         }))
       );
-      setCronJobsList(cronData || []);
-    } catch (err) {
-      console.error("[JOBS/CRONJOBS] Failed to refresh workloads:", err);
+    }
+    if (cronResult.status === "fulfilled") {
+      setCronJobsList(cronResult.value || []);
     }
   }, [activeNamespace]);
+
+  useWorkloadRefresh(refreshWorkloads);
 
   useEffect(() => {
     let active = true;
@@ -1216,10 +1224,11 @@ export const JobsView: React.FC<JobsViewProps> = ({
               actionType: "delete",
               itemName: job.name,
               namespace: job.namespace,
-              onConfirm: () => {
-                setJobsList((prev) => prev.filter((j) => j.name !== job.name));
-                onToast(`Job "${job.name}" and associated pods were deleted.`);
+              onConfirm: async () => {
+                await kubeApi.deleteWorkload(job.namespace, "Job", job.name);
+                onToast(`Job "${job.name}" deleted. Its pods are being cleaned up.`);
                 setConfirmDialog(null);
+                await refreshWorkloads();
               },
             });
           }}
@@ -1267,18 +1276,15 @@ export const JobsView: React.FC<JobsViewProps> = ({
               actionType: willSuspend ? "suspend" : "resume",
               itemName: cron.name,
               namespace: cron.namespace,
-              onConfirm: () => {
-                setCronJobsList((prev) =>
-                  prev.map((c) =>
-                    c.name === cron.name ? { ...c, suspend: willSuspend } : c
-                  )
-                );
+              onConfirm: async () => {
+                await kubeApi.setCronJobSuspend(cron.namespace, cron.name, willSuspend);
                 onToast(
                   willSuspend
                     ? `Suspended CronJob schedule "${cron.name}".`
                     : `Resumed CronJob schedule "${cron.name}".`
                 );
                 setConfirmDialog(null);
+                await refreshWorkloads();
               },
             });
           }}
@@ -1313,10 +1319,11 @@ export const JobsView: React.FC<JobsViewProps> = ({
               actionType: "delete",
               itemName: cron.name,
               namespace: cron.namespace,
-              onConfirm: () => {
-                setCronJobsList((prev) => prev.filter((c) => c.name !== cron.name));
+              onConfirm: async () => {
+                await kubeApi.deleteWorkload(cron.namespace, "CronJob", cron.name);
                 onToast(`CronJob "${cron.name}" was deleted.`);
                 setConfirmDialog(null);
+                await refreshWorkloads();
               },
             });
           }}

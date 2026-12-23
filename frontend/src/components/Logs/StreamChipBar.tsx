@@ -14,6 +14,8 @@ export interface StreamChipBarProps {
   onTogglePodVisibility: (podName: string) => void;
   onRemoveStream: (streamId: string) => void;
   canRemove?: boolean;
+  /** Pod already named by the tab or window; its chip is hidden while it is the only, unmuted stream */
+  namedElsewhere?: string;
   /** Optional trailing element (e.g. [+ Stream] button) placed snug next to the chips */
   trailing?: React.ReactNode;
 }
@@ -21,13 +23,19 @@ export interface StreamChipBarProps {
 const CHIP_GAP_PX = 6; // Tailwind gap-1.5
 
 export const StreamChipBar: React.FC<StreamChipBarProps> = ({
-  streams,
+  streams: allStreams,
   hiddenPods,
   onTogglePodVisibility,
   onRemoveStream,
   canRemove = true,
+  namedElsewhere,
   trailing,
 }) => {
+  const isRedundant =
+    allStreams.length === 1 &&
+    allStreams[0].podName === namedElsewhere &&
+    !hiddenPods.includes(allStreams[0].podName);
+  const streams = isRedundant ? [] : allStreams;
   const containerRef = useRef<HTMLDivElement>(null);
   const measureRowRef = useRef<HTMLDivElement>(null);
   const measureBadgeRef = useRef<HTMLDivElement>(null);

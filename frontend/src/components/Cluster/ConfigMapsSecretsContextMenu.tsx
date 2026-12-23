@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import {
   FileCode,
   Copy,
@@ -9,6 +9,8 @@ import {
   KeyRound,
 } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
+import { useCopy } from "../../hooks/useCopy";
+import { useDismissableMenu } from "../../hooks/useDismissableMenu";
 
 interface ConfigMapsSecretsContextMenuProps {
   x: number;
@@ -35,36 +37,11 @@ export const ConfigMapsSecretsContextMenu: React.FC<ConfigMapsSecretsContextMenu
   onToast,
   mutationsDisabled = false,
 }) => {
-  const menuRef = useRef<HTMLDivElement>(null);
-  const [copiedAction, setCopiedAction] = React.useState<string | null>(null);
+  const menuRef = useDismissableMenu(true, onClose);
+  const { copiedItem: copiedAction, copy } = useCopy(onToast);
 
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onClose]);
-
-  const copyText = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedAction(label);
-    onToast(`Copied ${label} to clipboard`);
-    setTimeout(() => {
-      setCopiedAction(null);
-      onClose();
-    }, 400);
+  const copyText = async (text: string, label: string) => {
+    if (await copy(text, `Copied ${label} to clipboard`, label)) setTimeout(onClose, 400);
   };
 
   const isSecret = type === "secret";

@@ -3,6 +3,7 @@ package kube
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -158,12 +159,13 @@ func (m *LogStreamManager) StartStream(
 			cancel()
 		}()
 
-		scanner := bufio.NewScanner(stream)
-		// Set initial buffer to 64KB and max token size to 1MB to accommodate long JSON log payloads
-		buf := make([]byte, 64*1024)
-		scanner.Buffer(buf, 1024*1024)
-
-		for scanner.Scan() {
+		reader := bufio.NewReaderSize(stream, 64*1024)
+		var readErr error
+		for {
+			var line string
+			if line, readErr = readLogLine(reader); readErr != nil {
+				break
+			}
 			select {
 			case <-streamCtx.Done():
 				slog.Debug("[LOGS] Stream context cancelled", "streamId", streamID)
@@ -174,16 +176,15 @@ func (m *LogStreamManager) StartStream(
 			default:
 			}
 
-			line := scanner.Text()
 			if onLine != nil {
 				onLine(line)
 			}
 		}
 
-		if scanErr := scanner.Err(); scanErr != nil && streamCtx.Err() == nil && scanErr != io.EOF {
-			slog.Warn("[LOGS] Stream scanner encountered error", "streamId", streamID, "error", scanErr)
+		if streamCtx.Err() == nil && !errors.Is(readErr, io.EOF) {
+			slog.Warn("[LOGS] Stream reader encountered error", "streamId", streamID, "error", readErr)
 			if onError != nil {
-				onError(scanErr)
+				onError(readErr)
 			}
 		}
 
@@ -194,6 +195,36 @@ func (m *LogStreamManager) StartStream(
 	}()
 
 	return nil
+}
+
+const (
+	maxLogLineBytes  = 1024 * 1024
+	truncatedLogNote = " … [line cut off at 1 MB]"
+)
+
+// readLogLine returns the next line without its line ending. The part of a line beyond
+// maxLogLineBytes is skipped, so one huge line can't end the stream or fill the memory.
+func readLogLine(r *bufio.Reader) (string, error) {
+	var line []byte
+	truncated := false
+	for {
+		part, more, err := r.ReadLine()
+		if err != nil {
+			return "", err
+		}
+		if room := maxLogLineBytes - len(line); len(part) > room {
+			part = part[:room]
+			truncated = true
+		}
+		line = append(line, part...)
+		if !more {
+			break
+		}
+	}
+	if truncated {
+		return string(line[:completeUTF8Len(line)]) + truncatedLogNote, nil
+	}
+	return string(line), nil
 }
 
 // StopStream cancels the context for an active log stream and releases resources.

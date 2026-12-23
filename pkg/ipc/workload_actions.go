@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -15,11 +16,26 @@ import (
 
 const mutationTimeout = 15 * time.Second
 
-// mutateWorkload runs a cluster mutation against the active context and, whatever the outcome,
+// clientsetForMutation returns the active clientset, refusing if the UI acted on another context.
+func (b *KubeBridge) clientsetForMutation(contextName string) (kubernetes.Interface, error) {
+	if b.clientManager == nil {
+		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
+	}
+	cs, err := b.clientManager.GetClientsetForContext(contextName)
+	if errors.Is(err, kube.ErrContextChanged) {
+		return nil, NewAppError(ErrCodeInvalidRequest, "The active context changed, so nothing was done.", err.Error(), false)
+	}
+	if err != nil {
+		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+	}
+	return cs, nil
+}
+
+// mutateWorkload runs a cluster mutation against contextName and, whatever the outcome,
 // drops cached workload lists so the UI's next read reflects the cluster.
-func (b *KubeBridge) mutateWorkload(action, kind, namespace, name string, mutate func(ctx context.Context, cs kubernetes.Interface) error) error {
-	slog.Info("Workload mutation called", "action", action, "kind", kind, "namespace", namespace, "name", name)
-	cs, err := b.clientsetForInspect()
+func (b *KubeBridge) mutateWorkload(contextName, action, kind, namespace, name string, mutate func(ctx context.Context, cs kubernetes.Interface) error) error {
+	slog.Info("Workload mutation called", "context", contextName, "action", action, "kind", kind, "namespace", namespace, "name", name)
+	cs, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		return err
 	}
@@ -30,39 +46,42 @@ func (b *KubeBridge) mutateWorkload(action, kind, namespace, name string, mutate
 	b.workloadCache.InvalidateWorkloads()
 	if err != nil {
 		slog.Error("Workload mutation failed", "action", action, "kind", kind, "namespace", namespace, "name", name, "error", err)
+		if appErr, ok := errors.AsType[*AppError](err); ok {
+			return appErr // mutate already explained it
+		}
 		return resourceError(err, action, kind, namespace, name)
 	}
 	return nil
 }
 
 // ScaleWorkload sets the replica count of a Deployment or StatefulSet.
-func (b *KubeBridge) ScaleWorkload(namespace, kind, name string, replicas int32) error {
-	return b.mutateWorkload("scale", kind, namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
+func (b *KubeBridge) ScaleWorkload(contextName, namespace, kind, name string, replicas int32) error {
+	return b.mutateWorkload(contextName, "scale", kind, namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
 		return kube.ScaleWorkload(ctx, cs, namespace, kind, name, replicas)
 	})
 }
 
 // RestartRollout triggers a rolling restart of a Deployment or StatefulSet.
-func (b *KubeBridge) RestartRollout(namespace, kind, name string) error {
-	return b.mutateWorkload("restart", kind, namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
+func (b *KubeBridge) RestartRollout(contextName, namespace, kind, name string) error {
+	return b.mutateWorkload(contextName, "restart", kind, namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
 		return kube.RestartRollout(ctx, cs, namespace, kind, name)
 	})
 }
 
 // DeleteWorkload deletes a Deployment, StatefulSet, Job, or CronJob and its dependents.
-func (b *KubeBridge) DeleteWorkload(namespace, kind, name string) error {
-	return b.mutateWorkload("delete", kind, namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
+func (b *KubeBridge) DeleteWorkload(contextName, namespace, kind, name string) error {
+	return b.mutateWorkload(contextName, "delete", kind, namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
 		return kube.DeleteWorkload(ctx, cs, namespace, kind, name)
 	})
 }
 
 // SetCronJobSuspend suspends or resumes a CronJob's schedule.
-func (b *KubeBridge) SetCronJobSuspend(namespace, name string, suspend bool) error {
+func (b *KubeBridge) SetCronJobSuspend(contextName, namespace, name string, suspend bool) error {
 	action := "resume"
 	if suspend {
 		action = "suspend"
 	}
-	return b.mutateWorkload(action, "CronJob", namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
+	return b.mutateWorkload(contextName, action, "CronJob", namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
 		return kube.SetCronJobSuspend(ctx, cs, namespace, name, suspend)
 	})
 }

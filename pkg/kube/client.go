@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -106,18 +107,18 @@ func (cm *ClientManager) buildClientsetLocked(contextName string) error {
 	// Apply a sensible timeout to prevent hanging UI on unreachable networks
 	restConfig.Timeout = 10 * time.Second
 
-	// Retire any previous context's exec authenticator and reset per-context auth state.
-	if cm.execAuth != nil {
-		cm.execAuth.Close()
-		cm.execAuth = nil
-	}
-	if cm.authGate != nil {
-		cm.authGate.Reset()
-	}
-
 	effectiveConfig, clientset, streamingClientset, metricsClientset, execAuth, err := cm.buildClientsetsForConfig(restConfig)
 	if err != nil {
 		return err
+	}
+
+	// Retire the previous context's exec authenticator and reset per-context auth state. This comes
+	// after the new clients exist, so a failed switch leaves the previous context working.
+	if cm.execAuth != nil {
+		cm.execAuth.Close()
+	}
+	if cm.authGate != nil {
+		cm.authGate.Reset()
 	}
 
 	cm.clientConfig = clientConfig
@@ -255,10 +256,17 @@ func (cm *ClientManager) SetSystemAsleep(asleep bool) {
 	}
 }
 
-// SetScreenAsleep notifies the auth gate whether the display/screen is asleep or locked.
+// SetScreenAsleep notifies the auth gate whether the display is asleep.
 func (cm *ClientManager) SetScreenAsleep(asleep bool) {
 	if cm.authGate != nil {
 		cm.authGate.SetScreenAsleep(asleep)
+	}
+}
+
+// SetScreenLocked notifies the auth gate whether the screen is locked.
+func (cm *ClientManager) SetScreenLocked(locked bool) {
+	if cm.authGate != nil {
+		cm.authGate.SetScreenLocked(locked)
 	}
 }
 
@@ -285,6 +293,9 @@ func (cm *ClientManager) Close() {
 		cancel()
 	}
 }
+
+// ErrContextChanged is returned when an operation targets a context that is not the active one.
+var ErrContextChanged = errors.New("active context changed")
 
 // SwitchContext updates the active Kubernetes context, rebuilds the Clientset,
 // and resets cached clients in a thread-safe manner.
@@ -349,6 +360,21 @@ func (cm *ClientManager) GetClientset() (*kubernetes.Clientset, error) {
 	return cm.clientset, nil
 }
 
+// GetClientsetForContext returns the active Clientset, or ErrContextChanged when contextName is no
+// longer the active context. Mutations use it so they cannot reach a cluster the user has left or
+// not yet seen.
+func (cm *ClientManager) GetClientsetForContext(contextName string) (*kubernetes.Clientset, error) {
+	if _, err := cm.GetClientset(); err != nil {
+		return nil, err
+	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+	if cm.currentContext != contextName {
+		return nil, fmt.Errorf("%w: expected %q, active is %q", ErrContextChanged, contextName, cm.currentContext)
+	}
+	return cm.clientset, nil
+}
+
 // GetStreamingClientset returns a kubernetes.Clientset configured with Timeout: 0,
 // specifically intended for long-lived streaming operations (such as container logs)
 // where client-go should not forcibly terminate connections after 10 seconds.
@@ -377,14 +403,29 @@ func (cm *ClientManager) GetStreamingClientset() (*kubernetes.Clientset, error) 
 	return cm.streamingClientset, nil
 }
 
-// GetRestConfig returns the active rest.Config in a thread-safe manner.
-func (cm *ClientManager) GetRestConfig() (*rest.Config, error) {
+// GetRestConfig returns a rest.Config for connections that don't go through the clientsets: shells and
+// file copy. Those build their own TLS setup from it, so a client certificate that the login plugin
+// issued must be in the config itself. This can wait for the login, for as long as ctx allows.
+func (cm *ClientManager) GetRestConfig(ctx context.Context) (*rest.Config, error) {
 	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-	if cm.restConfig == nil {
+	config, execAuth := cm.restConfig, cm.execAuth
+	cm.mu.RUnlock()
+	if config == nil {
 		return nil, fmt.Errorf("no active rest.Config available")
 	}
-	return cm.restConfig, nil
+	if execAuth == nil {
+		return config, nil
+	}
+	creds, err := execAuth.getCredentials(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("getting credentials: %w", err)
+	}
+	if creds.cert == nil {
+		return config, nil
+	}
+	config = rest.CopyConfig(config)
+	config.CertData, config.KeyData = creds.certPEM, creds.keyPEM
+	return config, nil
 }
 
 // GetCurrentContext returns the name of the currently active context.

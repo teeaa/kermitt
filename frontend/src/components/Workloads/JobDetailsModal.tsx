@@ -15,6 +15,7 @@ import {
   useResourceYaml,
 } from "../Common/ResourceInspector";
 import { JobItem, CronJobItem } from "./JobsView";
+import { useCopy } from "../../hooks/useCopy";
 
 export interface JobDetailsModalProps {
   item: JobItem | CronJobItem | null;
@@ -32,7 +33,7 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<"yaml" | "events">(initialTab);
-  const [copied, setCopied] = useState(false);
+  const { copiedItem, copy } = useCopy();
 
   useEffect(() => {
     if (isOpen) {
@@ -65,9 +66,7 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
 
   const handleCopy = () => {
     if (!copyContent) return;
-    navigator.clipboard.writeText(copyContent);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    copy(copyContent);
   };
 
   return (
@@ -108,7 +107,7 @@ export const JobDetailsModal: React.FC<JobDetailsModalProps> = ({
               className="disabled:opacity-40 p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors border border-slate-700/60 flex items-center space-x-1 text-xs"
               title="Copy content"
             >
-              {copied ? (
+              {copiedItem ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
                   <span className="text-emerald-400 font-medium">Copied</span>

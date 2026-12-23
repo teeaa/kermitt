@@ -9,6 +9,8 @@ export interface UseKeyboardNavOptions<T> {
   onEscape?: () => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   containerRef?: RefObject<HTMLElement | null>;
+  /** Scrolls to a row that is not in the document because the list draws only the visible ones */
+  scrollToIndex?: (index: number) => void;
   disabled?: boolean;
 }
 
@@ -27,6 +29,7 @@ export function useKeyboardNav<T>({
   onEscape,
   searchInputRef,
   containerRef,
+  scrollToIndex,
   disabled = false,
 }: UseKeyboardNavOptions<T>): UseKeyboardNavReturn {
   const [focusedIndex, setFocusedIndex] = useState<number>(-1);
@@ -46,9 +49,11 @@ export function useKeyboardNav<T>({
       const row = containerRef.current.querySelector<HTMLElement>(`[data-row-index="${index}"]`);
       if (row) {
         row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      } else {
+        scrollToIndex?.(index);
       }
     },
-    [containerRef]
+    [containerRef, scrollToIndex]
   );
 
   const clearFocus = useCallback(() => {

@@ -14,6 +14,10 @@ import {
   Lock,
 } from "lucide-react";
 import { kubeApi } from "../../services/kubeApi";
+import { useCopy } from "../../hooks/useCopy";
+import { ipc } from "../../../wailsjs/go/models";
+
+const NO_ENTRIES: ipc.ConfigData["values"] = {};
 
 interface ConfigDataModalProps {
   isOpen: boolean;
@@ -33,14 +37,13 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
   onToast,
 }) => {
   const [activeTab, setActiveTab] = useState<"data" | "yaml">("data");
-  const [dataEntries, setDataEntries] = useState<Record<string, string>>({});
+  const [data, setData] = useState<ipc.ConfigData | null>(null);
   const [yamlContent, setYamlContent] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [revealedAll, setRevealedAll] = useState<boolean>(false);
   const [individuallyRevealed, setIndividuallyRevealed] = useState<Record<string, boolean>>({});
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [copiedYaml, setCopiedYaml] = useState<boolean>(false);
+  const { copiedItem, copy } = useCopy(onToast);
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   useEffect(() => {
@@ -56,13 +59,10 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
 
     const fetchData = async () => {
       try {
-        if (kind === "configmap") {
-          const res = await kubeApi.getConfigMapData(namespace, name);
-          if (active) setDataEntries(res || {});
-        } else {
-          const res = await kubeApi.getSecretData(namespace, name);
-          if (active) setDataEntries(res || {});
-        }
+        const res = await (kind === "configmap"
+          ? kubeApi.getConfigMapData(namespace, name)
+          : kubeApi.getSecretData(namespace, name));
+        if (active) setData(res);
 
         const yaml = await kubeApi.getResourceYAML(kind, namespace, name);
         if (active) setYamlContent(yaml || "# No manifest available");
@@ -93,6 +93,8 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
+  const dataEntries = data?.values ?? NO_ENTRIES;
+
   const filteredEntries = useMemo(() => {
     const keys = Object.keys(dataEntries);
     if (!searchQuery.trim()) return keys;
@@ -100,30 +102,11 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
     return keys.filter(
       (k) =>
         k.toLowerCase().includes(q) ||
-        (kind === "configmap" && dataEntries[k].toLowerCase().includes(q))
+        (kind === "configmap" && dataEntries[k]?.toLowerCase().includes(q))
     );
   }, [dataEntries, searchQuery, kind]);
 
   if (!isOpen) return null;
-
-  const handleCopyValue = (key: string, value: string) => {
-    navigator.clipboard.writeText(value);
-    setCopiedKey(key);
-    if (onToast) {
-      onToast(`Copied value for "${key}" to clipboard`, "info");
-    }
-    setTimeout(() => setCopiedKey(null), 2000);
-  };
-
-  const handleCopyYaml = () => {
-    if (!yamlContent) return;
-    navigator.clipboard.writeText(yamlContent);
-    setCopiedYaml(true);
-    if (onToast) {
-      onToast("YAML manifest copied to clipboard", "info");
-    }
-    setTimeout(() => setCopiedYaml(false), 2000);
-  };
 
   const toggleRevealKey = (key: string) => {
     setIndividuallyRevealed((prev) => ({
@@ -288,7 +271,7 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
                   const val = dataEntries[key] ?? "";
                   const revealed = isValueRevealed(key);
                   const isMultiline = val.includes("\n");
-                  const isCopied = copiedKey === key;
+                  const isCopied = copiedItem === `value:${key}`;
 
                   return (
                     <div
@@ -302,7 +285,9 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
                             {key}
                           </span>
                           <span className="text-[10px] text-slate-500 font-mono">
-                            ({val.length} bytes)
+                            {data?.binaryKeys?.includes(key)
+                              ? "(binary, shown as base64)"
+                              : `(${new TextEncoder().encode(val).length} bytes)`}
                           </span>
                         </div>
 
@@ -328,7 +313,7 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
                           )}
 
                           <button
-                            onClick={() => handleCopyValue(key, val)}
+                            onClick={() => copy(val, `Copied value for "${key}" to clipboard`, `value:${key}`)}
                             className="px-2 py-0.5 rounded text-[11px] font-medium text-slate-300 hover:text-slate-100 hover:bg-slate-800 border border-slate-700/60 flex items-center space-x-1 transition-colors"
                             title="Copy value"
                           >
@@ -373,10 +358,10 @@ export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
             <div className="relative">
               <div className="absolute top-2 right-2 z-10">
                 <button
-                  onClick={handleCopyYaml}
+                  onClick={() => copy(yamlContent, "YAML manifest copied to clipboard", "yaml")}
                   className="px-2.5 py-1 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-slate-100 border border-slate-700 text-xs font-medium flex items-center space-x-1.5 backdrop-blur-xs transition-colors shadow-sm"
                 >
-                  {copiedYaml ? (
+                  {copiedItem === "yaml" ? (
                     <>
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
                       <span className="text-emerald-400">Copied</span>

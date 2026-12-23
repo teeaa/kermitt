@@ -6,12 +6,13 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_call: # release.yml runs these before building
 
 permissions:
   contents: read
 
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.sha }}
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 # The job names below are what the branch ruleset on `main` requires. Renaming one means updating the ruleset.
@@ -63,6 +64,5 @@ jobs:
       - name: Type check and build
         run: npm run build
 
-      # Does nothing until package.json has a "test" script.
       - name: Run frontend tests
-        run: npm test --if-present
+        run: npm test

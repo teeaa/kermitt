@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { HistoryInput } from "../Common/HistoryInput";
 import {
   Database,
@@ -8,13 +8,7 @@ import {
   Copy,
   Check,
   Clock,
-  ChevronUp,
-  ChevronDown,
-  ArrowUpDown,
   Sliders,
-  KeyRound,
-  FileCode,
-  Trash2,
 } from "lucide-react";
 import {
   useTableColumns,
@@ -28,7 +22,11 @@ import { ConfigDataModal } from "./ConfigDataModal";
 import { ResourceYamlModal } from "./ResourceYamlModal";
 import { kubeApi } from "../../services/kubeApi";
 import { ipc } from "../../../wailsjs/go/models";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
+import { ResizableTableHead } from "../Common/ResizableTableHead";
+import { useTableDensity } from "../../context/TableDensityContext";
+import { useCopy } from "../../hooks/useCopy";
+import { menuPositionAt } from "../../hooks/useDismissableMenu";
 
 export type ConfigMapColumnKey = "name" | "namespace" | "keysCount" | "age";
 
@@ -140,11 +138,12 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<"configmaps" | "secrets">("configmaps");
   const [searchTerm, setSearchTerm] = useState("");
-  const [copiedItem, setCopiedItem] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy(onToast);
 
   const [configMapsList, setConfigMapsList] = useState<ipc.ConfigMapSummary[]>([]);
   const [secretsList, setSecretsList] = useState<ipc.SecretSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState({ configmaps: false, secrets: false });
 
   // Inspector data modal state
   const [inspectDataTarget, setInspectDataTarget] = useState<{
@@ -176,28 +175,31 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
     type: "configmap" | "secret";
   } | null>(null);
 
+  // Sequence number of the latest list request; older responses are ignored
+  const fetchSeqRef = useRef(0);
+
   const fetchData = async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
-    try {
-      const [cmData, secData] = await Promise.all([
-        kubeApi.getConfigMaps(activeNamespace),
-        kubeApi.getSecrets(activeNamespace),
-      ]);
-      setConfigMapsList(Array.isArray(cmData) ? cmData : []);
-      setSecretsList(Array.isArray(secData) ? secData : []);
-      if (onCountsChange) {
-        onCountsChange();
-      }
-    } catch (err) {
-      console.error("[CONFIG-SECRETS] Failed to fetch data:", err);
-      reportApiError(err, "configmaps & secrets", activeNamespace);
-    } finally {
-      setLoading(false);
-    }
+    const [cmResult, secResult] = await Promise.allSettled([
+      kubeApi.getConfigMaps(activeNamespace),
+      kubeApi.getSecrets(activeNamespace),
+    ]);
+    if (seq !== fetchSeqRef.current) return;
+    setConfigMapsList((cmResult.status === "fulfilled" && cmResult.value) || []);
+    setSecretsList((secResult.status === "fulfilled" && secResult.value) || []);
+    setLoadFailed({ configmaps: cmResult.status === "rejected", secrets: secResult.status === "rejected" });
+    if (cmResult.status === "rejected") reportApiError(cmResult.reason, "load configmaps", activeNamespace);
+    else clearApiError("load configmaps");
+    if (secResult.status === "rejected") reportApiError(secResult.reason, "load secrets", activeNamespace);
+    else clearApiError("load secrets");
+    onCountsChange?.();
+    setLoading(false);
   };
 
   useEffect(() => {
     fetchData();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- fetchData is new on every render; listing it would refetch endlessly
   }, [activeNamespace]);
 
   // Columns hook for ConfigMaps
@@ -214,12 +216,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
     defaultSort: { column: "name", direction: "asc" },
   });
 
-  const handleCopy = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedItem(id);
-    onToast(`Copied ${text} to clipboard`, "info");
-    setTimeout(() => setCopiedItem(null), 1500);
-  };
+  const { densityClasses } = useTableDensity();
 
   const handleRowContextMenu = (
     e: React.MouseEvent,
@@ -228,21 +225,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
   ) => {
     e.preventDefault();
     e.stopPropagation();
-
-    const menuWidth = 220;
-    const menuHeight = 220;
-    const padding = 10;
-    let x = e.clientX;
-    let y = e.clientY;
-
-    if (x + menuWidth > window.innerWidth - padding) {
-      x = window.innerWidth - menuWidth - padding;
-    }
-    if (y + menuHeight > window.innerHeight - padding) {
-      y = window.innerHeight - menuHeight - padding;
-    }
-
-    setRowContextMenu({ x, y, item, type });
+    setRowContextMenu({ ...menuPositionAt(e, 220, 220), item, type });
   };
 
   const handleDeleteConfirm = async () => {
@@ -252,10 +235,10 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
 
     try {
       if (kind === "configmap") {
-        await kubeApi.deleteConfigMap(item.namespace, item.name);
+        await kubeApi.deleteConfigMap(activeContext, item.namespace, item.name);
         onToast(`ConfigMap "${item.name}" deleted successfully`, "success");
       } else {
-        await kubeApi.deleteSecret(item.namespace, item.name);
+        await kubeApi.deleteSecret(activeContext, item.namespace, item.name);
         onToast(`Secret "${item.name}" deleted successfully`, "success");
       }
       setDeleteConfirmTarget(null);
@@ -441,58 +424,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
         {activeTab === "configmaps" ? (
           <div className="inline-block min-w-full align-middle">
             <table className="min-w-full border-collapse text-left text-xs table-fixed">
-              <thead className="sticky top-0 z-10 bg-slate-900/90 backdrop-blur-xs border-b border-slate-800/80 text-slate-400 font-mono text-[11px]">
-                <tr>
-                  {cmTable.visibleColumns.map((col) => {
-                    const width = cmTable.columnWidths[col.key];
-                    const isSorted = cmTable.sortConfig?.column === col.key;
-                    const sortDirection = isSorted ? cmTable.sortConfig?.direction : null;
-
-                    return (
-                      <th
-                        key={col.key}
-                        style={{ width: `${width}px` }}
-                        onContextMenu={cmTable.handleHeaderContextMenu}
-                        className={`relative px-4 py-2.5 font-medium select-none group ${
-                          col.sortable ? "cursor-pointer hover:text-slate-200" : ""
-                        }`}
-                        onClick={() => col.sortable && cmTable.handleSortClick(col)}
-                      >
-                        <div
-                          className={`flex items-center space-x-1.5 ${
-                            col.align === "right"
-                              ? "justify-end"
-                              : col.align === "center"
-                              ? "justify-center"
-                              : "justify-start"
-                          }`}
-                        >
-                          <span>{col.label}</span>
-                          {col.sortable && (
-                            <span className="text-slate-500 group-hover:text-slate-300 transition-colors">
-                              {sortDirection === "asc" ? (
-                                <ChevronUp className="w-3 h-3 text-cyan-400" />
-                              ) : sortDirection === "desc" ? (
-                                <ChevronDown className="w-3 h-3 text-cyan-400" />
-                              ) : (
-                                <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-40" />
-                              )}
-                            </span>
-                          )}
-                        </div>
-
-                        {col.resizable && (
-                          <div
-                            onMouseDown={(e) => cmTable.handleResizeStart(e, col)}
-                            className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-cyan-500/50 group-hover:bg-slate-700/40"
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                        )}
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
+              <ResizableTableHead table={cmTable} onAutoFit={(key) => cmTable.handleAutoFitColumn(key, filteredConfigMaps)} />
 
               <tbody className="divide-y divide-slate-850/60 font-sans text-xs">
                 {loading && configMapsList.length === 0 ? (
@@ -501,7 +433,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={cmTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      <div className="flex flex-col items-center justify-center space-y-2">
+                      <div className="table-message space-y-2">
                         <RotateCw className="w-5 h-5 animate-spin text-cyan-400" />
                         <span>Loading configmaps from cluster...</span>
                       </div>
@@ -513,9 +445,15 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={cmTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      {searchTerm
-                        ? `No ConfigMaps matching "${searchTerm}"`
-                        : "No ConfigMaps found in this namespace."}
+                      <div className="table-message">
+                        <span>
+                          {loadFailed.configmaps
+                            ? "Couldn't load configmaps"
+                            : searchTerm
+                            ? `No ConfigMaps matching "${searchTerm}"`
+                            : "No ConfigMaps found in this namespace."}
+                        </span>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -537,7 +475,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-slate-100 font-mono font-medium truncate max-w-0"
+                              className={`${densityClasses.cellPadding} text-slate-100 font-mono font-medium truncate max-w-0`}
                             >
                               <div className="flex items-center space-x-2">
                                 <Database className="w-3.5 h-3.5 text-blue-400 flex-shrink-0" />
@@ -548,7 +486,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleCopy(cm.name, `cm-${cm.name}`);
+                                    copy(cm.name, `Copied ${cm.name} to clipboard`, `cm-${cm.name}`);
                                   }}
                                   className="opacity-0 group-hover:opacity-100 p-1 hover:text-slate-100 text-slate-500 rounded transition-opacity"
                                   title="Copy ConfigMap Name"
@@ -568,7 +506,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-slate-400 font-mono text-[11px] truncate max-w-0"
+                              className={`${densityClasses.cellPadding} text-slate-400 font-mono text-[11px] truncate max-w-0`}
                             >
                               {cm.namespace}
                             </td>
@@ -579,7 +517,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-right text-slate-300 font-mono text-[11px]"
+                              className={`${densityClasses.cellPadding} text-right text-slate-300 font-mono text-[11px]`}
                             >
                               <span className="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/60 font-medium">
                                 {cm.keysCount} {cm.keysCount === 1 ? "key" : "keys"}
@@ -592,7 +530,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-slate-400 font-mono text-[11px]"
+                              className={`${densityClasses.cellPadding} text-slate-400 font-mono text-[11px]`}
                             >
                               <div className="flex items-center space-x-1.5">
                                 <Clock className="w-3 h-3 text-slate-500" />
@@ -613,58 +551,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
         ) : (
           <div className="inline-block min-w-full align-middle">
             <table className="min-w-full border-collapse text-left text-xs table-fixed">
-              <thead className="sticky top-0 z-10 bg-slate-900/90 backdrop-blur-xs border-b border-slate-800/80 text-slate-400 font-mono text-[11px]">
-                <tr>
-                  {secTable.visibleColumns.map((col) => {
-                    const width = secTable.columnWidths[col.key];
-                    const isSorted = secTable.sortConfig?.column === col.key;
-                    const sortDirection = isSorted ? secTable.sortConfig?.direction : null;
-
-                    return (
-                      <th
-                        key={col.key}
-                        style={{ width: `${width}px` }}
-                        onContextMenu={secTable.handleHeaderContextMenu}
-                        className={`relative px-4 py-2.5 font-medium select-none group ${
-                          col.sortable ? "cursor-pointer hover:text-slate-200" : ""
-                        }`}
-                        onClick={() => col.sortable && secTable.handleSortClick(col)}
-                      >
-                        <div
-                          className={`flex items-center space-x-1.5 ${
-                            col.align === "right"
-                              ? "justify-end"
-                              : col.align === "center"
-                              ? "justify-center"
-                              : "justify-start"
-                          }`}
-                        >
-                          <span>{col.label}</span>
-                          {col.sortable && (
-                            <span className="text-slate-500 group-hover:text-slate-300 transition-colors">
-                              {sortDirection === "asc" ? (
-                                <ChevronUp className="w-3 h-3 text-cyan-400" />
-                              ) : sortDirection === "desc" ? (
-                                <ChevronDown className="w-3 h-3 text-cyan-400" />
-                              ) : (
-                                <ArrowUpDown className="w-3 h-3 opacity-0 group-hover:opacity-40" />
-                              )}
-                            </span>
-                          )}
-                        </div>
-
-                        {col.resizable && (
-                          <div
-                            onMouseDown={(e) => secTable.handleResizeStart(e, col)}
-                            className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-cyan-500/50 group-hover:bg-slate-700/40"
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                        )}
-                      </th>
-                    );
-                  })}
-                </tr>
-              </thead>
+              <ResizableTableHead table={secTable} onAutoFit={(key) => secTable.handleAutoFitColumn(key, filteredSecrets)} />
 
               <tbody className="divide-y divide-slate-850/60 font-sans text-xs">
                 {loading && secretsList.length === 0 ? (
@@ -673,7 +560,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={secTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      <div className="flex flex-col items-center justify-center space-y-2">
+                      <div className="table-message space-y-2">
                         <RotateCw className="w-5 h-5 animate-spin text-cyan-400" />
                         <span>Loading secrets from cluster...</span>
                       </div>
@@ -685,9 +572,15 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={secTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      {searchTerm
-                        ? `No Secrets matching "${searchTerm}"`
-                        : "No Secrets found in this namespace."}
+                      <div className="table-message">
+                        <span>
+                          {loadFailed.secrets
+                            ? "Couldn't load secrets"
+                            : searchTerm
+                            ? `No Secrets matching "${searchTerm}"`
+                            : "No Secrets found in this namespace."}
+                        </span>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -709,7 +602,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-slate-100 font-mono font-medium truncate max-w-0"
+                              className={`${densityClasses.cellPadding} text-slate-100 font-mono font-medium truncate max-w-0`}
                             >
                               <div className="flex items-center space-x-2">
                                 <Lock className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
@@ -720,7 +613,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleCopy(sec.name, `sec-${sec.name}`);
+                                    copy(sec.name, `Copied ${sec.name} to clipboard`, `sec-${sec.name}`);
                                   }}
                                   className="opacity-0 group-hover:opacity-100 p-1 hover:text-slate-100 text-slate-500 rounded transition-opacity"
                                   title="Copy Secret Name"
@@ -740,7 +633,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-slate-400 font-mono text-[11px] truncate max-w-0"
+                              className={`${densityClasses.cellPadding} text-slate-400 font-mono text-[11px] truncate max-w-0`}
                             >
                               {sec.namespace}
                             </td>
@@ -751,7 +644,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-slate-300 font-mono text-[11px] truncate max-w-0"
+                              className={`${densityClasses.cellPadding} text-slate-300 font-mono text-[11px] truncate max-w-0`}
                             >
                               <span className="px-1.5 py-0.5 rounded bg-amber-950/40 text-amber-300 border border-amber-800/40">
                                 {sec.type}
@@ -764,7 +657,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-right text-slate-300 font-mono text-[11px]"
+                              className={`${densityClasses.cellPadding} text-right text-slate-300 font-mono text-[11px]`}
                             >
                               <span className="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/60 font-medium">
                                 {sec.keysCount} {sec.keysCount === 1 ? "key" : "keys"}
@@ -777,7 +670,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                           return (
                             <td
                               key={col.key}
-                              className="px-4 py-2 text-slate-400 font-mono text-[11px]"
+                              className={`${densityClasses.cellPadding} text-slate-400 font-mono text-[11px]`}
                             >
                               <div className="flex items-center space-x-1.5">
                                 <Clock className="w-3 h-3 text-slate-500" />
@@ -891,6 +784,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
           namespace={deleteConfirmTarget.item.namespace}
           itemName={deleteConfirmTarget.item.name}
           isSubmitting={isDeleting}
+          mutationsDisabled={mutationsDisabled}
           description={
             <div className="space-y-2">
               <p>

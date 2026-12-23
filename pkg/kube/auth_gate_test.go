@@ -440,3 +440,19 @@ func TestGuardedExecAuthenticator_CloseCancelsInFlightExecWithoutMutatingGate(t 
 		t.Fatalf("expected clean gate after retired authenticator closed, got %+v", snap)
 	}
 }
+
+func TestAuthGateStaysPausedWhileDisplayWakesLocked(t *testing.T) {
+	gate := NewAuthGate()
+	gate.SetScreenLocked(true)
+	gate.SetScreenAsleep(true)
+
+	gate.SetScreenAsleep(false) // the display wakes and shows the lock screen
+	if err := gate.TryBeginAuth(); !errors.Is(err, ErrAuthPaused) {
+		t.Fatalf("expected ErrAuthPaused while the screen is locked, got %v", err)
+	}
+
+	gate.SetScreenLocked(false)
+	if err := gate.TryBeginAuth(); err != nil {
+		t.Fatalf("expected auth to be allowed after unlocking, got %v", err)
+	}
+}

@@ -10,9 +10,6 @@ import {
   Copy,
   Check,
   Server,
-  ChevronUp,
-  ChevronDown,
-  ArrowUpDown,
   Sliders,
   Network,
 } from "lucide-react";
@@ -26,7 +23,11 @@ import { NodeContextMenu } from "./NodeContextMenu";
 import { ResourceYamlModal } from "./ResourceYamlModal";
 import { kubeApi } from "../../services/kubeApi";
 import { ipc } from "../../../wailsjs/go/models";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
+import { ResizableTableHead } from "../Common/ResizableTableHead";
+import { useTableDensity } from "../../context/TableDensityContext";
+import { useCopy } from "../../hooks/useCopy";
+import { menuPositionAt } from "../../hooks/useDismissableMenu";
 
 export type NodeColumnKey =
   | "status"
@@ -110,9 +111,10 @@ interface NodesViewProps {
 
 export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
   const [searchTerm, setSearchTerm] = useState("");
-  const [copiedItem, setCopiedItem] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy(onToast);
   const [nodesList, setNodesList] = useState<ipc.NodeSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Inspector modal state
   const [yamlModalNode, setYamlModalNode] = useState<ipc.NodeSummary | null>(null);
@@ -129,10 +131,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
     try {
       const data = await kubeApi.getNodes();
       setNodesList(Array.isArray(data) ? data : []);
+      setLoadFailed(false);
+      clearApiError("load nodes");
     } catch (err) {
       console.error("[NODES] Failed to fetch nodes:", err);
       setNodesList([]);
-      reportApiError(err, "nodes", "");
+      setLoadFailed(true);
+      reportApiError(err, "load nodes");
     } finally {
       setLoading(false);
     }
@@ -142,57 +147,18 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
     fetchNodes();
   }, []);
 
-  const {
-    columns: _allCols,
-    visibleColumns,
-    columnWidths,
-    columnVisibility,
-    sortConfig,
-    resizingColKey,
-    contextMenu,
-    contextMenuRef,
-    handleResizeStart,
-    handleAutoFitColumn: triggerAutoFit,
-    handleSortClick,
-    handleHeaderContextMenu,
-    toggleColumnVisibility,
-    resetToDefaults,
-    closeContextMenu,
-  } = useTableColumns<NodeColumnKey>({
+  const table = useTableColumns<NodeColumnKey>({
     resourceKey: "nodes",
     columns: NODE_COLUMNS,
     defaultSort: { column: "name", direction: "asc" },
   });
-
-  const handleCopy = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedItem(id);
-    onToast(`Copied ${text} to clipboard`);
-    setTimeout(() => setCopiedItem(null), 1500);
-  };
+  const { visibleColumns, sortConfig } = table;
+  const { densityClasses } = useTableDensity();
 
   const handleRowContextMenu = (e: React.MouseEvent, node: ipc.NodeSummary) => {
     e.preventDefault();
     e.stopPropagation();
-
-    const menuWidth = 220;
-    const menuHeight = 180;
-    const padding = 10;
-    let x = e.clientX;
-    let y = e.clientY;
-
-    if (x + menuWidth > window.innerWidth - padding) {
-      x = window.innerWidth - menuWidth - padding;
-    }
-    if (y + menuHeight > window.innerHeight - padding) {
-      y = window.innerHeight - menuHeight - padding;
-    }
-
-    setRowContextMenu({
-      x: Math.max(padding, x),
-      y: Math.max(padding, y),
-      node,
-    });
+    setRowContextMenu({ ...menuPositionAt(e, 220, 180), node });
   };
 
   const filteredNodes = useMemo(() => {
@@ -207,29 +173,6 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
       );
     });
   }, [nodesList, searchTerm]);
-
-  const handleAutoFitColumn = (colKey: NodeColumnKey) => {
-    triggerAutoFit(colKey, filteredNodes, (node: ipc.NodeSummary, key: NodeColumnKey) => {
-      switch (key) {
-        case "status":
-          return node.status;
-        case "name":
-          return node.name;
-        case "roles":
-          return node.roles;
-        case "version":
-          return node.version;
-        case "internalIp":
-          return node.internalIp;
-        case "osImage":
-          return node.osImage;
-        case "age":
-          return node.age;
-        default:
-          return "";
-      }
-    });
-  };
 
   const sortedNodes = useMemo(() => {
     if (!sortConfig) return filteredNodes;
@@ -287,7 +230,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
 
           <button
             type="button"
-            onClick={handleHeaderContextMenu}
+            onClick={table.handleHeaderContextMenu}
             title="Configure visible columns"
             className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-slate-800 transition-colors cursor-pointer"
           >
@@ -299,56 +242,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
       {/* Main Table Content */}
       <div className="flex-1 overflow-auto bg-slate-950 relative">
         <table className="w-full text-left border-collapse text-xs table-fixed">
-          {/* Table Header */}
-          <thead className="bg-slate-900/90 text-slate-400 font-semibold border-b border-slate-800 sticky top-0 z-10 backdrop-blur-xs select-none">
-            <tr>
-              {visibleColumns.map((col) => {
-                const width = columnWidths[col.key];
-                const isSorted = sortConfig?.column === col.key;
-                const sortDir = isSorted ? sortConfig.direction : null;
-
-                return (
-                  <th
-                    key={col.key}
-                    style={{ width: `${width}px` }}
-                    onContextMenu={handleHeaderContextMenu}
-                    className="p-2.5 relative group cursor-pointer hover:text-slate-200 transition-colors"
-                  >
-                    <div
-                      className="flex items-center space-x-1.5"
-                      onClick={() => handleSortClick(col)}
-                    >
-                      <span className="truncate font-medium">{col.label}</span>
-                      <span className="text-slate-500 group-hover:text-slate-400">
-                        {sortDir === "asc" ? (
-                          <ChevronUp className="w-3 h-3 text-cyan-400" />
-                        ) : sortDir === "desc" ? (
-                          <ChevronDown className="w-3 h-3 text-cyan-400" />
-                        ) : (
-                          <ArrowUpDown className="w-2.5 h-2.5 opacity-0 group-hover:opacity-60" />
-                        )}
-                      </span>
-                    </div>
-
-                    {/* Resizer Handle */}
-                    {col.resizable && (
-                      <div
-                        onMouseDown={(e) => handleResizeStart(e, col)}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          handleAutoFitColumn(col.key);
-                        }}
-                        className={`absolute right-0 top-0 bottom-0 w-1.5 hover:bg-cyan-500/60 cursor-col-resize z-20 ${
-                          resizingColKey === col.key ? "bg-cyan-500" : ""
-                        }`}
-                        title="Drag to resize, double click to auto-fit"
-                      />
-                    )}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
+          <ResizableTableHead table={table} onAutoFit={(key) => table.handleAutoFitColumn(key, filteredNodes)} />
 
           {/* Table Body */}
           <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
@@ -359,12 +253,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                   className="py-16 text-center text-slate-500"
                 >
                   {loading ? (
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <RotateCw className="w-5 h-5 animate-spin text-cyan-400" />
                       <span>Loading cluster nodes...</span>
                     </div>
                   ) : (
-                    <span>No cluster nodes found matching search filter.</span>
+                    <div className="table-message">
+                      <span>{loadFailed ? "Couldn't load nodes" : "No cluster nodes found matching search filter."}</span>
+                    </div>
                   )}
                 </td>
               </tr>
@@ -383,7 +279,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                       switch (col.key) {
                         case "status":
                           return (
-                            <td key={col.key} className="p-2.5 text-center">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-center`}>
                               <span
                                 className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium border ${
                                   isReady
@@ -404,7 +300,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                           return (
                             <td
                               key={col.key}
-                              className="p-2.5 font-sans font-medium text-slate-200 truncate"
+                              className={`${densityClasses.cellPadding} font-sans font-medium text-slate-200 truncate`}
                             >
                               <div className="flex items-center space-x-2">
                                 <Server className="w-3.5 h-3.5 text-slate-500 flex-shrink-0" />
@@ -413,7 +309,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleCopy(node.name, `node-${node.name}`);
+                                    copy(node.name, `Copied ${node.name} to clipboard`, `node-${node.name}`);
                                   }}
                                   title="Copy node name"
                                   className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-slate-300 transition-opacity"
@@ -429,7 +325,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                           );
                         case "roles":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-300 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-300 truncate`}>
                               <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700/60 text-[10px]">
                                 {node.roles}
                               </span>
@@ -437,13 +333,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                           );
                         case "version":
                           return (
-                            <td key={col.key} className="p-2.5 text-cyan-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-cyan-400 truncate`}>
                               {node.version}
                             </td>
                           );
                         case "internalIp":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-300 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-300 truncate`}>
                               <div className="flex items-center space-x-1.5">
                                 <Network className="w-3 h-3 text-slate-500 flex-shrink-0" />
                                 <span>{node.internalIp}</span>
@@ -452,13 +348,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                           );
                         case "osImage":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-400 truncate`}>
                               {node.osImage}
                             </td>
                           );
                         case "age":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-400 truncate`}>
                               <div className="flex items-center space-x-1">
                                 <Clock className="w-3 h-3 text-slate-500 flex-shrink-0" />
                                 <span>{node.age}</span>
@@ -480,12 +376,12 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
       {/* Column Visibility Context Menu */}
       <ColumnVisibilityMenu
         columns={NODE_COLUMNS}
-        columnVisibility={columnVisibility}
-        onToggleVisibility={toggleColumnVisibility}
-        onResetToDefaults={resetToDefaults}
-        onClose={closeContextMenu}
-        position={contextMenu}
-        menuRef={contextMenuRef}
+        columnVisibility={table.columnVisibility}
+        onToggleVisibility={table.toggleColumnVisibility}
+        onResetToDefaults={table.resetToDefaults}
+        onClose={table.closeContextMenu}
+        position={table.contextMenu}
+        menuRef={table.contextMenuRef}
       />
 
       {/* Row Right-Click Context Menu */}

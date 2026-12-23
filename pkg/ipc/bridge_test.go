@@ -1,6 +1,7 @@
 package ipc
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/teeaa/kermitt/pkg/kube"
@@ -45,7 +46,7 @@ func TestKubeBridge_SwitchContext_Invalid(t *testing.T) {
 		t.Fatalf("expected error switching to invalid context, got nil")
 	}
 
-	appErr, ok := err.(*AppError)
+	appErr, ok := errors.AsType[*AppError](err)
 	if !ok {
 		t.Fatalf("expected *AppError envelope, got %T", err)
 	}
@@ -134,7 +135,7 @@ func TestKubeBridge_GetPods_NeverNil(t *testing.T) {
 	}
 
 	bridge := NewKubeBridge(cm)
-	pods, _ := bridge.GetPods("nonexistent-namespace-xyz-123")
+	pods, _ := bridge.GetPods("nonexistent-namespace-xyz-123", false)
 	if pods == nil {
 		t.Fatalf("expected GetPods to return non-nil empty slice, got nil")
 	}
@@ -148,7 +149,7 @@ func TestKubeBridge_GetPods_AllNamespace(t *testing.T) {
 
 	bridge := NewKubeBridge(cm)
 	for _, ns := range []string{"all", "", "*"} {
-		pods, _ := bridge.GetPods(ns)
+		pods, _ := bridge.GetPods(ns, false)
 		if pods == nil {
 			t.Fatalf("expected GetPods(%q) to return non-nil slice, got nil", ns)
 		}
@@ -279,7 +280,7 @@ func TestKubeBridge_StartStopLogStream_Validation(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error with empty podName, got nil")
 	}
-	appErr, ok := err.(*AppError)
+	appErr, ok := errors.AsType[*AppError](err)
 	if !ok || appErr.Code != ErrCodeInvalidRequest {
 		t.Errorf("expected ErrCodeInvalidRequest, got %v", err)
 	}
@@ -315,14 +316,14 @@ func TestKubeBridge_ApplicationLogs(t *testing.T) {
 
 func TestKubeBridge_DeletePod_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	if err := bridgeNoCM.DeletePod("default", "pod-1", nil); err == nil {
+	if err := bridgeNoCM.DeletePod("", "default", "pod-1", nil); err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
 }
 
 func TestKubeBridge_RestartPod_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	err := bridgeNoCM.RestartPod("default", "pod-1")
+	err := bridgeNoCM.RestartPod("", "default", "pod-1")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
@@ -330,7 +331,7 @@ func TestKubeBridge_RestartPod_Validation(t *testing.T) {
 
 func TestKubeBridge_GetJobLatestPod_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	_, err := bridgeNoCM.GetJobLatestPod("default", "my-job")
+	_, err := bridgeNoCM.GetJobLatestPod("Job", "default", "my-job")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
@@ -415,7 +416,7 @@ func TestKubeBridge_ExecMethods(t *testing.T) {
 
 func TestKubeBridge_TriggerCronJob_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	job, err := bridgeNoCM.TriggerCronJob("default", "my-cron")
+	job, err := bridgeNoCM.TriggerCronJob("", "default", "my-cron")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
@@ -426,7 +427,7 @@ func TestKubeBridge_TriggerCronJob_Validation(t *testing.T) {
 
 func TestKubeBridge_RerunJob_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	job, err := bridgeNoCM.RerunJob("default", "my-job")
+	job, err := bridgeNoCM.RerunJob("", "default", "my-job")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
@@ -451,4 +452,3 @@ func TestKubeBridge_SetNamespace(t *testing.T) {
 		t.Errorf("expected active namespace kube-system, got %s", cm.GetActiveNamespace())
 	}
 }
-

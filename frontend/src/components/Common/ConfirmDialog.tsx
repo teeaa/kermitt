@@ -27,6 +27,7 @@ interface ConfirmDialogProps {
   showForceCheckbox?: boolean;
   isForce?: boolean;
   onToggleForce?: (force: boolean) => void;
+  mutationsDisabled?: boolean;
 }
 
 export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
@@ -46,6 +47,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   showForceCheckbox = false,
   isForce = false,
   onToggleForce,
+  mutationsDisabled = false,
 }) => {
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const targetName = itemName || podName || "item";
@@ -221,7 +223,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={isSubmitting}
+            disabled={isSubmitting || mutationsDisabled}
             className={`px-4 py-2 rounded-md text-xs font-medium transition-colors shadow-md flex items-center justify-center space-x-1.5 ${confirmBtnColor} disabled:opacity-50`}
           >
             {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

@@ -26,27 +26,17 @@ export const notificationStore = {
     return () => listeners.delete(listener);
   },
 
-  addError(notification: Omit<AppNotification, "id" | "timestamp"> & { id?: string; timestamp?: Date }) {
-    const id = notification.id || `err-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const timestamp = notification.timestamp || new Date();
+  /** Shows an error, replacing an earlier one with the same id or the same cause, so one outage is one alert */
+  addError(notification: Omit<AppNotification, "timestamp">) {
+    const existing = notifications.find((n) => n.id === notification.id);
+    if (existing?.message === notification.message) return;
 
-    // Prevent identical duplicated banners
-    const existing = notifications.find(
-      (n) => n.title === notification.title && n.message === notification.message
+    // Permission errors differ per resource even when they read the same, so each keeps its alert
+    const others = notifications.filter(
+      (n) => n !== existing && (n.isForbidden || n.message !== notification.message)
     );
-    if (existing) {
-      return existing.id;
-    }
-
-    const item: AppNotification = {
-      ...notification,
-      id,
-      timestamp,
-    };
-
-    notifications = [item, ...notifications.slice(0, 4)]; // Keep at most 5 active errors
+    notifications = [{ ...notification, timestamp: new Date() }, ...others.slice(0, 4)]; // Keep at most 5 active errors
     notifyListeners();
-    return id;
   },
 
   dismiss(id: string) {
@@ -68,40 +58,29 @@ export function useNotifications() {
 }
 
 /**
- * Formats and reports an API error to the notification store.
- * Automatically checks for RBAC 403 Forbidden status, especially when querying at cluster scope ("all").
+ * Shows an API error under the title "Couldn't <action>", for example "load pods".
+ * There is one alert per action: a new failure replaces it, and clearApiError removes it.
  */
-export function reportApiError(
-  err: any,
-  contextResource: string,
-  namespace?: string
-): string {
-  const errMsg = typeof err === "string" ? err : err?.message || JSON.stringify(err || {});
-  const errCode = err?.code || "";
-  const errDetails = err?.details || "";
+export function reportApiError(err: any, action: string, namespace?: string) {
+  const text: string = typeof err === "string" ? err : err?.message || String(err);
+  const details: string = err?.details || text;
+  const isForbidden = err?.code === "FORBIDDEN" || /forbidden|access denied/i.test(text);
 
-  const isForbidden =
-    errCode === "FORBIDDEN" ||
-    /forbidden|403|unauthorized|rbac|access denied/i.test(errMsg) ||
-    /forbidden|403|unauthorized|rbac|access denied/i.test(errDetails);
-
-  const isClusterScope = !namespace || namespace === "all" || namespace === "*" || namespace === "";
-
-  let title = "Kubernetes API Error";
-  let message = errMsg || `Failed to process ${contextResource}.`;
-
-  if (isForbidden && isClusterScope) {
-    title = "Cluster-Scope Access Restricted";
-    message = `Unable to list ${contextResource} at cluster scope (Access Forbidden). Select an individual namespace.`;
+  let message = text;
+  if (isForbidden && namespace === "all") {
+    message = "You don't have permission to do this across all namespaces. Try selecting a single namespace.";
   } else if (isForbidden) {
-    title = "Access Forbidden (RBAC)";
-    message = `Permission denied listing ${contextResource} in namespace "${namespace}".`;
+    message = `You don't have permission to do this${namespace ? ` in namespace "${namespace}"` : ""}.`;
   }
 
-  return notificationStore.addError({
-    title,
+  notificationStore.addError({
+    id: action,
+    title: `Couldn't ${action}`,
     message,
-    details: errDetails && errDetails !== errMsg ? errDetails : errMsg !== message ? errMsg : undefined,
+    details: details !== message ? details : undefined,
     isForbidden,
   });
 }
+
+/** Removes the alert of an action that has since succeeded. */
+export const clearApiError = (action: string) => notificationStore.dismiss(action);

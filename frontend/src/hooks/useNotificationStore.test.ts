@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { notificationStore, reportApiError } from "./useNotificationStore";
+import { clearApiError, notificationStore, reportApiError } from "./useNotificationStore";
 
 beforeEach(() => {
   notificationStore.clear();
@@ -13,35 +13,50 @@ const only = () => {
 
 describe("reportApiError", () => {
   it("suggests choosing a namespace when a cluster-wide list is forbidden", () => {
-    reportApiError({ code: "FORBIDDEN", message: "nope" }, "pods", "all");
-    expect(only()).toMatchObject({ title: "Cluster-Scope Access Restricted", isForbidden: true });
-    expect(only().message).toContain("Select an individual namespace");
+    reportApiError({ code: "FORBIDDEN", message: "nope" }, "load pods", "all");
+    expect(only()).toMatchObject({ title: "Couldn't load pods", details: "nope", isForbidden: true });
+    expect(only().message).toContain("selecting a single namespace");
   });
 
   it("names the namespace when a namespaced list is forbidden", () => {
-    reportApiError(new Error("pods is forbidden: User cannot list"), "pods", "team-a");
+    reportApiError(new Error("pods is forbidden: User cannot list"), "load pods", "team-a");
     expect(only()).toMatchObject({
-      title: "Access Forbidden (RBAC)",
-      message: 'Permission denied listing pods in namespace "team-a".',
+      message: 'You don\'t have permission to do this in namespace "team-a".',
       details: "pods is forbidden: User cannot list",
     });
   });
 
+  it("does not suggest a namespace for resources that have none", () => {
+    reportApiError({ code: "FORBIDDEN", message: "nope" }, "load nodes");
+    expect(only().message).toBe("You don't have permission to do this.");
+  });
+
   it("passes other errors through", () => {
-    reportApiError("connection refused", "pods", "team-a");
-    expect(only()).toMatchObject({ message: "connection refused", isForbidden: false });
+    reportApiError("quota exceeded", "load pods", "team-a");
+    expect(only()).toMatchObject({ message: "quota exceeded", details: undefined, isForbidden: false });
   });
 });
 
 describe("notificationStore", () => {
-  it("does not stack identical errors", () => {
-    const first = reportApiError("timeout", "pods");
-    expect(reportApiError("timeout", "pods")).toBe(first);
-    only();
+  it("shows only the latest error of an action, until it succeeds", () => {
+    reportApiError("timeout", "load pods");
+    reportApiError("timeout", "load pods");
+    reportApiError("refused", "load pods");
+    expect(only().message).toBe("refused");
+    clearApiError("load pods");
+    expect(notificationStore.getNotifications()).toEqual([]);
+  });
+
+  it("shows one alert for one cause, but keeps every permission error", () => {
+    reportApiError("cluster is down", "load pods");
+    reportApiError("cluster is down", "load jobs");
+    expect(only().title).toBe("Couldn't load jobs");
+    for (const kind of ["secrets", "configmaps"]) reportApiError({ code: "FORBIDDEN" }, `load ${kind}`, "ns");
+    expect(notificationStore.getNotifications()).toHaveLength(3);
   });
 
   it("keeps the five newest errors", () => {
-    for (let i = 1; i <= 7; i++) reportApiError(`error ${i}`, "pods");
+    for (let i = 1; i <= 7; i++) reportApiError(`error ${i}`, `do ${i}`);
     expect(notificationStore.getNotifications().map((n) => n.message)).toEqual([
       "error 7",
       "error 6",

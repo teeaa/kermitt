@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Sidebar } from "./components/Layout/Sidebar";
 import { TopBar } from "./components/Layout/TopBar";
 import { PodTable } from "./components/Workloads/PodTable";
@@ -21,24 +21,20 @@ import { AboutModal } from "./components/Common/AboutModal";
 import { NodesView } from "./components/Cluster/NodesView";
 import { ServicesIngressView } from "./components/Cluster/ServicesIngressView";
 import { ConfigMapsSecretsView } from "./components/Cluster/ConfigMapsSecretsView";
-import { reportApiError } from "./hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "./hooks/useNotificationStore";
 import { usePinnedItems, PinnedItem } from "./hooks/usePinnedItems";
 import { useQuickTools, QuickToolId } from "./hooks/useQuickTools";
 import { useTheme } from "./hooks/useTheme";
-import { clusterStore } from "./hooks/useClusterStore";
-import { workloadsStore } from "./hooks/useWorkloadsStore";
 import { kubeApi } from "./services/kubeApi";
 import { ipc } from "../wailsjs/go/models";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { DedicatedLogWindow } from "./components/Logs/DedicatedLogWindow";
 import { usePodAlertMonitor } from "./hooks/usePodAlertMonitor";
 import {
-  AlertCircle,
-  Server,
-  Settings,
   CheckCircle2,
-  PanelLeftOpen,
 } from "lucide-react";
+
+const WATCH_REFRESH_INTERVAL_MS = 30_000;
 
 export function App() {
   // Theme management hook (applies CSS variables to document root)
@@ -56,7 +52,10 @@ export function App() {
   if (isLogWindow) {
     return <DedicatedLogWindow />;
   }
+  return <MainWindow />;
+}
 
+function MainWindow() {
   // Quick tools configuration hook
   const { enabledTools } = useQuickTools();
 
@@ -202,16 +201,17 @@ export function App() {
   const [isContextsLoading, setIsContextsLoading] = useState<boolean>(true);
   const [isNamespacesLoading, setIsNamespacesLoading] = useState<boolean>(true);
   const hasBootstrapped = useRef(false);
+  const [startupAttempt, setStartupAttempt] = useState(0);
 
   // Pods state
   const [pods, setPods] = useState<ipc.PodSummary[]>([]);
-  const [loadingPods, setLoadingPods] = useState<boolean>(false);
+  const [loadingPods, setLoadingPods] = useState<boolean>(true);
   const [loadingContext, setLoadingContext] = useState<boolean>(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [podsLoadFailed, setPodsLoadFailed] = useState<boolean>(false);
   const [podSearchTerm, setPodSearchTerm] = useState<string>("");
 
   // Live monitor for configured pod alerts (restart, recreate, failure -> sound, focus, notification)
-  usePodAlertMonitor(pods, activeNamespace);
+  usePodAlertMonitor(pods, activeContext, activeNamespace);
 
   // Selected pod, controller workload, or multi-selected pods for log drawer
   const [selectedPod, setSelectedPod] = useState<ipc.PodSummary | null>(null);
@@ -294,13 +294,6 @@ export function App() {
       if (typeof window !== "undefined") {
         unsubs.push(EventsOn("menu:open-settings", () => setIsSettingsOpen(true)));
         unsubs.push(EventsOn("menu:open-about", () => setIsAboutOpen(true)));
-        unsubs.push(
-          EventsOn("menu:toggle-devtools", () => {
-            if ((window as any).WailsInvoke) {
-              (window as any).WailsInvoke("wails:openInspector");
-            }
-          })
-        );
         unsubs.push(EventsOn("menu:zoom-in", handleZoomIn));
         unsubs.push(EventsOn("menu:zoom-out", handleZoomOut));
         unsubs.push(EventsOn("menu:zoom-reset", handleZoomReset));
@@ -311,18 +304,6 @@ export function App() {
     }
 
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      // DevTools toggle shortcut: Cmd+Option+I (macOS) or Ctrl+Shift+I (Windows/Linux)
-      if (
-        (e.metaKey && e.altKey && e.key.toLowerCase() === "i") ||
-        (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "i")
-      ) {
-        e.preventDefault();
-        if ((window as any).WailsInvoke) {
-          (window as any).WailsInvoke("wails:openInspector");
-        }
-        return;
-      }
-
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
       if (!isCmdOrCtrl) return;
 
@@ -382,60 +363,6 @@ export function App() {
     fetchWorkloadCounts();
   }, [fetchWorkloadCounts]);
 
-  // Live cluster health status
-  const clusterHealth = useMemo(() => {
-    const isConnected = !!activeContext && !errorMessage && !loadingContext;
-    if (!isConnected) {
-      return {
-        running: 0,
-        pending: 0,
-        issues: 0,
-        isConnected: false,
-        connectionError: errorMessage || "Disconnected from cluster",
-      };
-    }
-
-    let running = 0;
-    let pending = 0;
-    let issues = 0;
-
-    if (pods.length > 0) {
-      pods.forEach((p) => {
-        const s = (p.status || "").toLowerCase();
-        if (s === "running" || s === "completed" || s === "succeeded") {
-          running++;
-        } else if (s === "pending" || s === "containercreating") {
-          pending++;
-        } else {
-          issues++;
-        }
-      });
-    } else if (clusterOverview) {
-      running = clusterOverview.runningPods;
-      pending = clusterOverview.pendingPods;
-      issues = clusterOverview.failedPods;
-    }
-
-    return {
-      running,
-      pending,
-      issues,
-      isConnected: true,
-    };
-  }, [activeContext, errorMessage, loadingContext, pods, clusterOverview]);
-
-  // Switch to pods view and filter by workload name
-  const handleShowWorkloadPods = useCallback((workloadName: string, namespace: string) => {
-    setActiveResource("pods");
-    if (namespace && namespace !== "all") {
-      setActiveNamespace(namespace);
-    }
-    const cleanPrefix = workloadName.split("-")[0] || workloadName;
-    setPodSearchTerm(cleanPrefix);
-    setToastMessage(`Filtered pods for: ${workloadName}`);
-    setTimeout(() => setToastMessage(null), 3500);
-  }, []);
-
   // Handler: Change active namespace with state logging and backend IPC sync
   const handleSelectNamespace = useCallback(async (ns: string) => {
     console.debug("[STATE] Active namespace switched to:", ns);
@@ -446,6 +373,17 @@ export function App() {
       console.warn("[APP] Error syncing active namespace with backend:", err);
     }
   }, []);
+
+  // Switch to pods view and filter by workload name
+  const handleShowWorkloadPods = useCallback((workloadName: string, namespace: string) => {
+    setActiveResource("pods");
+    if (namespace && namespace !== "all") {
+      handleSelectNamespace(namespace);
+    }
+    setPodSearchTerm(workloadName);
+    setToastMessage(`Filtered pods for: ${workloadName}`);
+    setTimeout(() => setToastMessage(null), 3500);
+  }, [setActiveResource, handleSelectNamespace]);
 
   // Track latest namespaces in a ref so pod refreshes can detect newly visible namespaces
   // without re-triggering pod fetches on namespace list updates.
@@ -461,7 +399,6 @@ export function App() {
       const ctxList = await kubeApi.getContexts();
       const safeList = Array.isArray(ctxList) ? ctxList : [];
       setContexts(safeList);
-      clusterStore.setContexts(safeList);
     } catch (err) {
       console.warn("[APP] Manual getContexts failed:", err);
     } finally {
@@ -476,7 +413,6 @@ export function App() {
       const nsList = await kubeApi.getNamespaces();
       if (Array.isArray(nsList) && nsList.length > 0) {
         setNamespaces(nsList);
-        clusterStore.setNamespaces(nsList);
       }
     } catch (err) {
       console.warn("[APP] Manual getNamespaces failed:", err);
@@ -511,11 +447,12 @@ export function App() {
           setActiveContext(initialCtx);
           setActiveNamespace(initialNs);
           setPods(initialPods);
-          setLoadingPods(false);
+          // With a context set, refreshPods runs next and ends the loading state
+          setLoadingPods(initialCtx !== "");
+          setPodsLoadFailed(false);
+          clearApiError("connect to Kubernetes");
           setLoadingContext(false);
 
-          clusterStore.setInitialBootstrap(initialCtx, initialNs);
-          workloadsStore.setInitialPods(initialPods);
           hasBootstrapped.current = true;
 
           // Background fallback queries for namespaces and contexts
@@ -525,7 +462,6 @@ export function App() {
             const safeList = Array.isArray(nsList) ? nsList : [];
             if (safeList.length > 0) {
               setNamespaces(safeList);
-              clusterStore.setNamespaces(safeList);
             }
             setIsNamespacesLoading(false);
           }).catch((err) => {
@@ -538,7 +474,6 @@ export function App() {
             const safeList = Array.isArray(ctxList) ? ctxList : [];
             if (safeList.length > 0) {
               setContexts(safeList);
-              clusterStore.setContexts(safeList);
             }
             setIsContextsLoading(false);
           }).catch((err) => {
@@ -548,7 +483,12 @@ export function App() {
         }
       } catch (err: any) {
         console.error("[STARTUP] Fast path bootstrap failed:", err);
-        setErrorMessage(err?.message || "Failed to initialize Kubernetes connection");
+        if (!isMounted) return;
+        reportApiError(err, "connect to Kubernetes");
+        setLoadingPods(false);
+        setPodsLoadFailed(true);
+        setIsContextsLoading(false);
+        setIsNamespacesLoading(false);
       }
     }
 
@@ -557,7 +497,13 @@ export function App() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [startupAttempt]);
+
+  // Without a context there are no pods to refresh, so start over
+  const retryStartup = () => {
+    setLoadingPods(true);
+    setStartupAttempt((n) => n + 1);
+  };
 
   // Phase 2: Background Warm-Up Event Subscriptions
   useEffect(() => {
@@ -569,7 +515,6 @@ export function App() {
         console.debug("[PHASE-2] Received contexts ready event:", ctxList.length);
         const safeList = Array.isArray(ctxList) ? ctxList : [];
         setContexts(safeList);
-        clusterStore.setContexts(safeList);
         setIsContextsLoading(false);
       })
     );
@@ -591,7 +536,6 @@ export function App() {
           return ns;
         });
         setNamespaces(formattedNamespaces);
-        clusterStore.setNamespaces(formattedNamespaces);
         setIsNamespacesLoading(false);
       })
     );
@@ -600,7 +544,6 @@ export function App() {
     unsubs.push(
       kubeApi.subscribeToSidebarCounts((counts) => {
         console.debug("[PHASE-2] Received sidebar counts updated event:", counts);
-        workloadsStore.updateCounts(counts);
 
         if (typeof counts.deployments === "number") setLiveDeploymentCount(counts.deployments);
         if (typeof counts.statefulsets === "number") setLiveStatefulSetCount(counts.statefulsets);
@@ -654,17 +597,17 @@ export function App() {
   const podRequestSeqRef = useRef(0);
 
   // Fetch pods whenever activeContext or activeNamespace changes after bootstrap
-  const refreshPods = useCallback(async () => {
+  const refreshPods = useCallback(async (fromWatch = false) => {
     if (!activeContext) return;
     const seq = ++podRequestSeqRef.current;
     setLoadingPods(true);
-    setErrorMessage(null);
     try {
-      const podList = await kubeApi.getPods(activeNamespace);
+      const podList = await kubeApi.getPods(activeNamespace, fromWatch);
       if (seq !== podRequestSeqRef.current) return;
       const safePods = Array.isArray(podList) ? podList : [];
       setPods(safePods);
-      workloadsStore.setPods(safePods);
+      setPodsLoadFailed(false);
+      clearApiError("load pods");
 
       // If pods appeared from namespaces not yet in the picker (e.g. Docker/cluster came
       // online after startup), refresh the namespace list automatically.
@@ -679,8 +622,8 @@ export function App() {
       if (seq !== podRequestSeqRef.current) return;
       console.error("[APP] Failed to retrieve pods from cluster:", err);
       setPods([]);
-      reportApiError(err, "pods", activeNamespace);
-      setErrorMessage(err?.message || "Failed to retrieve pods from cluster");
+      setPodsLoadFailed(true);
+      reportApiError(err, "load pods", activeNamespace);
     } finally {
       if (seq === podRequestSeqRef.current) setLoadingPods(false);
     }
@@ -719,19 +662,19 @@ export function App() {
     refreshClusterConfigCounts();
   }, [refreshClusterConfigCounts]);
 
-  // Handler: Switch Context
-  const handleSwitchContext = async (contextName: string) => {
+  // Handler: Switch Context. Reports whether the context is now active.
+  const handleSwitchContext = async (contextName: string): Promise<boolean> => {
     console.debug("[STATE] Active context switched to:", contextName);
     setSelectedPod(null);
     setSelectedWorkload(null);
     setCombinedPods(null);
     setIsContextsLoading(true);
     setIsNamespacesLoading(true);
-    workloadsStore.clearCache();
 
     setLoadingContext(true);
     try {
       await kubeApi.switchContext(contextName);
+      clearApiError("switch context");
       // Everything on screen belongs to the previous cluster. Drop it, and anything still in
       // flight, so no action can target a same-named resource in the new one.
       podRequestSeqRef.current++;
@@ -757,14 +700,16 @@ export function App() {
       setNamespaces(Array.isArray(nsList) ? nsList : []);
       setClusterOverview(overview ?? null);
       setClusterHealthInfo(healthInfo ?? null);
-      setIsContextsLoading(false);
-      setIsNamespacesLoading(false);
       // Reconnecting to the same context changes no state, so nothing else would reload the pods
       if (contextName === activeContext) refreshPods();
+      return true;
     } catch (err: any) {
       console.error("[APP] Failed to switch context:", err);
-      setErrorMessage(err?.message || `Failed to switch context to ${contextName}`);
+      reportApiError(err, "switch context");
+      return false;
     } finally {
+      setIsContextsLoading(false);
+      setIsNamespacesLoading(false);
       setLoadingContext(false);
     }
   };
@@ -773,17 +718,35 @@ export function App() {
   useEffect(() => {
     if (!activeContext) return;
 
-    const unsubRefresh = kubeApi.subscribeToClusterRefresh(() => {
-      if (typeof document !== "undefined" && document.hidden) {
-        return;
-      }
-      refreshPods();
+    // Everything but the pods is only behind badges and pickers, and takes a dozen cluster-wide
+    // lists. Pods change all the time in a busy cluster, so those changes reload it only this often.
+    let lastRefresh = Date.now();
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshAllButPods = () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = undefined;
+      lastRefresh = Date.now();
       refreshClusterConfigCounts();
       fetchWorkloadCounts();
       handleRefreshNamespaces();
       handleRefreshContexts();
       kubeApi.getClusterOverview().then((o) => setClusterOverview(o ?? null)).catch(() => {});
       kubeApi.getClusterHealthInfo().then((h) => setClusterHealthInfo(h ?? null)).catch(() => {});
+    };
+
+    const unsubRefresh = kubeApi.subscribeToClusterRefresh((fromWatch) => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      refreshPods(fromWatch);
+      if (!fromWatch) {
+        refreshAllButPods();
+      } else {
+        refreshTimer ??= setTimeout(
+          refreshAllButPods,
+          Math.max(0, lastRefresh + WATCH_REFRESH_INTERVAL_MS - Date.now())
+        );
+      }
     });
 
     const unsubResource = kubeApi.subscribeToResourceChanges((event) => {
@@ -796,6 +759,7 @@ export function App() {
     });
 
     return () => {
+      clearTimeout(refreshTimer);
       unsubRefresh();
       unsubResource();
     };
@@ -826,7 +790,8 @@ export function App() {
 
   // Handler: Select Pod (opens Log Drawer)
   const handleSelectPod = useCallback((pod: ipc.PodSummary, previous = false) => {
-    setSelectedPod(pod);
+    // A new object, so that choosing the same pod again reopens a closed log tab
+    setSelectedPod({ ...pod });
     setSelectedPodIsPrevious(previous);
     setSelectedWorkload(null);
     setCombinedPods(null);
@@ -842,7 +807,7 @@ export function App() {
   // Handler: View Combined Logs for multiple pods (opens single multiplexed Log Drawer tab)
   const handleViewCombinedLogs = useCallback((podsToCombine: ipc.PodSummary[]) => {
     if (!podsToCombine || podsToCombine.length === 0) return;
-    setCombinedPods(podsToCombine);
+    setCombinedPods([...podsToCombine]);
     setSelectedPod(null);
     setSelectedWorkload(null);
   }, []);
@@ -864,10 +829,10 @@ export function App() {
   // Handler: Click Pinned Item (Switches context, namespace, and filters pods)
   const handleSelectPin = async (pin: PinnedItem) => {
     if (pin.context && pin.context !== activeContext) {
-      await handleSwitchContext(pin.context);
+      if (!(await handleSwitchContext(pin.context))) return;
     }
     if (pin.namespace) {
-      setActiveNamespace(pin.namespace);
+      await handleSelectNamespace(pin.namespace);
     }
     if (pin.podPattern) {
       setPodSearchTerm(pin.podPattern);
@@ -938,11 +903,11 @@ export function App() {
 
     try {
       if (type === "kill") {
-        await kubeApi.deletePod(pod.namespace, pod.name, isForceTermination ? 0 : undefined);
+        await kubeApi.deletePod(activeContext, pod.namespace, pod.name, isForceTermination ? 0 : undefined);
         setToastMessage(`Pod ${pod.name} terminated${isForceTermination ? " (forced)" : ""}.`);
-        setPods((prev) => prev.filter((p) => p.name !== pod.name));
+        setPods((prev) => prev.filter((p) => p.name !== pod.name || p.namespace !== pod.namespace));
       } else if (type === "restart") {
-        await kubeApi.restartPod(pod.namespace, pod.name);
+        await kubeApi.restartPod(activeContext, pod.namespace, pod.name);
         setToastMessage(`Pod ${pod.name} restarted. Replacement pod spinning up.`);
       }
       setConfirmAction(null);
@@ -953,10 +918,7 @@ export function App() {
       }, 1500);
     } catch (err: any) {
       console.error("[ACTION-ERR] Failed to execute pod action:", err);
-      const errMsg = err?.message || String(err) || "Unknown error";
-      reportApiError(err, type, pod.namespace);
-      setErrorMessage(`Action failed on pod "${pod.name}": ${errMsg}`);
-      setToastMessage(`Action failed: ${errMsg}`);
+      reportApiError(err, `${type === "kill" ? "delete" : "restart"} pod "${pod.name}"`, pod.namespace);
     } finally {
       setIsActionSubmitting(false);
       setTimeout(() => setToastMessage(null), 4000);
@@ -964,27 +926,18 @@ export function App() {
   };
 
   // View logs for Job / CronJob pod instance (queries live cluster for latest pod)
-  const handleViewJobLogs = async (jobName: string, namespace: string, previous = false) => {
-    const existingPod = pods.find(
-      (p) => p.namespace === namespace && (p.name.startsWith(jobName) || p.name.includes(jobName))
-    );
-    if (existingPod) {
-      handleSelectPod(existingPod, previous);
-      return;
-    }
-
+  const handleViewJobLogs = async (
+    kind: "Job" | "CronJob",
+    name: string,
+    namespace: string,
+    previous = false
+  ) => {
     try {
-      const jobPod = await kubeApi.getJobLatestPod(namespace, jobName);
-      if (jobPod) {
-        handleSelectPod(jobPod, previous);
-        return;
-      }
-    } catch (err) {
-      console.warn("[APP] Could not resolve live pod for job:", err);
+      const jobPod = await kubeApi.getJobLatestPod(kind, namespace, name);
+      if (jobPod) handleSelectPod(jobPod, previous);
+    } catch (err: any) {
+      reportApiError(err, `open logs of ${kind} "${name}"`, namespace);
     }
-
-    setToastMessage(`No active or completed pods found for job "${jobName}".`);
-    setTimeout(() => setToastMessage(null), 3500);
   };
 
   return (
@@ -1037,23 +990,6 @@ export function App() {
           onOpenSettings={() => setIsSettingsOpen(true)}
         />
 
-        {/* Global Error Banner (if any) */}
-        {errorMessage && (
-          <div className="bg-rose-950/80 border-b border-rose-800 text-rose-300 px-4 py-2 text-xs flex items-center justify-between">
-            <div className="flex items-center space-x-2">
-              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
-              <span>{errorMessage}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setErrorMessage(null)}
-              className="text-rose-400 hover:text-rose-200 text-xs font-bold px-2 py-0.5"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
         {/* Toast Notification */}
         {toastMessage && (
           <div className="bg-cyan-950/90 border-b border-cyan-800 text-cyan-300 px-4 py-2 text-xs flex items-center justify-between animate-in slide-in-from-top-2 duration-150">
@@ -1084,7 +1020,8 @@ export function App() {
                   selectedPod={selectedPod}
                   onSelectPod={handleSelectPod}
                   loading={loadingPods}
-                  onRefresh={refreshPods}
+                  loadFailed={podsLoadFailed}
+                  onRefresh={activeContext ? () => refreshPods() : retryStartup}
                   activeNamespace={activeNamespace}
                   onSelectNamespace={handleSelectNamespace}
                   isPodPinned={isPodCurrentlyPinned}
@@ -1183,7 +1120,7 @@ export function App() {
             ) : (
               <div className="h-full flex flex-col min-w-0">
                 <JobsView
-                  key={activeContext}
+                  key={`${activeContext}-${activeResource}`}
                   resourceType={activeResource}
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
@@ -1326,6 +1263,7 @@ export function App() {
           isForce={isForceTermination}
           onToggleForce={setIsForceTermination}
           isSubmitting={isActionSubmitting}
+          mutationsDisabled={loadingContext}
         />
       )}
     </div>

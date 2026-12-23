@@ -37,6 +37,26 @@ tasks:
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
 
+  lint:
+    summary: Runs the backend and frontend linters
+    deps:
+      - lint:be
+      - lint:fe
+
+  lint:be:
+    summary: Lints the Go backend with golangci-lint
+    cmds:
+      # Pinned and run through Go, so an older golangci-lint on PATH doesn't matter.
+      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
+
+  lint:fe:
+    summary: Lints the frontend with oxlint
+    dir: frontend
+    deps:
+      - common:install:frontend:deps
+    cmds:
+      - npm run lint
+
   setup:docker:
     summary: Builds Docker image for cross-compilation (~800MB download)
     cmds:

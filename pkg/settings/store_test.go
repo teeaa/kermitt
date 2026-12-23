@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -56,5 +57,28 @@ func TestStorePersistenceAcrossRestarts(t *testing.T) {
 	}
 	if restoredNs != "payments" {
 		t.Fatalf("expected restored namespace payments, got %q", restoredNs)
+	}
+}
+
+func TestDamagedSettingsAreBackedUp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	damaged := `{"lastContext": "prod", "preferences": {`
+	if err := os.WriteFile(path, []byte(damaged), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NewStoreAt(path).SetLastNamespace("dev", "default"); err != nil {
+		t.Fatal(err)
+	}
+
+	backups, _ := filepath.Glob(path + ".damaged-*")
+	if len(backups) != 1 {
+		t.Fatalf("expected one backup, got %v", backups)
+	}
+	if got, _ := os.ReadFile(backups[0]); string(got) != damaged {
+		t.Fatalf("backup holds %q, want %q", got, damaged)
+	}
+	if ns := NewStoreAt(path).GetNamespaceForContext("dev"); ns != "default" {
+		t.Fatalf("expected new settings to be saved, got namespace %q", ns)
 	}
 }

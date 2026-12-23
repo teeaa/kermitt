@@ -1,14 +1,16 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
-	goRuntime "runtime"
 	"strings"
+	"time"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/kube"
@@ -159,13 +161,9 @@ func main() {
 			slog.Info("[LIFECYCLE] System woke from sleep")
 			clientMgr.SetSystemAsleep(false)
 		})
-		app.Event.OnApplicationEvent(events.Common.ScreenLocked, func(_ *application.ApplicationEvent) {
-			slog.Info("[LIFECYCLE] Screen locked; pausing auth and background polling")
-			clientMgr.SetScreenAsleep(true)
-		})
-		app.Event.OnApplicationEvent(events.Common.ScreenUnlocked, func(_ *application.ApplicationEvent) {
-			slog.Info("[LIFECYCLE] Screen unlocked")
-			clientMgr.SetScreenAsleep(false)
+		watchScreenLock(func(locked bool) {
+			slog.Info("[LIFECYCLE] Screen lock changed", "locked", locked)
+			clientMgr.SetScreenLocked(locked)
 		})
 
 		if runtime.GOOS == "darwin" {
@@ -196,7 +194,7 @@ func main() {
 	appMenu := app.NewMenu()
 
 	// 1. Kermitt App Menu (macOS)
-	if goRuntime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" {
 		kermittMenu := appMenu.AddSubmenu("Kermitt")
 		kermittMenu.Add("About Kermitt").OnClick(func(ctx *application.Context) {
 			if mainWindow != nil {
@@ -234,14 +232,19 @@ func main() {
 		app.Event.Emit("menu:zoom-reset", nil)
 	})
 	viewMenu.AddSeparator()
-	viewMenu.Add("Toggle Full Screen").SetAccelerator("CmdOrCtrl+f").OnClick(func(ctx *application.Context) {
+	// Not Cmd/Ctrl+F: the menu would take it before the log search sees it
+	fullScreenShortcut := "F11"
+	if runtime.GOOS == "darwin" {
+		fullScreenShortcut = "Ctrl+Cmd+f"
+	}
+	viewMenu.Add("Toggle Full Screen").SetAccelerator(fullScreenShortcut).OnClick(func(ctx *application.Context) {
 		if mainWindow != nil {
 			mainWindow.ToggleFullscreen()
 		}
 	})
 	viewMenu.AddSeparator()
 	devToolsShortcut := "CmdOrCtrl+Shift+i"
-	if goRuntime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" {
 		devToolsShortcut = "CmdOrCtrl+Option+i"
 	}
 	viewMenu.Add("Developer Tools").SetAccelerator(devToolsShortcut).OnClick(func(ctx *application.Context) {
@@ -275,7 +278,35 @@ func fixPath() {
 			"/opt/homebrew/bin",
 			"/opt/homebrew/sbin",
 		}
-		currentPath := os.Getenv("PATH")
-		os.Setenv("PATH", strings.Join(extraPaths, ":")+":"+currentPath)
+		path := strings.Join(extraPaths, ":") + ":" + os.Getenv("PATH")
+		// Started from Finder (no TERM), the app doesn't get the PATH the user's shell profile sets up,
+		// which is where many login tools live (e.g. ~/google-cloud-sdk/bin)
+		if os.Getenv("TERM") == "" {
+			if shellPath := loginShellPath(os.Getenv("SHELL")); shellPath != "" {
+				path = shellPath + ":" + path
+			}
+		}
+		os.Setenv("PATH", path)
 	}
+}
+
+// loginShellPath returns the PATH that shell sets up for an interactive login, or "" if it can't tell.
+func loginShellPath(shell string) string {
+	if shell == "" {
+		shell = "/bin/zsh"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shell, "-lic", "/usr/bin/env")
+	cmd.WaitDelay = time.Second // don't wait for background processes the profile left behind
+	out, err := cmd.Output()
+	if err != nil {
+		slog.Warn("Could not read PATH from the login shell", "shell", shell, "error", err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if path, ok := strings.CutPrefix(line, "PATH="); ok {
+			return path
+		}
+	}
+	return ""
 }

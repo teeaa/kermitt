@@ -6,18 +6,11 @@ import {
   Search,
   CheckCircle2,
   AlertCircle,
-  Clock,
   RotateCw,
   Copy,
   Check,
-  Filter,
   XCircle,
-  FileCode,
   Layers,
-  Terminal,
-  ChevronUp,
-  ChevronDown,
-  ArrowUpDown,
   Sliders,
 } from "lucide-react";
 import { JobContextMenu, CronJobContextMenu } from "./JobContextMenu";
@@ -30,8 +23,12 @@ import {
 } from "../../hooks/useTableColumns";
 import { ColumnVisibilityMenu } from "../Common/ColumnVisibilityMenu";
 import { kubeApi } from "../../services/kubeApi";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
 import { useWorkloadRefresh } from "../../hooks/useWorkloadRefresh";
+import { ResizableTableHead } from "../Common/ResizableTableHead";
+import { useTableDensity } from "../../context/TableDensityContext";
+import { useCopy } from "../../hooks/useCopy";
+import { menuPositionAt } from "../../hooks/useDismissableMenu";
 
 export interface JobItem {
   name: string;
@@ -213,7 +210,12 @@ interface JobsViewProps {
   onToast: (msg: string) => void;
   onSwitchToPods: () => void;
   mutationsDisabled?: boolean;
-  onViewJobLogs?: (jobName: string, namespace: string, previous?: boolean) => void;
+  onViewJobLogs?: (
+    kind: "Job" | "CronJob",
+    name: string,
+    namespace: string,
+    previous?: boolean
+  ) => void;
 }
 
 export const JobsView: React.FC<JobsViewProps> = ({
@@ -227,12 +229,14 @@ export const JobsView: React.FC<JobsViewProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [copiedItem, setCopiedItem] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy(onToast);
+  const { densityClasses } = useTableDensity();
 
   // Dynamic workload item collections
   const [jobsList, setJobsList] = useState<JobItem[]>([]);
   const [cronJobsList, setCronJobsList] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const fetchWorkloads = useCallback(async () => {
     setLoading(true);
@@ -249,6 +253,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
         const data = await kubeApi.getCronJobs(activeNamespace);
         setCronJobsList(data || []);
       }
+      setLoadFailed(false);
+      clearApiError(`load ${resourceType}`);
     } catch (err) {
       console.error("[JOBS/CRONJOBS] Failed to fetch data:", err);
       if (resourceType === "jobs") {
@@ -256,7 +262,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
       } else {
         setCronJobsList([]);
       }
-      reportApiError(err, resourceType, activeNamespace);
+      setLoadFailed(true);
+      reportApiError(err, `load ${resourceType}`, activeNamespace);
     } finally {
       setLoading(false);
     }
@@ -283,16 +290,16 @@ export const JobsView: React.FC<JobsViewProps> = ({
     if (cronResult.status === "fulfilled") {
       setCronJobsList(cronResult.value || []);
     }
-  }, [activeNamespace]);
+    if ((resourceType === "jobs" ? jobsResult : cronResult).status === "fulfilled") {
+      setLoadFailed(false);
+      clearApiError(`load ${resourceType}`);
+    }
+  }, [resourceType, activeNamespace]);
 
   useWorkloadRefresh(refreshWorkloads);
 
   useEffect(() => {
-    let active = true;
     fetchWorkloads();
-    return () => {
-      active = false;
-    };
   }, [fetchWorkloads]);
 
   // Synchronous Position Right-Click Context Menu States
@@ -340,7 +347,6 @@ export const JobsView: React.FC<JobsViewProps> = ({
       console.error("[JOBS] Confirmation action failed:", err);
       const errMsg = err?.message || (typeof err === "string" ? err : "Failed to execute action");
       setConfirmError(errMsg);
-      reportApiError(err, confirmDialog.actionType, confirmDialog.namespace);
     } finally {
       setIsConfirmSubmitting(false);
     }
@@ -348,12 +354,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
 
   const isJobs = resourceType === "jobs";
 
-  const handleCopy = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedItem(text);
-    onToast(`Copied ${label} "${text}" to clipboard.`);
-    setTimeout(() => setCopiedItem(null), 1500);
-  };
+  const handleCopy = (text: string, label: string) =>
+    copy(text, `Copied ${label} "${text}" to clipboard.`);
 
   // Table columns & resizing hooks for Jobs & CronJobs
   const jobsCols = useTableColumns<JobColumnKey>({
@@ -366,50 +368,12 @@ export const JobsView: React.FC<JobsViewProps> = ({
     columns: CRONJOB_COLUMNS,
   });
 
-  const handleAutoFitJobColumn = (colKey: JobColumnKey) => {
-    jobsCols.handleAutoFitColumn(colKey, filteredJobs, (job: JobItem, key: JobColumnKey) => {
-      switch (key) {
-        case "status":
-          return job.status;
-        case "name":
-          return job.name;
-        case "namespace":
-          return job.namespace;
-        case "completions":
-          return job.completions;
-        case "duration":
-          return job.duration;
-        case "age":
-          return job.age;
-        case "image":
-          return job.image;
-        default:
-          return "";
-      }
-    });
-  };
-
-  const handleAutoFitCronJobColumn = (colKey: CronJobColumnKey) => {
-    cronJobsCols.handleAutoFitColumn(colKey, filteredCronJobs, (cron: CronJobItem, key: CronJobColumnKey) => {
-      switch (key) {
-        case "name":
-          return cron.name;
-        case "namespace":
-          return cron.namespace;
-        case "schedule":
-          return `${cron.schedule} (${cron.scheduleDescription})`;
-        case "suspend":
-          return cron.suspend ? "True" : "False";
-        case "active":
-          return String(cron.activeJobs);
-        case "lastSchedule":
-          return cron.lastSchedule;
-        case "age":
-          return cron.age;
-        default:
-          return "";
-      }
-    });
+  // Text of the cells that show something else than the field with the column's name
+  const cronJobCellText = (cron: CronJobItem, key: CronJobColumnKey) => {
+    if (key === "schedule") return `${cron.schedule} (${cron.scheduleDescription})`;
+    if (key === "suspend") return cron.suspend ? "True" : "False";
+    if (key === "active") return String(cron.activeJobs);
+    return cron[key];
   };
 
   // Filter Jobs
@@ -534,11 +498,6 @@ export const JobsView: React.FC<JobsViewProps> = ({
                   : `Showing ${filteredCronJobs.length} recurring schedules`}
               </p>
             </div>
-          </div>
-
-          <div className="hidden lg:flex items-center space-x-1.5 px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-950/60 border border-cyan-800/80 text-cyan-300">
-            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-            <span>Kubernetes Batch/v1 API Ready</span>
           </div>
         </div>
 
@@ -673,83 +632,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
         {isJobs ? (
           /* Jobs Table */
           <table className="w-full text-left border-collapse table-fixed select-none">
-            <colgroup>
-              {jobsCols.visibleColumns.map((col) => (
-                <col
-                  key={col.key}
-                  style={{ width: `${jobsCols.columnWidths[col.key]}px` }}
-                />
-              ))}
-            </colgroup>
-            <thead
-              onContextMenu={jobsCols.handleHeaderContextMenu}
-              className="bg-slate-900/95 text-[11px] font-semibold text-slate-400 uppercase tracking-wider sticky top-0 z-10 border-b border-slate-800 shadow-xs"
-            >
-              <tr>
-                {jobsCols.visibleColumns.map((col) => {
-                  const isSorted = jobsCols.sortConfig?.column === col.key;
-                  const isBeingResized = jobsCols.resizingColKey === col.key;
-
-                  return (
-                    <th
-                      key={col.key}
-                      style={{ width: `${jobsCols.columnWidths[col.key]}px` }}
-                      onClick={() => jobsCols.handleSortClick(col)}
-                      className={`py-2.5 px-3.5 relative group/th select-none ${
-                        col.sortable
-                          ? "cursor-pointer hover:text-slate-200 hover:bg-slate-800/60"
-                          : ""
-                      } ${col.align === "center" ? "text-center" : "text-left"} ${
-                        isBeingResized ? "bg-slate-800 text-cyan-300" : ""
-                      } transition-colors`}
-                    >
-                      <div
-                        className={`flex items-center space-x-1.5 min-w-0 ${
-                          col.align === "center" ? "justify-center" : "justify-start"
-                        }`}
-                      >
-                        <span className="truncate">{col.label}</span>
-                        {col.sortable && (
-                          <span className="inline-flex items-center flex-shrink-0">
-                            {isSorted ? (
-                              jobsCols.sortConfig?.direction === "asc" ? (
-                                <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
-                              ) : (
-                                <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
-                              )
-                            ) : (
-                              <ArrowUpDown className="w-3 h-3 text-slate-500 opacity-0 group-hover/th:opacity-60 transition-opacity" />
-                            )}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Permanent Visual Resize Divider & Double-Click Auto-Fit Handle */}
-                      {col.resizable && (
-                        <div
-                          onMouseDown={(e) => jobsCols.handleResizeStart(e, col)}
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            handleAutoFitJobColumn(col.key);
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                          title="Drag to resize column (Double-click to auto-fit)"
-                          className="absolute right-0 top-0 bottom-0 w-3 -mr-1.5 flex items-center justify-center cursor-col-resize z-20 group/divider"
-                        >
-                          <div
-                            className={`h-4/5 w-[1px] transition-colors ${
-                              isBeingResized
-                                ? "bg-cyan-400 w-[2px]"
-                                : "bg-slate-700/70 group-hover/divider:bg-sky-400 group-hover/divider:w-[2px]"
-                            }`}
-                          />
-                        </div>
-                      )}
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
+            <ResizableTableHead table={jobsCols} onAutoFit={(key) => jobsCols.handleAutoFitColumn(key, filteredJobs)} />
             <tbody className="divide-y divide-slate-800/60 text-xs">
               {loading ? (
                 <tr>
@@ -757,7 +640,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={jobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
                       <span className="text-slate-300 font-medium">
                         Loading jobs...
@@ -771,10 +654,12 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={jobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <Briefcase className="w-8 h-8 text-slate-600" />
                       <span className="text-slate-300 font-medium">
-                        {activeNamespace === "all"
+                        {loadFailed
+                          ? "Couldn't load jobs"
+                          : activeNamespace === "all"
                           ? "No jobs found in cluster"
                           : `No jobs found in namespace "${activeNamespace}"`}
                       </span>
@@ -795,34 +680,22 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-
-                      const MENU_WIDTH = 240;
-                      const MENU_HEIGHT = 320;
-
-                      const x =
-                        e.clientX + MENU_WIDTH > window.innerWidth
-                          ? window.innerWidth - MENU_WIDTH - 8
-                          : e.clientX;
-                      const y =
-                        e.clientY + MENU_HEIGHT > window.innerHeight
-                          ? window.innerHeight - MENU_HEIGHT - 8
-                          : e.clientY;
-
                       setJobContextMenu({
                         isOpen: true,
-                        position: { x, y },
+                        position: menuPositionAt(e, 240, 320),
                         job,
                       });
                     }}
                     className={`cursor-pointer transition-colors group ${
                       jobContextMenu?.isOpen &&
-                      jobContextMenu.job.name === job.name
+                      jobContextMenu.job.name === job.name &&
+                      jobContextMenu.job.namespace === job.namespace
                         ? "bg-slate-800/90 ring-1 ring-cyan-500/50"
                         : "hover:bg-slate-900/70"
                     }`}
                   >
                     {jobsCols.columnVisibility.status && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap`}>
                         {job.status === "Completed" ? (
                           <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
                             <CheckCircle2 className="w-3 h-3 flex-shrink-0" />
@@ -843,7 +716,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {jobsCols.columnVisibility.name && (
-                      <td className="py-2.5 px-3.5 font-mono font-medium text-slate-200 truncate">
+                      <td className={`${densityClasses.cellPadding} font-mono font-medium text-slate-200 truncate`}>
                         <div className="flex items-center space-x-1.5">
                           <span className="truncate" title={job.name}>
                             {job.name}
@@ -864,7 +737,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {jobsCols.columnVisibility.namespace && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap`}>
                         <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800/80 text-slate-300 font-mono border border-slate-700/50">
                           {job.namespace}
                         </span>
@@ -872,7 +745,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {jobsCols.columnVisibility.completions && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap text-center font-mono">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-center font-mono`}>
                         <span
                           className={
                             job.completions.startsWith("1")
@@ -886,20 +759,20 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {jobsCols.columnVisibility.duration && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap text-slate-300 font-mono">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-300 font-mono`}>
                         {job.duration}
                       </td>
                     )}
 
                     {jobsCols.columnVisibility.age && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap text-slate-400 font-mono">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-400 font-mono`}>
                         {job.age}
                       </td>
                     )}
 
                     {jobsCols.columnVisibility.image && (
                       <td
-                        className="py-2.5 px-3.5 font-mono text-[11px] text-slate-400 truncate"
+                        className={`${densityClasses.cellPadding} font-mono text-[11px] text-slate-400 truncate`}
                         title={job.image}
                       >
                         {job.image}
@@ -913,86 +786,10 @@ export const JobsView: React.FC<JobsViewProps> = ({
         ) : (
           /* CronJobs Table */
           <table className="w-full text-left border-collapse table-fixed select-none">
-            <colgroup>
-              {cronJobsCols.visibleColumns.map((col) => (
-                <col
-                  key={col.key}
-                  style={{ width: `${cronJobsCols.columnWidths[col.key]}px` }}
-                />
-              ))}
-            </colgroup>
-            <thead
-              onContextMenu={cronJobsCols.handleHeaderContextMenu}
-              className="bg-slate-900/95 text-[11px] font-semibold text-slate-400 uppercase tracking-wider sticky top-0 z-10 border-b border-slate-800 shadow-xs"
-            >
-              <tr>
-                {cronJobsCols.visibleColumns.map((col) => {
-                  const isSorted = cronJobsCols.sortConfig?.column === col.key;
-                  const isBeingResized =
-                    cronJobsCols.resizingColKey === col.key;
-
-                  return (
-                    <th
-                      key={col.key}
-                      style={{ width: `${cronJobsCols.columnWidths[col.key]}px` }}
-                      onClick={() => cronJobsCols.handleSortClick(col)}
-                      className={`py-2.5 px-3.5 relative group/th select-none ${
-                        col.sortable
-                          ? "cursor-pointer hover:text-slate-200 hover:bg-slate-800/60"
-                          : ""
-                      } ${col.align === "center" ? "text-center" : "text-left"} ${
-                        isBeingResized ? "bg-slate-800 text-cyan-300" : ""
-                      } transition-colors`}
-                    >
-                      <div
-                        className={`flex items-center space-x-1.5 min-w-0 ${
-                          col.align === "center" ? "justify-center" : "justify-start"
-                        }`}
-                      >
-                        <span className="truncate">{col.label}</span>
-                        {col.sortable && (
-                          <span className="inline-flex items-center flex-shrink-0">
-                            {isSorted ? (
-                              cronJobsCols.sortConfig?.direction === "asc" ? (
-                                <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
-                              ) : (
-                                <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
-                              )
-                            ) : (
-                              <ArrowUpDown className="w-3 h-3 text-slate-500 opacity-0 group-hover/th:opacity-60 transition-opacity" />
-                            )}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Permanent Visual Resize Divider & Double-Click Auto-Fit Handle */}
-                      {col.resizable && (
-                        <div
-                          onMouseDown={(e) =>
-                            cronJobsCols.handleResizeStart(e, col)
-                          }
-                          onDoubleClick={(e) => {
-                            e.stopPropagation();
-                            handleAutoFitCronJobColumn(col.key);
-                          }}
-                          onClick={(e) => e.stopPropagation()}
-                          title="Drag to resize column (Double-click to auto-fit)"
-                          className="absolute right-0 top-0 bottom-0 w-3 -mr-1.5 flex items-center justify-center cursor-col-resize z-20 group/divider"
-                        >
-                          <div
-                            className={`h-4/5 w-[1px] transition-colors ${
-                              isBeingResized
-                                ? "bg-cyan-400 w-[2px]"
-                                : "bg-slate-700/70 group-hover/divider:bg-sky-400 group-hover/divider:w-[2px]"
-                            }`}
-                          />
-                        </div>
-                      )}
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
+            <ResizableTableHead
+              table={cronJobsCols}
+              onAutoFit={(key) => cronJobsCols.handleAutoFitColumn(key, filteredCronJobs, cronJobCellText)}
+            />
             <tbody className="divide-y divide-slate-800/60 text-xs">
               {loading ? (
                 <tr>
@@ -1000,7 +797,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={cronJobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
                       <span className="text-slate-300 font-medium">
                         Loading cronjobs...
@@ -1014,10 +811,12 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={cronJobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <CalendarClock className="w-8 h-8 text-slate-600" />
                       <span className="text-slate-300 font-medium">
-                        {activeNamespace === "all"
+                        {loadFailed
+                          ? "Couldn't load cronjobs"
+                          : activeNamespace === "all"
                           ? "No cronjobs found in cluster"
                           : `No cronjobs found in namespace "${activeNamespace}"`}
                       </span>
@@ -1038,34 +837,22 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-
-                      const MENU_WIDTH = 256;
-                      const MENU_HEIGHT = 350;
-
-                      const x =
-                        e.clientX + MENU_WIDTH > window.innerWidth
-                          ? window.innerWidth - MENU_WIDTH - 8
-                          : e.clientX;
-                      const y =
-                        e.clientY + MENU_HEIGHT > window.innerHeight
-                          ? window.innerHeight - MENU_HEIGHT - 8
-                          : e.clientY;
-
                       setCronJobContextMenu({
                         isOpen: true,
-                        position: { x, y },
+                        position: menuPositionAt(e, 256, 350),
                         cronJob: cron,
                       });
                     }}
                     className={`cursor-pointer transition-colors group ${
                       cronJobContextMenu?.isOpen &&
-                      cronJobContextMenu.cronJob.name === cron.name
+                      cronJobContextMenu.cronJob.name === cron.name &&
+                      cronJobContextMenu.cronJob.namespace === cron.namespace
                         ? "bg-slate-800/90 ring-1 ring-cyan-500/50"
                         : "hover:bg-slate-900/70"
                     }`}
                   >
                     {cronJobsCols.columnVisibility.name && (
-                      <td className="py-2.5 px-3.5 font-mono font-medium text-slate-200 truncate">
+                      <td className={`${densityClasses.cellPadding} font-mono font-medium text-slate-200 truncate`}>
                         <div className="flex items-center space-x-1.5">
                           <span className="truncate" title={cron.name}>
                             {cron.name}
@@ -1086,7 +873,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {cronJobsCols.columnVisibility.namespace && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap`}>
                         <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800/80 text-slate-300 font-mono border border-slate-700/50">
                           {cron.namespace}
                         </span>
@@ -1094,7 +881,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {cronJobsCols.columnVisibility.schedule && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap font-mono">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap font-mono`}>
                         <div className="flex items-center space-x-1.5">
                           <span className="text-cyan-300 bg-cyan-950/60 border border-cyan-800/80 px-1.5 py-0.5 rounded text-[11px]">
                             {cron.schedule}
@@ -1107,7 +894,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {cronJobsCols.columnVisibility.suspend && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap text-center font-mono">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-center font-mono`}>
                         {cron.suspend ? (
                           <span className="text-amber-400 bg-amber-950/50 px-2 py-0.5 rounded border border-amber-900/50 text-[10px]">
                             True
@@ -1121,19 +908,19 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
 
                     {cronJobsCols.columnVisibility.active && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap text-center font-mono text-slate-400">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-center font-mono text-slate-400`}>
                         {cron.activeJobs}
                       </td>
                     )}
 
                     {cronJobsCols.columnVisibility.lastSchedule && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap text-slate-300 font-mono">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-300 font-mono`}>
                         {cron.lastSchedule}
                       </td>
                     )}
 
                     {cronJobsCols.columnVisibility.age && (
-                      <td className="py-2.5 px-3.5 whitespace-nowrap text-slate-400 font-mono">
+                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-400 font-mono`}>
                         {cron.age}
                       </td>
                     )}
@@ -1170,7 +957,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           onClose={() => setJobContextMenu(null)}
           onViewLogs={(job, previous) => {
             if (onViewJobLogs) {
-              onViewJobLogs(job.name, job.namespace, previous);
+              onViewJobLogs("Job", job.name, job.namespace, previous);
             } else {
               onToast(`Streaming logs for job "${job.name}"...`);
             }
@@ -1183,14 +970,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
               tab: tab || "yaml",
             });
           }}
-          onCopyName={(job) => {
-            navigator.clipboard.writeText(job.name);
-            onToast(`Copied job name "${job.name}" to clipboard.`);
-          }}
-          onCopyImage={(job) => {
-            navigator.clipboard.writeText(job.image);
-            onToast(`Copied container image "${job.image}" to clipboard.`);
-          }}
+          onCopyName={(job) => handleCopy(job.name, "job name")}
+          onCopyImage={(job) => handleCopy(job.image, "container image")}
           onRerunJob={(job) => {
             setConfirmError(null);
             setConfirmDialog({
@@ -1208,7 +989,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                 </>
               ),
               onConfirm: async () => {
-                const created = await kubeApi.rerunJob(job.namespace, job.name);
+                const created = await kubeApi.rerunJob(activeContext, job.namespace, job.name);
                 const newName = created?.name || `${job.name}-rerun`;
                 onToast(`Job "${newName}" has been triggered for re-execution.`);
                 setConfirmDialog(null);
@@ -1225,7 +1006,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               itemName: job.name,
               namespace: job.namespace,
               onConfirm: async () => {
-                await kubeApi.deleteWorkload(job.namespace, "Job", job.name);
+                await kubeApi.deleteWorkload(activeContext, job.namespace, "Job", job.name);
                 onToast(`Job "${job.name}" deleted. Its pods are being cleaned up.`);
                 setConfirmDialog(null);
                 await refreshWorkloads();
@@ -1259,7 +1040,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                 </>
               ),
               onConfirm: async () => {
-                const created = await kubeApi.triggerCronJob(cron.namespace, cron.name);
+                const created = await kubeApi.triggerCronJob(activeContext, cron.namespace, cron.name);
                 const newName = created?.name || `${cron.name}-manual`;
                 onToast(`Triggered immediate job run for CronJob "${cron.name}" (Job: ${newName}).`);
                 setConfirmDialog(null);
@@ -1277,7 +1058,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               itemName: cron.name,
               namespace: cron.namespace,
               onConfirm: async () => {
-                await kubeApi.setCronJobSuspend(cron.namespace, cron.name, willSuspend);
+                await kubeApi.setCronJobSuspend(activeContext, cron.namespace, cron.name, willSuspend);
                 onToast(
                   willSuspend
                     ? `Suspended CronJob schedule "${cron.name}".`
@@ -1290,7 +1071,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           }}
           onViewLogs={(cron) => {
             if (onViewJobLogs) {
-              onViewJobLogs(`${cron.name}-manual`, cron.namespace);
+              onViewJobLogs("CronJob", cron.name, cron.namespace);
             } else {
               onToast(`Viewing logs for latest run of cronjob "${cron.name}"...`);
             }
@@ -1303,14 +1084,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
               tab: tab || "yaml",
             });
           }}
-          onCopyName={(cron) => {
-            navigator.clipboard.writeText(cron.name);
-            onToast(`Copied CronJob name "${cron.name}" to clipboard.`);
-          }}
-          onCopySchedule={(cron) => {
-            navigator.clipboard.writeText(cron.schedule);
-            onToast(`Copied cron expression "${cron.schedule}" to clipboard.`);
-          }}
+          onCopyName={(cron) => handleCopy(cron.name, "CronJob name")}
+          onCopySchedule={(cron) => handleCopy(cron.schedule, "cron expression")}
           onDeleteCronJob={(cron) => {
             setConfirmError(null);
             setConfirmDialog({
@@ -1320,7 +1095,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               itemName: cron.name,
               namespace: cron.namespace,
               onConfirm: async () => {
-                await kubeApi.deleteWorkload(cron.namespace, "CronJob", cron.name);
+                await kubeApi.deleteWorkload(activeContext, cron.namespace, "CronJob", cron.name);
                 onToast(`CronJob "${cron.name}" was deleted.`);
                 setConfirmDialog(null);
                 await refreshWorkloads();
@@ -1360,6 +1135,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           itemName={confirmDialog.itemName}
           description={confirmDialog.description}
           isSubmitting={isConfirmSubmitting}
+          mutationsDisabled={mutationsDisabled}
           errorMessage={confirmError}
         />
       )}

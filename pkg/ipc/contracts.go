@@ -10,8 +10,8 @@ import (
 // ============================================================================
 
 const (
-	// EventLogStreamData is fired when a new log line arrives for a stream session.
-	// Payload: LogPayload
+	// EventLogStreamData delivers new log lines, grouped over a short interval and possibly from several streams.
+	// Payload: []LogPayload
 	EventLogStreamData = "k8s:log:data"
 
 	// EventLogStreamError is fired when a log stream encounters a non-recoverable error.
@@ -43,6 +43,8 @@ const (
 	EventResourceChanged = "k8s:resource:changed"
 
 	// EventClusterRefresh is a debounced signal fired when cluster state changes and views should refresh.
+	// Payload: RefreshFromWatch when a watched resource changed, nil when everything may have changed
+	// (e.g. after a context switch or login).
 	EventClusterRefresh = "k8s:cluster:refresh"
 
 	// EventNamespaceChanged is fired when the active namespace is switched in session memory.
@@ -54,6 +56,9 @@ const (
 	// EventExecExitPrefix is the prefix for exec exit events: "k8s:exec:exit:" + sessionID
 	EventExecExitPrefix = "k8s:exec:exit:"
 )
+
+// RefreshFromWatch is the EventClusterRefresh payload sent for informer changes.
+const RefreshFromWatch = "watch"
 
 // ResourceChangeEvent represents a real-time event dispatched when a Kubernetes resource changes.
 type ResourceChangeEvent struct {
@@ -125,7 +130,6 @@ type KubeContext struct {
 	UserName    string `json:"userName"`
 	IsActive    bool   `json:"isActive"`
 	Namespace   string `json:"namespace,omitempty"`
-	Environment string `json:"environment,omitempty"` // "prod", "staging", "dev", "local", "default"
 }
 
 // InitialBootstrapState holds the minimal critical path data required to paint the UI immediately.
@@ -465,6 +469,12 @@ type SecretSummary struct {
 	Age       string `json:"age"`
 }
 
+// ConfigData holds the entries of a ConfigMap or Secret.
+type ConfigData struct {
+	Values     map[string]string `json:"values"`
+	BinaryKeys []string          `json:"binaryKeys"` // keys whose value isn't text and is given as base64
+}
+
 // ClusterConfigCounts holds live dynamic counts for cluster & config resources.
 type ClusterConfigCounts struct {
 	NodeCount      int `json:"nodeCount"`
@@ -500,7 +510,8 @@ type KubeBridgeContract interface {
 	GetNamespaces() ([]Namespace, error)
 
 	// GetPods returns a stripped list of pods for a given namespace (or "" for all namespaces).
-	GetPods(namespace string) ([]PodSummary, error)
+	// fromWatch allows answering from the informer's copy; pass it only in response to a watch event.
+	GetPods(namespace string, fromWatch bool) ([]PodSummary, error)
 
 	// GetDeployments returns all deployments in the specified namespace (or all if namespace is empty or "all").
 	GetDeployments(namespace string) ([]DeploymentSummary, error)
@@ -515,10 +526,10 @@ type KubeBridgeContract interface {
 	GetCronJobs(namespace string) ([]CronJobSummary, error)
 
 	// TriggerCronJob creates a new manual Job run from an existing CronJob.
-	TriggerCronJob(namespace, cronJobName string) (*JobSummary, error)
+	TriggerCronJob(contextName, namespace, cronJobName string) (*JobSummary, error)
 
 	// RerunJob creates a new Job clone to rerun an existing Job.
-	RerunJob(namespace, jobName string) (*JobSummary, error)
+	RerunJob(contextName, namespace, jobName string) (*JobSummary, error)
 
 	// GetContainerDetails returns detailed container statuses for a specific pod.
 	GetContainerDetails(namespace, podName string) ([]ContainerDetail, error)
@@ -537,13 +548,13 @@ type KubeBridgeContract interface {
 	GetClusterHealthInfo() (ClusterHealthInfo, error)
 
 	// DeletePod deletes a pod by name in the given namespace with an optional grace period.
-	DeletePod(namespace, podName string, gracePeriodSeconds *int64) error
+	DeletePod(contextName, namespace, podName string, gracePeriodSeconds *int64) error
 
 	// RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
-	RestartPod(namespace, podName string) error
+	RestartPod(contextName, namespace, podName string) error
 
-	// GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job.
-	GetJobLatestPod(namespace, jobName string) (*PodSummary, error)
+	// GetJobLatestPod returns the newest pod of a Job, or of the newest run of a CronJob.
+	GetJobLatestPod(kind, namespace, name string) (*PodSummary, error)
 
 	// GetControllerPods returns all active matching pods for a given workload controller.
 	GetControllerPods(namespace, kind, name string) ([]PodSummary, error)
@@ -582,28 +593,28 @@ type KubeBridgeContract interface {
 	GetResourceMetadata(kind, namespace, name string) (ResourceMetadata, error)
 
 	// ScaleWorkload sets the replica count of a Deployment or StatefulSet.
-	ScaleWorkload(namespace, kind, name string, replicas int32) error
+	ScaleWorkload(contextName, namespace, kind, name string, replicas int32) error
 
 	// RestartRollout triggers a rolling restart of a Deployment or StatefulSet.
-	RestartRollout(namespace, kind, name string) error
+	RestartRollout(contextName, namespace, kind, name string) error
 
 	// DeleteWorkload deletes a Deployment, StatefulSet, Job, or CronJob and its dependents.
-	DeleteWorkload(namespace, kind, name string) error
+	DeleteWorkload(contextName, namespace, kind, name string) error
 
 	// SetCronJobSuspend suspends or resumes a CronJob's schedule.
-	SetCronJobSuspend(namespace, name string, suspend bool) error
+	SetCronJobSuspend(contextName, namespace, name string, suspend bool) error
 
 	// GetConfigMapData returns all key-value entries for a configmap.
-	GetConfigMapData(namespace, name string) (map[string]string, error)
+	GetConfigMapData(namespace, name string) (*ConfigData, error)
 
 	// GetSecretData returns all decoded key-value entries for a secret.
-	GetSecretData(namespace, name string) (map[string]string, error)
+	GetSecretData(namespace, name string) (*ConfigData, error)
 
 	// DeleteConfigMap deletes a configmap by name in the specified namespace.
-	DeleteConfigMap(namespace, name string) error
+	DeleteConfigMap(contextName, namespace, name string) error
 
 	// DeleteSecret deletes a secret by name in the specified namespace.
-	DeleteSecret(namespace, name string) error
+	DeleteSecret(contextName, namespace, name string) error
 
 	// StartPodExec starts an interactive PTY exec session in the specified pod container.
 	StartPodExec(req ExecRequest) (string, error)

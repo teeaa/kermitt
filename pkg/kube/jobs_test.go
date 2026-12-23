@@ -161,10 +161,10 @@ func TestRerunJob(t *testing.T) {
 			Name:      "db-migrate-1",
 			Namespace: "production",
 			Labels: map[string]string{
-				"app":                              "db-migrate",
-				"controller-uid":                   "abc-123",
+				"app":                                "db-migrate",
+				"controller-uid":                     "abc-123",
 				"batch.kubernetes.io/controller-uid": "abc-123",
-				"job-name":                         "db-migrate-1",
+				"job-name":                           "db-migrate-1",
 			},
 			Annotations: map[string]string{
 				"managed-by": "admin",
@@ -179,11 +179,11 @@ func TestRerunJob(t *testing.T) {
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
-						"app":                              "db-migrate",
-						"controller-uid":                   "abc-123",
+						"app":                                "db-migrate",
+						"controller-uid":                     "abc-123",
 						"batch.kubernetes.io/controller-uid": "abc-123",
-						"job-name":                         "db-migrate-1",
-						"batch.kubernetes.io/job-name":     "db-migrate-1",
+						"job-name":                           "db-migrate-1",
+						"batch.kubernetes.io/job-name":       "db-migrate-1",
 					},
 				},
 				Spec: corev1.PodSpec{

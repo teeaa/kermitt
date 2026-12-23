@@ -12,14 +12,7 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as ipc$0 from "./pkg/ipc/models.js";
-
-/**
- * CopyToClipboard copies text to the system clipboard using Wails v3 application clipboard.
- */
-export function CopyToClipboard(text: string): $CancellablePromise<void> {
-    return $Call.ByID(1438304177, text);
-}
+import * as $models from "./models.js";
 
 /**
  * FocusWindow brings the target window (or the main window by default) to the foreground.
@@ -36,33 +29,13 @@ export function GetAppVersion(): $CancellablePromise<string> {
 }
 
 /**
- * GetInitialState delegates to KubeBridge.GetInitialState.
- */
-export function GetInitialState(): $CancellablePromise<ipc$0.InitialBootstrapState | null> {
-    return $Call.ByID(2822137102);
-}
-
-/**
- * Greet returns a greeting for the given name
- */
-export function Greet(name: string): $CancellablePromise<string> {
-    return $Call.ByID(2659711170, name);
-}
-
-/**
- * OpenLogWindow opens a new independent WebviewWindow streaming live logs for a pod.
+ * OpenLogWindow opens a new independent WebviewWindow with the logs of the given containers: live
+ * ones, or those of the previous run.
  * Because log streaming is handled by Wails v3 event bus and client-go background streams,
  * it continues updating independently even when active context or namespace changes in the main window.
  */
-export function OpenLogWindow(streamID: string, podName: string, $namespace: string, containerName: string): $CancellablePromise<void> {
-    return $Call.ByID(3937883445, streamID, podName, $namespace, containerName);
-}
-
-/**
- * PlayNotificationSound emits an audio trigger event to the UI and plays sound.
- */
-export function PlayNotificationSound(): $CancellablePromise<void> {
-    return $Call.ByID(1588625451);
+export function OpenLogWindow(title: string, streams: $models.LogWindowStream[] | null, previous: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3937883445, title, streams, previous);
 }
 
 /**

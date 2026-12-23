@@ -145,47 +145,6 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
           }
         });
 
-        // Browser preview mock mode
-        if (id.startsWith("mock-exec-")) {
-          term.writeln(`\x1b[1;32m✓ Connected to pod "${podName}" (browser preview mode)\x1b[0m`);
-          term.writeln(`\x1b[90mRunning interactive shell fallback. Type 'exit' to quit.\x1b[0m\r\n`);
-          term.write(`root@${podName}:/# `);
-          let mockBuffer = "";
-          const mockDataDisposable = term.onData((chunk) => {
-            if (chunk === "\r") {
-              term.writeln("");
-              if (mockBuffer.trim() === "exit") {
-                term.writeln("[Session concluded]");
-                setSessionStatus("ended");
-                onStatusChangeRef.current?.("ended");
-              } else if (mockBuffer.trim() === "ls") {
-                term.writeln("bin  boot  dev  etc  home  lib  media  mnt  opt  proc  root  run  sbin  sys  tmp  usr  var");
-                term.write(`root@${podName}:/# `);
-              } else if (mockBuffer.trim() === "pwd") {
-                term.writeln("/");
-                term.write(`root@${podName}:/# `);
-              } else if (mockBuffer.trim() !== "") {
-                term.writeln(`sh: command not found: ${mockBuffer.trim()}`);
-                term.write(`root@${podName}:/# `);
-              } else {
-                term.write(`root@${podName}:/# `);
-              }
-              mockBuffer = "";
-            } else if (chunk === "\u007F") {
-              if (mockBuffer.length > 0) {
-                mockBuffer = mockBuffer.slice(0, -1);
-                term.write("\b \b");
-              }
-            } else {
-              mockBuffer += chunk;
-              term.write(chunk);
-            }
-          });
-          dataDisposable.dispose();
-          unsubscribeRef.current = () => mockDataDisposable.dispose();
-          return;
-        }
-
         // Subscribe to live Wails events
         const unsubscribe = kubeApi.subscribeToExec(
           id,
@@ -295,7 +254,7 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
   };
 
   return (
-    <div className="relative w-full h-full flex flex-col bg-[var(--terminal-bg)] overflow-hidden">
+    <div className="relative w-full h-full flex flex-col bg-terminal overflow-hidden">
       {/* Session Banner if Error or Ended */}
       {sessionStatus === "error" && errorMessage && (
         <div className="px-4 py-2 bg-rose-950/80 border-b border-rose-800 text-rose-200 text-xs flex items-center justify-between z-20 flex-shrink-0 animate-in fade-in">

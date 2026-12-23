@@ -1,5 +1,5 @@
 import { renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as AppService from "../../bindings/github.com/teeaa/kermitt/app";
 import { DEFAULT_ALERT_SETTINGS, saveAlertSettings } from "./useAlertSettings";
 import { usePodAlertMonitor } from "./usePodAlertMonitor";
@@ -15,26 +15,17 @@ const pod = (name: string, status = "Running", restartCount = 0) =>
   ({ name, namespace: "ns", status, restartCount }) as any;
 
 function monitor(initial: any[]) {
-  const { rerender } = renderHook(({ pods }) => usePodAlertMonitor(pods, "ns"), {
-    initialProps: { pods: initial },
+  const { rerender } = renderHook(({ pods, ns }) => usePodAlertMonitor(pods, "ctx", ns), {
+    initialProps: { pods: initial, ns: "ns" },
   });
-  return (pods: any[]) => rerender({ pods });
+  return (pods: any[], ns = "ns") => rerender({ pods, ns });
 }
 
 const titles = () => notify.mock.calls.map(([title]) => title);
 
-// Alerts are rate-limited by wall-clock time shared between tests, so each test starts a day later.
-let day = Date.parse("2026-01-01T00:00:00Z");
-
 beforeEach(() => {
-  day += 86_400_000;
-  vi.useFakeTimers({ now: day });
   vi.spyOn(console, "info").mockImplementation(() => {});
   notify.mockReset().mockResolvedValue(undefined as any);
-});
-
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 describe("usePodAlertMonitor", () => {
@@ -58,13 +49,36 @@ describe("usePodAlertMonitor", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it("sends one notification for a burst, then alerts again later", () => {
+  it("combines a burst into one notification, failures first", () => {
     const update = monitor([pod("a"), pod("b")]);
-    update([pod("a", "Running", 1), pod("b", "Running", 1)]);
-    expect(notify).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(2000);
-    update([pod("a", "Running", 2), pod("b", "Running", 1)]);
-    expect(notify).toHaveBeenCalledTimes(2);
+    update([pod("new"), pod("a", "Running", 1), pod("b", "CrashLoopBackOff")]);
+    expect(titles()).toEqual(["3 Pod Alerts"]);
+    expect(notify.mock.calls[0][1].split("\n").map((line) => line.split(" ")[1])).toEqual(["b", "a", "new"]);
+  });
+
+  it("reports a failure that directly follows another alert", () => {
+    const update = monitor([pod("a")]);
+    update([pod("a"), pod("b")]);
+    update([pod("a", "CrashLoopBackOff"), pod("b")]);
+    expect(titles()).toEqual(["Pod Recreated / Added", "Pod Status Alert"]);
+  });
+
+  it("starts over after a namespace switch, whose first render still has the old pods", () => {
+    const update = monitor([pod("a")]);
+    const old = [pod("a")];
+    update(old);
+    update(old, "other");
+    update([pod("web")], "other");
+    expect(notify).not.toHaveBeenCalled();
+    update([pod("web", "Running", 1)], "other");
+    expect(titles()).toEqual(["Pod Restarted"]);
+  });
+
+  it("starts over after an empty list", () => {
+    const update = monitor([pod("a")]);
+    update([]);
+    update([pod("a"), pod("b")]);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("respects disabled alerts and individually disabled triggers", () => {

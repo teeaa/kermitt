@@ -10,12 +10,7 @@ import {
   Filter,
   Boxes,
   XCircle,
-  Pin,
-  X,
   Sliders,
-  ChevronUp,
-  ChevronDown,
-  ArrowUpDown,
   Eye,
   EyeOff,
 } from "lucide-react";
@@ -32,11 +27,24 @@ import { ColumnVisibilityMenu } from "../Common/ColumnVisibilityMenu";
 import { HistoryInput } from "../Common/HistoryInput";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { useKeyboardNav } from "../../hooks/useKeyboardNav";
+import { ResizableTableHead } from "../Common/ResizableTableHead";
+import { useCopy } from "../../hooks/useCopy";
+import { menuPositionAt } from "../../hooks/useDismissableMenu";
+import { useVirtualRows } from "../../hooks/useVirtualRows";
 
 export function isCompletedPod(pod: ipc.PodSummary): boolean {
   const s = String(pod.status || "").toLowerCase();
   return s === "completed" || s === "succeeded";
 }
+
+// A pod's status is whatever reason Kubernetes gives, so the healthy ones are listed, not the bad ones
+const HEALTHY_STATUS = /^(Init:)?(Running|Pending|ContainerCreating|PodInitializing|Terminating)$/;
+
+function hasIssue(pod: ipc.PodSummary): boolean {
+  return !isCompletedPod(pod) && !HEALTHY_STATUS.test(pod.status);
+}
+
+const podKey = (pod: ipc.PodSummary) => `${pod.namespace}/${pod.name}`;
 
 const STORAGE_KEY_SHOW_COMPLETED = "kermitt:show-completed-pods";
 
@@ -198,6 +206,7 @@ interface PodTableProps {
   selectedPod: ipc.PodSummary | null;
   onSelectPod: (pod: ipc.PodSummary, previous?: boolean) => void;
   loading?: boolean;
+  loadFailed?: boolean;
   onRefresh?: () => void;
   activeNamespace: string;
   onSelectNamespace?: (namespace: string) => void;
@@ -221,19 +230,21 @@ interface PodTableProps {
   onCopyFiles?: (pod: ipc.PodSummary) => void;
 }
 
-type StatusFilterType = "ALL" | "RUNNING" | "ISSUES" | "PENDING" | "COMPLETED";
-type SortDirection = "asc" | "desc";
+/** Stands in for the rows outside the visible part of the list */
+const SpacerRow = ({ height }: { height: number }) => (
+  <tr aria-hidden="true">
+    <td style={{ height, padding: 0 }} />
+  </tr>
+);
 
-interface SortConfig {
-  column: ColumnKey;
-  direction: SortDirection;
-}
+type StatusFilterType = "ALL" | "RUNNING" | "ISSUES" | "PENDING" | "COMPLETED";
 
 export const PodTable: React.FC<PodTableProps> = ({
   pods,
   selectedPod,
   onSelectPod,
   loading = false,
+  loadFailed = false,
   onRefresh,
   activeNamespace,
   onSelectNamespace,
@@ -253,7 +264,10 @@ export const PodTable: React.FC<PodTableProps> = ({
   const safePods = useMemo(() => (Array.isArray(pods) ? pods : []), [pods]);
 
   const [internalSearchTerm, setInternalSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState<StatusFilterType>("ALL");
+  const [statusFilter, setStatusFilter] = useState<StatusFilterType>(
+    // Arriving from a workload's "show pods" sets a search; its failing pods must be visible
+    externalSearchTerm ? "ALL" : "RUNNING"
+  );
   const [showCompleted, setShowCompleted] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_SHOW_COMPLETED);
@@ -262,7 +276,7 @@ export const PodTable: React.FC<PodTableProps> = ({
       return false;
     }
   });
-  const [copiedPodName, setCopiedPodName] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy(onToast);
 
   const toggleShowCompleted = () => {
     setShowCompleted((prev) => {
@@ -270,23 +284,20 @@ export const PodTable: React.FC<PodTableProps> = ({
       try {
         localStorage.setItem(STORAGE_KEY_SHOW_COMPLETED, String(next));
       } catch {}
-      if (!next && statusFilter === "COMPLETED") {
-        setStatusFilter("ALL");
-      }
       return next;
     });
   };
 
   // Multi-pod selection state
-  const [selectedPodNames, setSelectedPodNames] = useState<string[]>([]);
+  const [selectedPodKeys, setSelectedPodKeys] = useState<string[]>([]);
   const [lastClickedIndex, setLastClickedIndex] = useState<number | null>(null);
 
-  // Keep selectedPodNames in sync if single selectedPod prop is passed externally
+  // Keep selectedPodKeys in sync if single selectedPod prop is passed externally
   useEffect(() => {
     if (selectedPod) {
-      setSelectedPodNames((prev) => {
-        if (prev.includes(selectedPod.name)) return prev;
-        return [selectedPod.name];
+      setSelectedPodKeys((prev) => {
+        const key = podKey(selectedPod);
+        return prev.includes(key) ? prev : [key];
       });
     }
   }, [selectedPod]);
@@ -301,32 +312,15 @@ export const PodTable: React.FC<PodTableProps> = ({
 
   // Sorting State
   // Shared Table Columns & Resizing Hook
-  const {
-    columns: allColumns,
-    visibleColumns,
-    columnWidths,
-    columnVisibility,
-    sortConfig,
-    resizingColKey,
-    contextMenu,
-    contextMenuRef,
-    handleResizeStart,
-    handleAutoFitColumn: triggerAutoFit,
-    handleSortClick,
-    handleHeaderContextMenu,
-    toggleColumnVisibility,
-    resetToDefaults,
-    closeContextMenu,
-    setSortConfig,
-    setContextMenu,
-  } = useTableColumns<ColumnKey>({
+  const table = useTableColumns<ColumnKey>({
     resourceKey: "pods",
     columns: COLUMNS,
   });
+  const { visibleColumns, columnVisibility, sortConfig, setSortConfig } = table;
 
   // Handle Double-Click Column Auto-Fit
   const handleAutoFitColumn = (colKey: ColumnKey) => {
-    triggerAutoFit(colKey, safePods, (pod: ipc.PodSummary, key: ColumnKey) => {
+    table.handleAutoFitColumn(colKey, safePods, (pod: ipc.PodSummary, key: ColumnKey) => {
       switch (key) {
         case "status":
           return pod.status;
@@ -373,14 +367,6 @@ export const PodTable: React.FC<PodTableProps> = ({
     }
   };
 
-  const handleCopyName = (e: React.MouseEvent, name: string) => {
-    e.stopPropagation();
-    navigator.clipboard.writeText(name);
-    setCopiedPodName(name);
-    setTimeout(() => setCopiedPodName(null), 1500);
-  };
-
-
   // Filtered pods
   const filteredPods = useMemo(() => {
     return safePods.filter((pod) => {
@@ -402,18 +388,13 @@ export const PodTable: React.FC<PodTableProps> = ({
         return pod.status === "Running";
       }
       if (statusFilter === "ISSUES") {
-        return (
-          !isCompletedPod(pod) &&
-          (pod.status === "CrashLoopBackOff" ||
-            pod.status === "Failed" ||
-            pod.restartCount > 0)
-        );
+        return hasIssue(pod);
       }
       if (statusFilter === "PENDING") {
         return pod.status === "Pending";
       }
 
-      // Default ALL view hides Completed/Succeeded pods unless toggled on
+      // ALL view hides Completed/Succeeded pods unless toggled on
       return showCompleted || !isCompletedPod(pod);
     });
   }, [safePods, activeSearchTerm, statusFilter, showCompleted]);
@@ -475,18 +456,25 @@ export const PodTable: React.FC<PodTableProps> = ({
     return result;
   }, [filteredPods, sortConfig]);
 
-  const { densityClasses } = useTableDensity();
+  const { density, densityClasses } = useTableDensity();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
 
-  const { focusedIndex, clearFocus } = useKeyboardNav<ipc.PodSummary>({
+  const rowKeys = useMemo(() => sortedAndFilteredPods.map(podKey), [sortedAndFilteredPods]);
+  const rows = useVirtualRows({
+    containerRef: tableContainerRef,
+    keys: rowKeys,
+    estimate: density === "compact" ? 32 : 44,
+  });
+
+  const { focusedIndex } = useKeyboardNav<ipc.PodSummary>({
     items: sortedAndFilteredPods,
     onEnter: (pod) => {
-      setSelectedPodNames([pod.name]);
+      setSelectedPodKeys([podKey(pod)]);
       onSelectPod(pod);
     },
     onOpenLogs: (pod) => {
-      setSelectedPodNames([pod.name]);
+      setSelectedPodKeys([podKey(pod)]);
       onSelectPod(pod);
     },
     onInspect: (pod) => {
@@ -499,6 +487,7 @@ export const PodTable: React.FC<PodTableProps> = ({
     },
     searchInputRef,
     containerRef: tableContainerRef,
+    scrollToIndex: rows.scrollToIndex,
     disabled: contextMenuTarget?.isOpen,
   });
 
@@ -557,12 +546,7 @@ export const PodTable: React.FC<PodTableProps> = ({
         return;
       }
       if (p.status === "Running") running++;
-      if (
-        p.status === "CrashLoopBackOff" ||
-        p.status === "Failed" ||
-        p.restartCount > 0
-      )
-        issues++;
+      if (hasIssue(p)) issues++;
       if (p.status === "Pending") pending++;
     });
     const active = safePods.length - completed;
@@ -611,7 +595,7 @@ export const PodTable: React.FC<PodTableProps> = ({
               type="button"
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
-                setContextMenu({ x: rect.left, y: rect.bottom + 5 });
+                table.setContextMenu({ x: rect.left, y: rect.bottom + 5 });
               }}
               title="Customize columns"
               className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors border border-slate-700/60 cursor-pointer"
@@ -623,116 +607,56 @@ export const PodTable: React.FC<PodTableProps> = ({
 
         {/* Search & Quick Filters */}
         <div className="flex items-center space-x-2.5">
-          {/* Quick Filter Tabs */}
-          <div className="hidden md:flex items-center p-0.5 bg-slate-950 border border-slate-800 rounded-lg text-xs">
-            <button
-              type="button"
-              onClick={() => setStatusFilter("ALL")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "ALL"
-                  ? "bg-slate-800 text-slate-100 font-medium shadow-xs"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              All ({counts.all})
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter("RUNNING")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "RUNNING"
-                  ? "bg-emerald-950/80 text-emerald-300 font-medium border border-emerald-800/60 shadow-xs"
-                  : "text-slate-400 hover:text-emerald-400"
-              }`}
-            >
-              Running ({counts.running})
-            </button>
+          <select
+            aria-label="Filter pods by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as StatusFilterType)}
+            className="bg-slate-950 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+          >
+            <option value="ALL">All ({counts.all})</option>
+            <option value="RUNNING">Running ({counts.running})</option>
+            <option value="ISSUES">Issues ({counts.issues})</option>
+            <option value="PENDING">Pending ({counts.pending})</option>
+            <option value="COMPLETED">Completed ({counts.completed})</option>
+          </select>
 
-            {/* Accentuated Issues Filter Tab */}
+          {/* Completed toggle only affects the All view */}
+          {statusFilter === "ALL" && (
             <button
               type="button"
-              onClick={() => setStatusFilter("ISSUES")}
-              className={`px-2.5 py-1 rounded-md transition-colors flex items-center space-x-1.5 ${
-                statusFilter === "ISSUES"
-                  ? "bg-rose-950 text-rose-300 font-medium border border-rose-800 shadow-xs ring-1 ring-rose-500/40"
-                  : counts.issues > 0
-                  ? "bg-rose-500/20 text-rose-400 border border-rose-500/40 font-semibold hover:bg-rose-500/30"
-                  : "text-slate-400 hover:text-rose-400"
+              onClick={toggleShowCompleted}
+              title={
+                showCompleted
+                  ? "Hide completed pods from the All view"
+                  : "Include completed pods in the All view"
+              }
+              className={`px-2 py-1.5 rounded-md text-xs border transition-colors flex items-center space-x-1.5 flex-shrink-0 cursor-pointer ${
+                showCompleted
+                  ? "bg-blue-950/70 border-blue-700/80 text-blue-300 font-medium"
+                  : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
               }`}
             >
-              <span>Issues</span>
+              {showCompleted ? (
+                <Eye className="w-3.5 h-3.5 text-blue-400" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+              )}
+              <span className="hidden lg:inline">
+                {showCompleted ? "Showing Completed" : "Completed"}
+              </span>
               <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                  counts.issues > 0
-                    ? "bg-rose-500/30 text-rose-300 font-bold border border-rose-500/50"
-                    : "bg-slate-800 text-slate-400"
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                  showCompleted
+                    ? "bg-blue-500/20 text-blue-200"
+                    : counts.completed > 0
+                    ? "bg-slate-800 text-slate-300"
+                    : "bg-slate-900 text-slate-500"
                 }`}
               >
-                {counts.issues}
+                {counts.completed}
               </span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter("PENDING")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "PENDING"
-                  ? "bg-amber-950/80 text-amber-300 font-medium border border-amber-800/60 shadow-xs"
-                  : "text-slate-400 hover:text-amber-400"
-              }`}
-            >
-              Pending ({counts.pending})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setStatusFilter("COMPLETED")}
-              className={`px-2.5 py-1 rounded-md transition-colors ${
-                statusFilter === "COMPLETED"
-                  ? "bg-blue-950/80 text-blue-300 font-medium border border-blue-800/60 shadow-xs"
-                  : "text-slate-400 hover:text-blue-400"
-              }`}
-              title="Show only Completed / Succeeded pods"
-            >
-              Completed ({counts.completed})
-            </button>
-          </div>
-
-          {/* Easy One-Click Toggle for Completed Pods in Default View */}
-          <button
-            type="button"
-            onClick={toggleShowCompleted}
-            title={
-              showCompleted
-                ? "Hide completed pods from the default All view"
-                : "Include completed pods in the default All view"
-            }
-            className={`px-2 py-1.5 rounded-md text-xs border transition-colors flex items-center space-x-1.5 flex-shrink-0 cursor-pointer ${
-              showCompleted
-                ? "bg-blue-950/70 border-blue-700/80 text-blue-300 font-medium"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
-            }`}
-          >
-            {showCompleted ? (
-              <Eye className="w-3.5 h-3.5 text-blue-400" />
-            ) : (
-              <EyeOff className="w-3.5 h-3.5 text-slate-500" />
-            )}
-            <span className="hidden lg:inline">
-              {showCompleted ? "Showing Completed" : "Completed"}
-            </span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                showCompleted
-                  ? "bg-blue-500/20 text-blue-200"
-                  : counts.completed > 0
-                  ? "bg-slate-800 text-slate-300"
-                  : "bg-slate-900 text-slate-500"
-              }`}
-            >
-              {counts.completed}
-            </span>
-          </button>
+          )}
 
           {/* Substring Search Input */}
           <div className="relative min-w-[220px]">
@@ -761,95 +685,7 @@ export const PodTable: React.FC<PodTableProps> = ({
       {/* Table Container with Horizontal Scroll Support */}
       <div ref={tableContainerRef} className="flex-1 overflow-auto">
         <table className="w-full text-left border-collapse table-fixed select-none">
-          {/* Colgroup matching configured pixel widths with bidirectional resizing */}
-          <colgroup>
-            {visibleColumns.map((col) => (
-              <col
-                key={col.key}
-                style={{
-                  width: `${columnWidths[col.key] || col.defaultWidth}px`,
-                  minWidth: `${col.minWidth}px`,
-                }}
-              />
-            ))}
-          </colgroup>
-
-          {/* Resizable & Sortable Table Header with Context Menu Trigger */}
-          <thead
-            onContextMenu={handleHeaderContextMenu}
-            className="bg-slate-900/95 text-[11px] font-semibold text-slate-400 uppercase tracking-wider sticky top-0 z-10 border-b border-slate-800 shadow-xs"
-          >
-            <tr>
-              {visibleColumns.map((col) => {
-                const isBeingResized = resizingColKey === col.key;
-                const isSorted = sortConfig?.column === col.key;
-
-                return (
-                  <th
-                    key={col.key}
-                    style={{
-                      width: `${columnWidths[col.key] || col.defaultWidth}px`,
-                      minWidth: `${col.minWidth}px`,
-                    }}
-                    onClick={() => handleSortClick(col)}
-                    className={`${densityClasses.headerPadding} ${
-                      col.key === "logs" ? "pr-6" : ""
-                    } relative group/th select-none ${
-                      col.sortable
-                        ? "cursor-pointer hover:text-slate-200 hover:bg-slate-800/60"
-                        : ""
-                    } ${col.align === "center" ? "text-center" : "text-left"} ${
-                      isBeingResized ? "bg-slate-800 text-cyan-300" : ""
-                    } transition-colors`}
-                  >
-                    <div
-                      className={`flex items-center space-x-1.5 min-w-0 ${
-                        col.align === "center" ? "justify-center" : "justify-start"
-                      }`}
-                    >
-                      <span className="truncate">{col.label}</span>
-                      {col.sortable && (
-                        <span className="inline-flex items-center flex-shrink-0">
-                          {isSorted ? (
-                            sortConfig?.direction === "asc" ? (
-                              <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
-                            )
-                          ) : (
-                            <ArrowUpDown className="w-3 h-3 text-slate-500 opacity-0 group-hover/th:opacity-60 transition-opacity" />
-                          )}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Permanent Visual Resize Divider & Double-Click Auto-Fit Handle */}
-                    {col.resizable && (
-                      <div
-                        onMouseDown={(e) => handleResizeStart(e, col)}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          handleAutoFitColumn(col.key);
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                        title="Drag to resize column (Double-click to auto-fit)"
-                        className="absolute right-0 top-0 bottom-0 w-3 -mr-1.5 flex items-center justify-center cursor-col-resize z-20 group/divider"
-                      >
-                        {/* Visual Divider Line */}
-                        <div
-                          className={`h-4/5 w-[1px] transition-colors ${
-                            isBeingResized
-                              ? "bg-cyan-400 w-[2px]"
-                              : "bg-slate-700/70 group-hover/divider:bg-sky-400 group-hover/divider:w-[2px]"
-                          }`}
-                        />
-                      </div>
-                    )}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
+          <ResizableTableHead table={table} onAutoFit={handleAutoFitColumn} />
 
           {/* Table Body */}
           <tbody className="divide-y divide-slate-800/60 text-xs select-text">
@@ -914,11 +750,27 @@ export const PodTable: React.FC<PodTableProps> = ({
                   )}
                 </tr>
               ))
+            ) : loadFailed && safePods.length === 0 ? (
+              /* The error itself is in the alert; an empty list would wrongly say there are no pods */
+              <tr>
+                <td colSpan={visibleColumns.length} className="py-16 text-center">
+                  <div className="table-message space-y-3">
+                    <h3 className="text-sm font-medium text-slate-200">Couldn't load pods</h3>
+                    <button
+                      type="button"
+                      onClick={onRefresh}
+                      className="px-3.5 py-1.5 rounded-md text-xs font-medium bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-800 transition-colors shadow-xs cursor-pointer"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                </td>
+              </tr>
             ) : safePods.length === 0 ? (
               /* 2. Empty Namespace State */
               <tr>
                 <td colSpan={visibleColumns.length} className="py-16 text-center text-slate-400">
-                  <div className="flex flex-col items-center justify-center space-y-3 max-w-sm mx-auto">
+                  <div className="table-message space-y-3">
                     <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 shadow-inner">
                       <Boxes className="w-6 h-6 text-slate-400" />
                     </div>
@@ -950,7 +802,7 @@ export const PodTable: React.FC<PodTableProps> = ({
               /* 3. Search / Filter Mismatch State */
               <tr>
                 <td colSpan={visibleColumns.length} className="py-16 text-center text-slate-500">
-                  <div className="flex flex-col items-center justify-center space-y-3 max-w-sm mx-auto">
+                  <div className="table-message space-y-3">
                     <div className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500">
                       <Filter className="w-5 h-5 text-slate-400" />
                     </div>
@@ -968,8 +820,10 @@ export const PodTable: React.FC<PodTableProps> = ({
                         statusFilter === "ALL" &&
                         !showCompleted &&
                         counts.completed > 0
-                          ? "Completed pods are hidden in the default view."
-                          : `No pods match "${activeSearchTerm}" with status "${statusFilter}".`}
+                          ? "Completed pods are hidden in the All view."
+                          : activeSearchTerm
+                          ? `No pods match "${activeSearchTerm}" with status "${statusFilter}".`
+                          : `No pods with status "${statusFilter}".`}
                       </p>
                     </div>
                     {!activeSearchTerm &&
@@ -989,7 +843,7 @@ export const PodTable: React.FC<PodTableProps> = ({
                         onClick={resetFilters}
                         className="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors border border-slate-700"
                       >
-                        Reset Filters
+                        Show All Pods
                       </button>
                     )}
                   </div>
@@ -997,34 +851,37 @@ export const PodTable: React.FC<PodTableProps> = ({
               </tr>
             ) : (
               /* 4. Populated Pods Rows */
-              sortedAndFilteredPods.map((pod, index) => {
-                const isRowSelected = selectedPodNames.includes(pod.name) || selectedPod?.name === pod.name;
+              <>
+              {rows.padTop > 0 && <SpacerRow height={rows.padTop} />}
+              {sortedAndFilteredPods.slice(rows.start, rows.end).map((pod, i) => {
+                const index = rows.start + i;
+                const key = podKey(pod);
+                const isRowSelected =
+                  selectedPodKeys.includes(key) || (selectedPod !== null && podKey(selectedPod) === key);
                 const allReady = pod.readyContainers === pod.totalContainers;
-                const isPinned = isPodPinned ? isPodPinned(pod) : false;
 
                 return (
                   <tr
-                    key={`${pod.namespace}/${pod.name}`}
+                    key={key}
                     onClick={(e) => {
                       if (e.button !== 0) return;
                       if (contextMenuTarget?.isOpen) return;
 
                       if (e.metaKey || e.ctrlKey) {
                         // Cmd/Ctrl + Click: toggle selection
-                        setSelectedPodNames((prev) => {
-                          const exists = prev.includes(pod.name);
-                          return exists ? prev.filter((n) => n !== pod.name) : [...prev, pod.name];
+                        setSelectedPodKeys((prev) => {
+                          const exists = prev.includes(key);
+                          return exists ? prev.filter((k) => k !== key) : [...prev, key];
                         });
                         setLastClickedIndex(index);
                       } else if (e.shiftKey && lastClickedIndex !== null) {
                         // Shift + Click: range selection
                         const start = Math.min(lastClickedIndex, index);
                         const end = Math.max(lastClickedIndex, index);
-                        const rangeNames = sortedAndFilteredPods.slice(start, end + 1).map((p) => p.name);
-                        setSelectedPodNames(rangeNames);
+                        setSelectedPodKeys(rowKeys.slice(start, end + 1));
                       } else {
                         // Regular click: single selection
-                        setSelectedPodNames([pod.name]);
+                        setSelectedPodKeys([podKey(pod)]);
                         setLastClickedIndex(index);
                         onSelectPod(pod);
                       }
@@ -1034,38 +891,26 @@ export const PodTable: React.FC<PodTableProps> = ({
                       e.stopPropagation();
 
                       let targetSelection: ipc.PodSummary[] = [];
-                      if (selectedPodNames.length > 1 && selectedPodNames.includes(pod.name)) {
+                      if (selectedPodKeys.length > 1 && selectedPodKeys.includes(key)) {
                         // Keep multi-selection active and pass all selected pods
-                        targetSelection = sortedAndFilteredPods.filter((p) => selectedPodNames.includes(p.name));
+                        targetSelection = sortedAndFilteredPods.filter((p) => selectedPodKeys.includes(podKey(p)));
                       } else {
                         // Reset selection to just this pod
-                        setSelectedPodNames([pod.name]);
+                        setSelectedPodKeys([podKey(pod)]);
                         setLastClickedIndex(index);
                         targetSelection = [pod];
                       }
 
-                      const MENU_WIDTH = 240;
-                      const MENU_HEIGHT = targetSelection.length > 1 ? 430 : 390;
-
-                      const x =
-                        e.clientX + MENU_WIDTH > window.innerWidth
-                          ? window.innerWidth - MENU_WIDTH - 8
-                          : e.clientX;
-                      const y =
-                        e.clientY + MENU_HEIGHT > window.innerHeight
-                          ? window.innerHeight - MENU_HEIGHT - 8
-                          : e.clientY;
-
                       setContextMenuTarget({
                         isOpen: true,
-                        position: { x, y },
+                        position: menuPositionAt(e, 240, targetSelection.length > 1 ? 430 : 390),
                         pod,
                         selectedPods: targetSelection,
                       });
                     }}
                     data-row-index={index}
                     className={`cursor-pointer transition-colors group select-none ${densityClasses.rowHeight} ${
-                      contextMenuTarget?.isOpen && contextMenuTarget.pod.name === pod.name
+                      contextMenuTarget?.isOpen && podKey(contextMenuTarget.pod) === key
                         ? "bg-slate-800/90 ring-1 ring-cyan-500/50"
                         : focusedIndex === index && isRowSelected
                         ? "bg-cyan-950/70 ring-1 ring-cyan-400 text-slate-100"
@@ -1094,11 +939,14 @@ export const PodTable: React.FC<PodTableProps> = ({
                           {/* Copy Name */}
                           <button
                             type="button"
-                            onClick={(e) => handleCopyName(e, pod.name)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              copy(pod.name, "", podKey(pod));
+                            }}
                             title="Copy pod name"
                             className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-slate-300 rounded transition-opacity flex-shrink-0 cursor-pointer"
                           >
-                            {copiedPodName === pod.name ? (
+                            {copiedItem === podKey(pod) ? (
                               <Check className="w-3 h-3 text-emerald-400" />
                             ) : (
                               <Copy className="w-3 h-3" />
@@ -1249,7 +1097,9 @@ export const PodTable: React.FC<PodTableProps> = ({
                     )}
                   </tr>
                 );
-              })
+              })}
+              {rows.padBottom > 0 && <SpacerRow height={rows.padBottom} />}
+              </>
             )}
           </tbody>
         </table>
@@ -1257,13 +1107,13 @@ export const PodTable: React.FC<PodTableProps> = ({
 
       {/* Header Context Menu Popover (Column Visibility) */}
       <ColumnVisibilityMenu
-        columns={allColumns}
+        columns={table.columns}
         columnVisibility={columnVisibility}
-        onToggleVisibility={toggleColumnVisibility}
-        onResetToDefaults={resetToDefaults}
-        onClose={closeContextMenu}
-        position={contextMenu}
-        menuRef={contextMenuRef}
+        onToggleVisibility={table.toggleColumnVisibility}
+        onResetToDefaults={table.resetToDefaults}
+        onClose={table.closeContextMenu}
+        position={table.contextMenu}
+        menuRef={table.contextMenuRef}
       />
 
       {/* Row Right-Click Context Menu */}
@@ -1293,25 +1143,19 @@ export const PodTable: React.FC<PodTableProps> = ({
               onInspectPod(pod, tab);
             }
           }}
-          onCopyName={(pod) => {
-            navigator.clipboard.writeText(pod.name);
-            onToast?.(`Copied pod name "${pod.name}" to clipboard.`);
-          }}
+          onCopyName={(pod) => copy(pod.name, `Copied pod name "${pod.name}" to clipboard.`)}
           onCopyIP={(pod) => {
             const ip = pod.ip || "Pending";
-            navigator.clipboard.writeText(ip);
-            onToast?.(`Copied pod IP "${ip}" to clipboard.`);
+            copy(ip, `Copied pod IP "${ip}" to clipboard.`);
           }}
           onCopyImage={async (pod) => {
             try {
               const details = await kubeApi.getContainerDetails(pod.namespace, pod.name);
-              const img = details[0]?.image || `registry.k8s.io/${pod.name.split("-")[0]}:v1.24.0`;
-              navigator.clipboard.writeText(img);
-              onToast?.(`Copied container image "${img}" to clipboard.`);
-            } catch {
-              const fallbackImg = `registry.k8s.io/${pod.name.split("-")[0]}:v1.24.0`;
-              navigator.clipboard.writeText(fallbackImg);
-              onToast?.(`Copied container image "${fallbackImg}" to clipboard.`);
+              const img = details[0]?.image;
+              if (!img) throw new Error("no container image found");
+              copy(img, `Copied container image "${img}" to clipboard.`);
+            } catch (err: any) {
+              onToast?.(`Could not copy the image of pod "${pod.name}": ${err?.message || err}`);
             }
           }}
           onRestartPod={(pod) => {

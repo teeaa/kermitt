@@ -2,10 +2,12 @@ package settings
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // AppSettings holds persistent application state that survives restarts.
@@ -59,7 +61,11 @@ func (s *Store) load() {
 	}
 	var loaded AppSettings
 	if err := json.Unmarshal(data, &loaded); err != nil {
-		slog.Warn("[SETTINGS] Failed to parse persisted settings; starting fresh", "path", s.path, "error", err)
+		backup := fmt.Sprintf("%s.damaged-%s", s.path, time.Now().Format("20060102-150405"))
+		slog.Warn("[SETTINGS] Failed to parse persisted settings; starting fresh", "path", s.path, "backup", backup, "error", err)
+		if err := os.Rename(s.path, backup); err != nil {
+			slog.Error("[SETTINGS] Failed to back up damaged settings", "path", s.path, "error", err)
+		}
 		return
 	}
 	if loaded.ContextNamespaces == nil {

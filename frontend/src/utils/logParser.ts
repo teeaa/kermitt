@@ -241,7 +241,7 @@ export interface JsonToken {
 }
 
 const JSON_TOKENIZER_REGEX =
-  /("(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(?:\s*:)?)|\btrue\b|\bfalse\b|\bnull\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?|[{}[\],:]|\s+|[^\s"{}[\]:,]+/g;
+  /("(?:\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(?:\s*:)?)|\btrue\b|\bfalse\b|\bnull\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|[{}[\],:]|\s+|[^\s"{}[\]:,]+/g;
 
 /**
  * Tokenizes a JSON string into semantic tokens for syntax highlighting.

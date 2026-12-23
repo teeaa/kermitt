@@ -1,4 +1,3 @@
-import React, { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   FileCode,
@@ -10,82 +9,56 @@ import {
   Trash2,
   Terminal,
 } from "lucide-react";
-import { StatefulSetItem } from "./StatefulSetsView";
+import { useDismissableMenu } from "../../hooks/useDismissableMenu";
 
-export interface StatefulSetContextMenuProps {
-  statefulSet: StatefulSetItem | null;
+/** What a Deployment and a StatefulSet have in common */
+export interface WorkloadItem {
+  name: string;
+  namespace: string;
+  status: string;
+  ready: string;
+  readyReplicas: number;
+  totalReplicas: number;
+  age: string;
+}
+
+export interface WorkloadContextMenuProps<T extends WorkloadItem> {
+  kind: "Deployment" | "StatefulSet";
+  item: T | null;
   position: { x: number; y: number } | null;
   onClose: () => void;
-  onInspectDetails: (item: StatefulSetItem, tab?: "yaml" | "spec" | "events") => void;
-  onShowPods: (workloadName: string, namespace: string) => void;
-  onShowEvents: (item: StatefulSetItem) => void;
-  onCopyName: (item: StatefulSetItem) => void;
-  onCopyServiceName: (item: StatefulSetItem) => void;
-  onRestartRollout: (item: StatefulSetItem) => void;
-  onScaleReplicas: (item: StatefulSetItem) => void;
-  onDelete: (item: StatefulSetItem) => void;
-  onViewLogs?: (item: StatefulSetItem) => void;
+  onInspectDetails: (item: T, tab: "yaml" | "events") => void;
+  onShowPods: (item: T) => void;
+  onCopyName: (item: T) => void;
+  /** Label of the second copy action, for example "Service Name" */
+  copyDetailLabel: string;
+  onCopyDetail: (item: T) => void;
+  onRestartRollout: (item: T) => void;
+  onScaleReplicas: (item: T) => void;
+  onDelete: (item: T) => void;
+  onViewLogs?: (item: T) => void;
   mutationsDisabled?: boolean;
 }
 
-export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
-  statefulSet,
+export function WorkloadContextMenu<T extends WorkloadItem>({
+  kind,
+  item,
   position,
   onClose,
   onInspectDetails,
   onShowPods,
-  onShowEvents,
   onCopyName,
-  onCopyServiceName,
+  copyDetailLabel,
+  onCopyDetail,
   onRestartRollout,
   onScaleReplicas,
   onDelete,
   onViewLogs,
   mutationsDisabled = false,
-}) => {
-  const menuRef = useRef<HTMLDivElement>(null);
+}: WorkloadContextMenuProps<T>) {
+  const menuRef = useDismissableMenu(position !== null, onClose);
 
-  useEffect(() => {
-    if (!position) return;
-
-    const handleOutsideClick = (e: MouseEvent | PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    const handleScroll = (e: Event) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        typeof target.closest === "function" &&
-        (target.closest('[data-log-drawer="true"]') ||
-          target.closest(".log-container") ||
-          target.closest('[data-log-container="true"]'))
-      ) {
-        return; // Do not dismiss menu when scrolling inside log drawer
-      }
-      onClose();
-    };
-
-    document.addEventListener("pointerdown", handleOutsideClick);
-    document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleScroll, true);
-
-    return () => {
-      document.removeEventListener("pointerdown", handleOutsideClick);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [position, onClose]);
-
-  if (!position || !statefulSet) return null;
+  if (!position || !item) return null;
 
   return createPortal(
     <div
@@ -94,21 +67,21 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
       onClick={(e) => e.stopPropagation()}
       className="fixed z-50 bg-zinc-900 border border-zinc-800 rounded-lg shadow-2xl py-1.5 w-60 text-xs text-zinc-300 select-none animate-in fade-in zoom-in-95 duration-100 font-sans"
     >
-      {/* Target StatefulSet Header */}
+      {/* Target Workload Header */}
       <div className="px-3 py-1 text-[11px] font-mono border-b border-zinc-800/80 mb-1 flex items-center justify-between">
-        <span className="text-zinc-200 font-semibold truncate mr-2" title={statefulSet.name}>
-          {statefulSet.name}
+        <span className="text-zinc-200 font-semibold truncate mr-2" title={item.name}>
+          {item.name}
         </span>
         <span
           className={`text-[10px] px-1.5 py-0.2 rounded font-mono flex-shrink-0 ${
-            statefulSet.status === "Ready"
+            item.status === "Ready"
               ? "bg-emerald-950/60 text-emerald-400 border border-emerald-800/50"
-              : statefulSet.status === "Progressing"
+              : item.status === "Progressing"
               ? "bg-blue-950/60 text-blue-400 border border-blue-800/50"
               : "bg-rose-950/60 text-rose-400 border border-rose-800/50"
           }`}
         >
-          {statefulSet.status}
+          {item.status}
         </span>
       </div>
 
@@ -117,7 +90,7 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
         type="button"
         onClick={() => {
           onClose();
-          onInspectDetails(statefulSet, "yaml");
+          onInspectDetails(item, "yaml");
         }}
         className="w-full px-3 py-1.5 text-left hover:bg-zinc-800/80 hover:text-white flex items-center space-x-2 transition-colors cursor-pointer"
       >
@@ -129,7 +102,7 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
         type="button"
         onClick={() => {
           onClose();
-          onShowPods(statefulSet.name, statefulSet.namespace);
+          onShowPods(item);
         }}
         className="w-full px-3 py-1.5 text-left hover:bg-zinc-800/80 hover:text-white flex items-center space-x-2 transition-colors cursor-pointer"
       >
@@ -142,7 +115,7 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
           type="button"
           onClick={() => {
             onClose();
-            onViewLogs(statefulSet);
+            onViewLogs(item);
           }}
           className="w-full px-3 py-1.5 text-left hover:bg-zinc-800/80 hover:text-white flex items-center space-x-2 transition-colors cursor-pointer"
         >
@@ -155,7 +128,7 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
         type="button"
         onClick={() => {
           onClose();
-          onShowEvents(statefulSet);
+          onInspectDetails(item, "events");
         }}
         className="w-full px-3 py-1.5 text-left hover:bg-zinc-800/80 hover:text-white flex items-center space-x-2 transition-colors cursor-pointer"
       >
@@ -170,24 +143,24 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
         type="button"
         onClick={() => {
           onClose();
-          onCopyName(statefulSet);
+          onCopyName(item);
         }}
         className="w-full px-3 py-1.5 text-left hover:bg-zinc-800/80 hover:text-white flex items-center space-x-2 transition-colors cursor-pointer"
       >
         <Copy className="w-3.5 h-3.5 text-zinc-400" />
-        <span>Copy StatefulSet Name</span>
+        <span>Copy {kind} Name</span>
       </button>
 
       <button
         type="button"
         onClick={() => {
           onClose();
-          onCopyServiceName(statefulSet);
+          onCopyDetail(item);
         }}
         className="w-full px-3 py-1.5 text-left hover:bg-zinc-800/80 hover:text-white flex items-center space-x-2 transition-colors cursor-pointer"
       >
         <Copy className="w-3.5 h-3.5 text-zinc-400" />
-        <span>Copy Service Name</span>
+        <span>Copy {copyDetailLabel}</span>
       </button>
 
       {/* Lifecycle Actions */}
@@ -195,11 +168,12 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
 
       <button
         type="button"
+        disabled={mutationsDisabled}
         onClick={() => {
           onClose();
-          onRestartRollout(statefulSet);
+          onRestartRollout(item);
         }}
-        className="w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-amber-950/30 hover:text-amber-300 text-zinc-300 cursor-pointer"
+        className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-amber-950/30 hover:text-amber-300 text-zinc-300 cursor-pointer"
       >
         <RotateCw className="w-3.5 h-3.5 text-amber-400" />
         <span>Restart Rollout</span>
@@ -207,11 +181,12 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
 
       <button
         type="button"
+        disabled={mutationsDisabled}
         onClick={() => {
           onClose();
-          onScaleReplicas(statefulSet);
+          onScaleReplicas(item);
         }}
-        className="w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-cyan-950/30 hover:text-cyan-300 text-zinc-300 cursor-pointer"
+        className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-cyan-950/30 hover:text-cyan-300 text-zinc-300 cursor-pointer"
       >
         <Sliders className="w-3.5 h-3.5 text-cyan-400" />
         <span>Scale Replicas...</span>
@@ -219,16 +194,17 @@ export const StatefulSetContextMenu: React.FC<StatefulSetContextMenuProps> = ({
 
       <button
         type="button"
+        disabled={mutationsDisabled}
         onClick={() => {
           onClose();
-          onDelete(statefulSet);
+          onDelete(item);
         }}
-        className="w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-rose-950/40 hover:text-rose-300 text-rose-400/90 cursor-pointer"
+        className="disabled:opacity-40 disabled:cursor-not-allowed w-full px-3 py-1.5 text-left flex items-center space-x-2 transition-colors hover:bg-rose-950/40 hover:text-rose-300 text-rose-400/90 cursor-pointer"
       >
         <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-        <span>Delete StatefulSet</span>
+        <span>Delete {kind}</span>
       </button>
     </div>,
     document.body
   );
-};
+}

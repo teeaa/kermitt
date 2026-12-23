@@ -1,132 +1,99 @@
 import { useEffect, useRef } from "react";
 import { ipc } from "../../wailsjs/go/models";
 import * as AppService from "../../bindings/github.com/teeaa/kermitt/app";
-import { loadAlertSettings } from "./useAlertSettings";
+import { AlertSettings, loadAlertSettings } from "./useAlertSettings";
 
-interface PodStateTracker {
+interface PodState {
   restarts: number;
   status: string;
-  seenAt: number;
 }
 
-export function usePodAlertMonitor(pods: ipc.PodSummary[], activeNamespace: string) {
-  const previousPodsRef = useRef<Map<string, PodStateTracker>>(new Map());
-  const initialLoadRef = useRef(true);
+interface PodAlert {
+  title: string;
+  message: string;
+}
+
+const FAILED_STATUS = /Failed|CrashLoop|Error|OOMKilled/;
+const MAX_LISTED_ALERTS = 5;
+
+/** Compares each pod list with the previous one and raises one alert per update. */
+export function usePodAlertMonitor(
+  pods: ipc.PodSummary[],
+  activeContext: string,
+  activeNamespace: string
+) {
+  const scope = `${activeContext}/${activeNamespace}`;
+  const scopeRef = useRef(scope);
+  // The previous pod list, or null when there is nothing comparable yet
+  const previousRef = useRef<Map<string, PodState> | null>(null);
 
   useEffect(() => {
-    if (!pods || pods.length === 0) {
+    // Right after a switch, `pods` still holds the old list: wait for the next one
+    if (scopeRef.current !== scope) {
+      scopeRef.current = scope;
+      previousRef.current = null;
       return;
     }
+    if (!pods || pods.length === 0) {
+      previousRef.current = null;
+      return;
+    }
+
+    const previous = previousRef.current;
+    const current = new Map<string, PodState>();
+    for (const p of pods) {
+      current.set(`${p.namespace}/${p.name}`, {
+        restarts: p.restartCount || 0,
+        status: String(p.status || "Unknown"),
+      });
+    }
+    previousRef.current = current;
 
     const settings = loadAlertSettings();
-    if (!settings.enabled) {
-      // Still update cache so we don't spam if enabled later
-      const nextMap = new Map<string, PodStateTracker>();
-      for (const p of pods) {
-        nextMap.set(`${p.namespace}/${p.name}`, {
-          restarts: p.restartCount || 0,
-          status: String(p.status || "Unknown"),
-          seenAt: Date.now(),
-        });
-      }
-      previousPodsRef.current = nextMap;
-      return;
-    }
+    if (!previous || !settings.enabled) return;
 
-    // Skip alerts during initial cold start hydration
-    if (initialLoadRef.current) {
-      initialLoadRef.current = false;
-      const initialMap = new Map<string, PodStateTracker>();
-      for (const p of pods) {
-        initialMap.set(`${p.namespace}/${p.name}`, {
-          restarts: p.restartCount || 0,
-          status: String(p.status || "Unknown"),
-          seenAt: Date.now(),
-        });
-      }
-      previousPodsRef.current = initialMap;
-      return;
-    }
-
-    const prevMap = previousPodsRef.current;
-    const nextMap = new Map<string, PodStateTracker>();
-
+    const failed: PodAlert[] = [];
+    const restarted: PodAlert[] = [];
+    const created: PodAlert[] = [];
     for (const p of pods) {
       const key = `${p.namespace}/${p.name}`;
-      const currentRestarts = p.restartCount || 0;
-      const currentStatus = String(p.status || "Unknown");
-      const prev = prevMap.get(key);
+      const { restarts, status } = current.get(key)!;
+      const prev = previous.get(key);
 
-      nextMap.set(key, {
-        restarts: currentRestarts,
-        status: currentStatus,
-        seenAt: Date.now(),
-      });
-
-      if (!prev) {
-        // Pod is newly seen (recreated / added)
-        if (settings.onPodRecreated) {
-          triggerAlert(
-            "Pod Recreated / Added",
-            `Pod ${p.name} was created in namespace ${p.namespace}`,
-            settings
-          );
-        }
-      } else {
-        // Pod existed before: check for restart count increment
-        if (settings.onPodRestarted && currentRestarts > prev.restarts) {
-          const delta = currentRestarts - prev.restarts;
-          triggerAlert(
-            "Pod Restarted",
-            `Pod ${p.name} restarted in namespace ${p.namespace} (+${delta}, total: ${currentRestarts})`,
-            settings
-          );
-        } else if (
-          settings.onPodFailed &&
-          currentStatus !== prev.status &&
-          (currentStatus.includes("Failed") ||
-            currentStatus.includes("CrashLoop") ||
-            currentStatus.includes("Error") ||
-            currentStatus.includes("OOMKilled"))
-        ) {
-          triggerAlert(
-            "Pod Status Alert",
-            `Pod ${p.name} transitioned to ${currentStatus} in namespace ${p.namespace}`,
-            settings
-          );
-        }
+      if (settings.onPodRestarted && prev && restarts > prev.restarts) {
+        restarted.push({
+          title: "Pod Restarted",
+          message: `Pod ${p.name} restarted in namespace ${p.namespace} (+${restarts - prev.restarts}, total: ${restarts})`,
+        });
+      } else if (settings.onPodFailed && status !== prev?.status && FAILED_STATUS.test(status)) {
+        failed.push({
+          title: "Pod Status Alert",
+          message: `Pod ${p.name} transitioned to ${status} in namespace ${p.namespace}`,
+        });
+      } else if (settings.onPodRecreated && !prev) {
+        created.push({
+          title: "Pod Recreated / Added",
+          message: `Pod ${p.name} was created in namespace ${p.namespace}`,
+        });
       }
     }
-
-    previousPodsRef.current = nextMap;
-  }, [pods, activeNamespace]);
+    sendAlert([...failed, ...restarted, ...created], settings);
+  }, [pods, scope]);
 }
 
-let lastAlertTime = 0;
-const DEBOUNCE_MS = 1500;
+async function sendAlert(alerts: PodAlert[], settings: AlertSettings) {
+  if (alerts.length === 0) return;
 
-async function triggerAlert(
-  title: string,
-  message: string,
-  settings: {
-    actionFocusWindow: boolean;
-    actionNativeNotification: boolean;
-    actionSound: boolean;
-  }
-) {
-  const now = Date.now();
-  if (now - lastAlertTime < DEBOUNCE_MS) {
-    // Avoid firing multiple alert storms concurrently
-    return;
-  }
-  lastAlertTime = now;
+  const title = alerts.length === 1 ? alerts[0].title : `${alerts.length} Pod Alerts`;
+  const listed = alerts.slice(0, MAX_LISTED_ALERTS).map((a) => a.message);
+  if (alerts.length > listed.length) listed.push(`and ${alerts.length - listed.length} more`);
+  const message = listed.join("\n");
 
   console.info(`[ALERT] ${title}: ${message}`);
 
   // Note: Audio beeps are intentionally NOT played from general workload alerts;
   // they only occur in active log view when one of the streamed containers goes away.
 
-  // 1. Native OS Notification
   if (settings.actionNativeNotification) {
     try {
       await AppService.SendNotification(title, message, false);
@@ -135,7 +102,6 @@ async function triggerAlert(
     }
   }
 
-  // 3. Focus Window
   if (settings.actionFocusWindow) {
     try {
       await AppService.FocusWindow("main");

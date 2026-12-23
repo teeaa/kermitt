@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useCallback } from "react";
 import * as AppService from "../../bindings/github.com/teeaa/kermitt/app";
 import { playNotificationChime } from "../utils/sound";
 

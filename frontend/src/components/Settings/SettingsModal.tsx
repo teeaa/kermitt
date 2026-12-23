@@ -21,12 +21,11 @@ import {
   Radio,
 } from "lucide-react";
 import { useAlertSettings } from "../../hooks/useAlertSettings";
-import { useTheme, ThemeMode, ThemePreset } from "../../hooks/useTheme";
-import { useQuickTools, QuickToolId } from "../../hooks/useQuickTools";
+import { useTheme, ThemeMode } from "../../hooks/useTheme";
+import { useQuickTools } from "../../hooks/useQuickTools";
 import { useTableDensity } from "../../context/TableDensityContext";
 import {
   useLogTypography,
-  LOG_FONT_FAMILIES,
   DEFAULT_LOG_FONT_SIZE,
   MIN_LOG_FONT_SIZE,
   MAX_LOG_FONT_SIZE,
@@ -428,7 +427,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         fontSize: `${fontSize}px`,
                         lineHeight: "1.5",
                       }}
-                      className="p-3 bg-[var(--terminal-bg)] text-slate-200 overflow-x-auto select-text space-y-1"
+                      className="p-3 bg-terminal text-slate-200 overflow-x-auto select-text space-y-1"
                     >
                       <div className="flex items-center">
                         <span className="text-cyan-400 font-bold mr-2 select-none text-[10px]">[INFO]</span>

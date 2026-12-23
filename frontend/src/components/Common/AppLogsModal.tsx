@@ -386,5 +386,3 @@ export const AppLogsModal: React.FC<AppLogsModalProps> = ({ isOpen, onClose }) =
     </div>
   );
 };
-
-export const ApplicationLogsModal = AppLogsModal;

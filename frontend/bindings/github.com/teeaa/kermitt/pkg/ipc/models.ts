@@ -52,6 +52,18 @@ export interface ClusterOverview {
 }
 
 /**
+ * ConfigData holds the entries of a ConfigMap or Secret.
+ */
+export interface ConfigData {
+    "values": { [_ in string]?: string } | null;
+
+    /**
+     * keys whose value isn't text and is given as base64
+     */
+    "binaryKeys": string[] | null;
+}
+
+/**
  * ConfigMapSummary represents a flattened Kubernetes core/v1 ConfigMap DTO.
  */
 export interface ConfigMapSummary {
@@ -236,11 +248,6 @@ export interface KubeContext {
     "userName": string;
     "isActive": boolean;
     "namespace"?: string;
-
-    /**
-     * "prod", "staging", "dev", "local", "default"
-     */
-    "environment"?: string;
 }
 
 /**

@@ -19,6 +19,12 @@ go test ./pkg/kube -run TestAuthGate -v         # matching tests in one package
 wails3 generate bindings -clean=true -ts -i     # regenerate frontend/bindings
 ```
 
+```bash
+wails3 task lint              # backend and frontend linters
+wails3 task lint:be           # golangci-lint only (.golangci.yml)
+wails3 task lint:fe           # oxlint only (frontend/.oxlintrc.json)
+```
+
 In `frontend/`:
 
 ```bash
@@ -27,7 +33,7 @@ npx vitest run src/utils/logParser.test.ts      # one file (add -t "name" for on
 npm run build                                   # type check (tsc) and production build
 ```
 
-- No linter is configured. CI runs `go test ./...`, `npm run build` and `npm test`.
+- CI runs `go test ./...`, `npm run build` and `npm test`, but not the linters.
 - `main.go` embeds `frontend/dist`, which is gitignored. In a fresh checkout the root package won't compile until that directory contains a file: run a frontend build, or `mkdir -p frontend/dist && touch frontend/dist/index.html`.
 - `scripts/kermitt-test-pods.sh up|down|status|restart` manages log-producing test workloads in a real cluster. Pass `--context <name>`, otherwise it acts on the current kubectl context.
 - The CI job names in `.github/workflows/test.yml` are required checks in the `main` branch ruleset, so renaming one means updating the ruleset. Don't add `paths` filters there.
@@ -55,9 +61,9 @@ Event names are constants in `contracts.go` and string literals in the frontend,
 
 `GetInitialState` returns only the active context, namespace and pods, for a fast first paint. It then triggers a one-time background warm-up (`Bootstrapper` in `pkg/ipc/bootstrap.go`) that loads contexts, namespaces and the other workloads, and starts informers only after those lists finish.
 
-Informers watch only pods and namespaces. They emit `k8s:resource:changed` and a debounced `k8s:cluster:refresh`; other workload views re-list on that refresh through `useWorkloadRefresh`. Its delay is deliberately longer than the backend's `workloadCacheTTL`, so change the two together.
+Informers watch only pods and namespaces. They emit `k8s:resource:changed` and a debounced `k8s:cluster:refresh` with the payload `"watch"`, for which `App.tsx` re-reads at most every 30 seconds what the watch does not deliver itself; other workload views re-list on that refresh through `useWorkloadRefresh`. Its delay is deliberately longer than the backend's `workloadCacheTTL`, so change the two together.
 
-Results written to `WorkloadCache` must not outlive a context switch or mutation: capture `Generation()` before querying and store through `IfCurrent`. Workload mutations (scale, restart, delete, suspend) go through `mutateWorkload`, which invalidates the cache.
+Results written to `WorkloadCache` must not outlive a context switch or mutation: capture `Generation()` before querying and store through `IfCurrent`. Workload mutations (scale, restart, delete, suspend) go through `mutateWorkload`, which invalidates the cache. Every cluster mutation takes the context name the UI is showing as its first argument and gets its client from `clientsetForMutation`, which refuses if another context is active.
 
 Switching context stops exec sessions but intentionally leaves log streams running, because pop-out log windows must keep streaming. The namespace value `"all"` means all namespaces and is translated to `metav1.NamespaceAll` before calling Kubernetes.
 
@@ -67,11 +73,11 @@ Exec credential plugins (AWS SSO/EKS, for example) can open browser tabs, so `Au
 
 ### Frontend
 
-- Shared state lives in module-level stores built on `useSyncExternalStore` (`useClusterStore`, `useWorkloadsStore`), not a state library.
+- Cluster, namespace and pod state lives in `App.tsx` and is passed down as props; the workload views load their own lists. There is no state library.
 - Preferences are plain `localStorage` writes. `utils/persistentStorage.ts` patches `localStorage` to mirror keys starting with `kermitt:` or `kermitt_` into the backend's `settings.json`, and restores them before React mounts. A key without one of those prefixes won't be persisted there.
-- Pop-out log windows load the same bundle with `?window=log&...`; `App.tsx` renders `DedicatedLogWindow` for them. Each window has its own JavaScript state.
+- Pop-out log windows load the same bundle with `?window=log&...` (built by `logWindowURL` in `app.go`); `App.tsx` renders `DedicatedLogWindow` for them. It shares search, filters and line drawing with `LogDrawer` through `useLogView`, `LogOutput` and `LogControls`, so change those rather than one of the two. Each window has its own JavaScript state.
+- Long lists (pods, log lines) draw only the visible rows through `useVirtualRows`; keep `data-row-index` on every row.
 - `kubeApi.ts` buffers log events that arrive while a stream is still starting, so the first lines aren't lost. Subscribe through it rather than listening to `k8s:log:*` directly.
-- Production/staging/dev classification of context names exists in both `ClassifyEnvironment` (Go) and `utils/environment.ts`, with different matching rules (substring versus whole word).
 
 ## Tests
 

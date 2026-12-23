@@ -5,6 +5,7 @@ export namespace ipc {
     export type ClusterConfigCounts = models.ClusterConfigCounts;
     export type ClusterHealthInfoType = models.ClusterHealthInfo;
     export type ClusterOverviewType = models.ClusterOverview;
+    export type ConfigData = models.ConfigData;
     export type ConfigMapSummary = models.ConfigMapSummary;
     export type ContainerDetail = models.ContainerDetail;
     export type ContainerState = models.ContainerState;

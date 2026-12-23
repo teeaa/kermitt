@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useDismissableMenu } from "./useDismissableMenu";
 
 export interface ColumnDefinition<TKey extends string = string> {
   key: TKey;
@@ -128,31 +129,8 @@ export function useTableColumns<TKey extends string = string>({
 
   // 5. Context Menu State for right-click column customization
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const contextMenuRef = useRef<HTMLDivElement | null>(null);
-
-  // Close context menu on outside click or Escape key
-  useEffect(() => {
-    if (!contextMenu) return;
-
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
-        setContextMenu(null);
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setContextMenu(null);
-      }
-    };
-
-    document.addEventListener("mousedown", handleOutsideClick);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleOutsideClick);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [contextMenu]);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+  const contextMenuRef = useDismissableMenu(contextMenu !== null, closeContextMenu);
 
   // 6. Interactive Drag Resizing
   const [resizingColKey, setResizingColKey] = useState<TKey | null>(null);
@@ -307,10 +285,6 @@ export function useTableColumns<TKey extends string = string>({
       localStorage.removeItem(storageKey);
     } catch {}
   }, [getDefaultWidths, getDefaultVisibility, storageKey]);
-
-  const closeContextMenu = useCallback(() => {
-    setContextMenu(null);
-  }, []);
 
   // 12. Visible Columns Array
   const visibleColumns = useMemo(() => {

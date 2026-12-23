@@ -16,6 +16,7 @@ export type {
     ClusterConfigCounts,
     ClusterHealthInfo,
     ClusterOverview,
+    ConfigData,
     ConfigMapSummary,
     ContainerDetail,
     ContainerState,

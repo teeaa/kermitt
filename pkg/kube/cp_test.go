@@ -2,9 +2,26 @@ package kube
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/streaming/pkg/httpstream"
+	"k8s.io/streaming/pkg/httpstream/spdy"
 )
 
 func TestTarRoundTripSingleFile(t *testing.T) {
@@ -74,5 +91,239 @@ lrwxrwxrwx 1 root root   11 Dec 16 09:00 latest.log -> logs/a.log
 	}
 	if entries[2].Name != "latest.log" || entries[2].Path != "/app/latest.log" {
 		t.Fatalf("expected symlink target stripped, got %+v", entries[2])
+	}
+}
+
+// newExecServer serves the pod exec endpoint by handing each command to run, which returns its exit code.
+func newExecServer(t *testing.T, run func(cmd []string, stdout, stderr io.Writer) int) (kubernetes.Interface, *rest.Config) {
+	t.Helper()
+	return newExecStreamServer(t, 3, func(cmd []string, streams map[string]httpstream.Stream) int { // error, stdout and stderr
+		return run(cmd, streams[corev1.StreamTypeStdout], streams[corev1.StreamTypeStderr])
+	})
+}
+
+// newExecStreamServer is newExecServer for commands that need other streams than stdout and stderr.
+func newExecStreamServer(t *testing.T, streamCount int, run func(cmd []string, streams map[string]httpstream.Stream) int) (kubernetes.Interface, *rest.Config) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := httpstream.Handshake(r, w, []string{"v4.channel.k8s.io"}); err != nil {
+			return
+		}
+		incoming := make(chan httpstream.Stream, streamCount)
+		conn := spdy.NewResponseUpgrader().UpgradeResponse(w, r, func(s httpstream.Stream, _ <-chan struct{}) error {
+			incoming <- s
+			return nil
+		})
+		if conn == nil {
+			return
+		}
+		defer conn.Close()
+		streams := map[string]httpstream.Stream{}
+		for range streamCount {
+			select {
+			case s := <-incoming:
+				streams[s.Headers().Get(corev1.StreamType)] = s
+			case <-time.After(5 * time.Second):
+				return
+			}
+		}
+		status := metav1.Status{Status: metav1.StatusSuccess}
+		if code := run(r.URL.Query()["command"], streams); code != 0 {
+			status = metav1.Status{
+				Status: metav1.StatusFailure,
+				Reason: "NonZeroExitCode",
+				Details: &metav1.StatusDetails{Causes: []metav1.StatusCause{
+					{Type: "ExitCode", Message: fmt.Sprint(code)},
+				}},
+			}
+		}
+		_ = json.NewEncoder(streams[corev1.StreamTypeError]).Encode(status)
+		for _, s := range streams {
+			_ = s.Close()
+		}
+		<-conn.CloseChan()
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &rest.Config{Host: srv.URL}
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clientset, cfg
+}
+
+func runLocally(cmd []string, stdout, stderr io.Writer) int {
+	c := exec.Command(cmd[0], cmd[1:]...)
+	c.Stdout, c.Stderr = stdout, stderr
+	err := c.Run()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	if err != nil {
+		return 126
+	}
+	return 0
+}
+
+func runWithoutTar(cmd []string, stdout, stderr io.Writer) int {
+	if cmd[0] == "tar" {
+		_, _ = io.WriteString(stderr, `exec: "tar": executable file not found in $PATH`)
+		return 127
+	}
+	return runLocally(cmd, stdout, stderr)
+}
+
+func runTruncatedTar(cmd []string, stdout, stderr io.Writer) int {
+	var full bytes.Buffer
+	runLocally(cmd, &full, stderr)
+	_, _ = stdout.Write(full.Bytes()[:bytes.Index(full.Bytes(), []byte("from pod"))+4])
+	return 0
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCopyFromPod(t *testing.T) {
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("tar is not installed")
+	}
+	t.Setenv("COPYFILE_DISABLE", "1") // keeps macOS tar from adding "._" metadata files
+	// Laid out like a mounted ConfigMap: app.yaml -> ..data/app.yaml, ..data -> ..2026
+	remote := t.TempDir()
+	writeTestFile(t, filepath.Join(remote, "..2026", "app.yaml"), "from pod")
+	if err := os.Mkdir(filepath.Join(remote, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"..data": "..2026", "app.yaml": "..data/app.yaml"} {
+		if err := os.Symlink(target, filepath.Join(remote, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, remote string
+		run          func([]string, io.Writer, io.Writer) int
+		want         string // local content afterwards
+		wantErr      bool
+	}{
+		{"regular file", "..2026/app.yaml", runLocally, "from pod", false},
+		{"mounted config file", "app.yaml", runLocally, "from pod", false},
+		{"no tar in container", "app.yaml", runWithoutTar, "from pod", false},
+		{"missing remote file", "typo.yaml", runLocally, "precious", true},
+		{"missing remote file, no tar", "typo.yaml", runWithoutTar, "precious", true},
+		{"connection lost midway", "..2026/app.yaml", runTruncatedTar, "precious", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clientset, cfg := newExecServer(t, tc.run)
+			dir := t.TempDir()
+			local := filepath.Join(dir, "local.yaml")
+			writeTestFile(t, local, "precious")
+
+			res, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
+				Namespace: "ns", PodName: "p", ContainerName: "c",
+				RemotePath: filepath.Join(remote, tc.remote), LocalPath: local,
+			})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err == nil && (res.FilesCount != 1 || res.BytesTransferred != int64(len(tc.want))) {
+				t.Errorf("unexpected result: %+v", res)
+			}
+			got, readErr := os.ReadFile(local)
+			if readErr != nil || string(got) != tc.want {
+				t.Errorf("local file = %q (%v), want %q", got, readErr, tc.want)
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+				t.Errorf("temporary files left behind: %v", entries)
+			}
+		})
+	}
+
+	t.Run("nothing to copy is an error", func(t *testing.T) {
+		clientset, cfg := newExecServer(t, runLocally)
+		_, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
+			Namespace: "ns", PodName: "p", ContainerName: "c",
+			RemotePath: filepath.Join(remote, "empty"), LocalPath: filepath.Join(t.TempDir(), "out"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "no files found") {
+			t.Fatalf("expected a 'no files found' error, got %v", err)
+		}
+	})
+}
+
+func TestIsTarNotFound(t *testing.T) {
+	for stderr, want := range map[string]bool{
+		`exec: "tar": executable file not found in $PATH`:                     true,
+		"executable file `tar` not found in $PATH: No such file or directory": true,
+		"tar: x: Cannot stat: No such file or directory":                      false,
+		"tar: can't change directory to '/nope': No such file or directory":   false,
+	} {
+		if got := isTarNotFound(errors.New("command terminated with exit code 2"), stderr); got != want {
+			t.Errorf("isTarNotFound(%q) = %t, want %t", stderr, got, want)
+		}
+	}
+	if !isTarNotFound(errors.New("command terminated with exit code 127"), "") {
+		t.Error("exit code 127 means the binary is missing")
+	}
+}
+
+func TestCopyToPod_ReportsWhyTheContainerRefused(t *testing.T) {
+	// error, stdin, stdout and stderr; tar gives up without reading its input
+	clientset, cfg := newExecStreamServer(t, 4, func(_ []string, streams map[string]httpstream.Stream) int {
+		_, _ = io.WriteString(streams[corev1.StreamTypeStderr], "tar: app.bin: Cannot open: Permission denied")
+		return 2
+	})
+	local := filepath.Join(t.TempDir(), "app.bin")
+	writeTestFile(t, local, strings.Repeat("x", 4<<20))
+
+	_, err := CopyToPod(context.Background(), clientset, cfg, CopyToPodOptions{
+		Namespace: "ns", PodName: "p", ContainerName: "c", LocalPath: local, RemotePath: "/etc/app.bin",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("expected the container's reason, got %v", err)
+	}
+}
+
+func TestListContainerFiles_LinksAndSpaces(t *testing.T) {
+	if _, err := exec.LookPath("ls"); err != nil {
+		t.Skip("ls is not installed")
+	}
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "real", "inside.txt"), "x")
+	writeTestFile(t, filepath.Join(dir, "two  spaces -> odd.txt"), "x")
+	for link, target := range map[string]string{"to-dir": "real", "to-file": "real/inside.txt", "broken": "nowhere"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clientset, cfg := newExecServer(t, runLocally)
+	list := func(path string) string {
+		entries, err := ListContainerFiles(context.Background(), clientset, cfg, "ns", "p", "c", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			if e.IsDir {
+				e.Name += "/"
+			}
+			names = append(names, e.Name)
+		}
+		return strings.Join(names, "|")
+	}
+
+	if got, want := list(dir), "real/|to-dir/|broken|to-file|two  spaces -> odd.txt"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := list(filepath.Join(dir, "to-dir")); got != "inside.txt" {
+		t.Errorf("expected the linked folder's content, got %q", got)
 	}
 }

@@ -41,10 +41,19 @@ describe("ScaleReplicasModal", () => {
     expect(submit().disabled).toBe(true);
   });
 
-  it("limits typed values to 0-100", () => {
+  it("cannot submit while mutations are disabled", () => {
+    render(modal({ mutationsDisabled: true }));
+    type("5");
+    fireEvent.click(submit());
+    expect(onScale).not.toHaveBeenCalled();
+  });
+
+  it("accepts more than 100 replicas, up to what Kubernetes can store", () => {
     render(modal());
     type("5000");
-    expect(input().value).toBe("100");
+    expect(input().value).toBe("5000");
+    type("99999999999");
+    expect(input().value).toBe("2147483647");
     type("-4");
     expect(input().value).toBe("0");
   });

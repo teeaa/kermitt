@@ -143,21 +143,3 @@ func GenerateJobName(baseName, action string, timestamp int64) string {
 	}
 	return trimmed + suffix
 }
-
-// TriggerCronJob delegates to TriggerCronJob using the ClientManager's active Clientset.
-func (cm *ClientManager) TriggerCronJob(ctx context.Context, namespace, cronJobName string) (*batchv1.Job, error) {
-	clientset, err := cm.GetClientset()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get clientset: %w", err)
-	}
-	return TriggerCronJob(ctx, clientset, namespace, cronJobName)
-}
-
-// RerunJob delegates to RerunJob using the ClientManager's active Clientset.
-func (cm *ClientManager) RerunJob(ctx context.Context, namespace, jobName string) (*batchv1.Job, error) {
-	clientset, err := cm.GetClientset()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get clientset: %w", err)
-	}
-	return RerunJob(ctx, clientset, namespace, jobName)
-}

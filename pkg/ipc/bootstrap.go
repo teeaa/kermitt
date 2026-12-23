@@ -42,7 +42,12 @@ type WorkloadCache struct {
 	ingresses           map[string][]IngressSummary
 	namespaces          []Namespace
 	namespacesUpdatedAt time.Time
-	counts              map[string]int
+	podMetrics          map[string]podMetricsEntry
+}
+
+type podMetricsEntry struct {
+	usage     map[string]kube.PodMetricsUsage
+	updatedAt time.Time
 }
 
 // NewWorkloadCache initializes a clean WorkloadCache instance.
@@ -56,7 +61,7 @@ func NewWorkloadCache() *WorkloadCache {
 		cronJobs:     make(map[string][]CronJobSummary),
 		services:     make(map[string][]ServiceSummary),
 		ingresses:    make(map[string][]IngressSummary),
-		counts:       make(map[string]int),
+		podMetrics:   make(map[string]podMetricsEntry),
 	}
 }
 
@@ -78,10 +83,11 @@ func (c *WorkloadCache) Clear() {
 	c.ingresses = make(map[string][]IngressSummary)
 	c.namespaces = nil
 	c.namespacesUpdatedAt = time.Time{}
-	c.counts = make(map[string]int)
+	c.podMetrics = make(map[string]podMetricsEntry)
 }
 
-// InvalidateWorkloads drops cached workload lists after a mutation so the next read is live.
+// InvalidateWorkloads expires every cached list except namespaces after a mutation so the
+// next read is live.
 func (c *WorkloadCache) InvalidateWorkloads() {
 	if c == nil {
 		return
@@ -204,12 +210,13 @@ func (c *WorkloadCache) SetNodes(items []NodeSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.nodes = items
+	c.workloadsUpdatedAt["nodes"] = time.Now()
 }
 
 func (c *WorkloadCache) GetNodes() ([]NodeSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.nodes == nil {
+	if c.nodes == nil || !c.isFreshLocked("nodes") {
 		return nil, false
 	}
 	return c.nodes, true
@@ -219,26 +226,34 @@ func (c *WorkloadCache) SetServices(ns string, items []ServiceSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.services[ns] = items
+	c.workloadsUpdatedAt["services/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetServices(ns string) ([]ServiceSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.services[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("services/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 func (c *WorkloadCache) SetIngresses(ns string, items []IngressSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ingresses[ns] = items
+	c.workloadsUpdatedAt["ingresses/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetIngresses(ns string) ([]IngressSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.ingresses[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("ingresses/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 const (
@@ -246,7 +261,22 @@ const (
 	// workloadCacheTTL keeps repeated reads cheap while letting rollouts, scaling, and job
 	// progress show up without a context switch.
 	workloadCacheTTL = 3 * time.Second
+	// podMetricsCacheTTL matches how often the metrics server collects new values by default.
+	podMetricsCacheTTL = 15 * time.Second
 )
+
+func (c *WorkloadCache) SetPodMetrics(ns string, usage map[string]kube.PodMetricsUsage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.podMetrics[ns] = podMetricsEntry{usage: usage, updatedAt: time.Now()}
+}
+
+func (c *WorkloadCache) GetPodMetrics(ns string) (map[string]kube.PodMetricsUsage, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	entry, ok := c.podMetrics[ns]
+	return entry.usage, ok && time.Since(entry.updatedAt) <= podMetricsCacheTTL
+}
 
 func (c *WorkloadCache) SetNamespaces(items []Namespace) {
 	c.mu.Lock()
@@ -272,25 +302,6 @@ func (c *WorkloadCache) GetNamespaces() ([]Namespace, bool) {
 		return nil, false
 	}
 	return c.namespaces, true
-}
-
-func (c *WorkloadCache) SetCounts(counts map[string]int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.counts = counts
-}
-
-func (c *WorkloadCache) GetCounts() (map[string]int, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if len(c.counts) == 0 {
-		return nil, false
-	}
-	res := make(map[string]int, len(c.counts))
-	for k, v := range c.counts {
-		res[k] = v
-	}
-	return res, true
 }
 
 // ============================================================================
@@ -330,18 +341,13 @@ func NewBootstrapper(
 	}
 }
 
-// GetCache returns the attached WorkloadCache.
-func (b *Bootstrapper) GetCache() *WorkloadCache {
-	return b.cache
-}
-
 // GetInitialState executes the Phase 1 Critical Path and triggers Phase 2 warm-up.
 func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapState, error) {
 	start := time.Now()
 	slog.Info("GetInitialState called")
 
 	if b.cm == nil {
-		slog.Info("GetInitialState returned", "context", "", "namespace", "default", "count", 0, "pods", []string{})
+		slog.Info("GetInitialState returned", "context", "", "namespace", "default", "count", 0)
 		return &InitialBootstrapState{
 			ActiveContext:   "",
 			ActiveNamespace: "default",
@@ -420,9 +426,7 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 			for _, p := range podList.Items {
 				pods = append(pods, MapPodToSummary(p))
 			}
-			sort.Slice(pods, func(i, j int) bool {
-				return pods[i].Name < pods[j].Name
-			})
+			sortPods(pods)
 		}
 	}
 
@@ -431,17 +435,11 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 		ActiveNamespace: currentNamespace,
 		Pods:            pods,
 	}
-
-	podNames := make([]string, 0, len(pods))
-	for _, p := range pods {
-		podNames = append(podNames, p.Name)
-	}
 	slog.Info("GetInitialState returned",
 		"duration", time.Since(start).String(),
 		"context", currentContext,
 		"namespace", currentNamespace,
 		"count", len(pods),
-		"pods", podNames,
 	)
 
 	// 4. Trigger Phase 2: Kick off background warm-up goroutines
@@ -506,14 +504,12 @@ func (b *Bootstrapper) loadAllContexts(activeContext string) {
 		if ns == "" {
 			ns = "default"
 		}
-		env := ClassifyEnvironment(name)
 		contexts = append(contexts, KubeContext{
 			Name:        name,
 			ClusterName: ctxEntry.Cluster,
 			UserName:    ctxEntry.AuthInfo,
 			IsActive:    name == activeContext,
 			Namespace:   ns,
-			Environment: env,
 		})
 	}
 
@@ -588,7 +584,7 @@ func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Inte
 	if b.emitter != nil {
 		b.emitter(EventNamespacesReady, namespaceNames)
 	}
-	slog.Info("loadAllNamespaces returned", "count", len(namespaceNames), "namespaces", namespaceNames)
+	slog.Info("loadAllNamespaces returned", "count", len(namespaceNames))
 }
 
 // loadAuxiliaryWorkloads queries deployments, statefulsets, jobs, cronjobs, nodes, and services/ingress concurrently.
@@ -759,25 +755,16 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 
 	// Calculate countsMap for dynamic sidebar badges
 	countsMap := map[string]int{
-		"deployments":          len(deployments),
-		"deploymentCount":      len(deployments),
-		"statefulsets":         len(statefulSets),
-		"statefulSetCount":     len(statefulSets),
-		"jobs":                 len(jobs),
-		"jobCount":             len(jobs),
-		"cronjobs":             len(cronJobs),
-		"cronJobCount":         len(cronJobs),
-		"nodes":                len(nodes),
-		"nodeCount":            len(nodes),
-		"services":             len(services),
-		"serviceCount":         len(services),
-		"ingresses":            len(ingresses),
-		"ingressCount":         len(ingresses),
-		"servicesIngress":      len(services) + len(ingresses),
-		"servicesIngressCount": len(services) + len(ingresses),
+		"deployments":  len(deployments),
+		"statefulsets": len(statefulSets),
+		"jobs":         len(jobs),
+		"cronjobs":     len(cronJobs),
+		"nodes":        len(nodes),
+		"services":     len(services),
+		"ingresses":    len(ingresses),
 	}
 
-	if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetCounts(countsMap) }) {
+	if b.cache.Generation() != cacheGen {
 		slog.Info("loadAuxiliaryWorkloads discarded: context changed while loading", "namespace", activeNamespace)
 		return
 	}
@@ -791,29 +778,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 // ============================================================================
 // DTO Mapping Helpers
 // ============================================================================
-
-// ClassifyEnvironment determines the tier for a context name.
-func ClassifyEnvironment(contextName string) string {
-	lower := strings.ToLower(strings.TrimSpace(contextName))
-	if lower == "" {
-		return "default"
-	}
-	if strings.Contains(lower, "prod") || strings.Contains(lower, "live") || strings.Contains(lower, "main") || strings.Contains(lower, "prd") {
-		if !strings.Contains(lower, "test") && !strings.Contains(lower, "dev") && !strings.Contains(lower, "stage") {
-			return "prod"
-		}
-	}
-	if strings.Contains(lower, "stage") || strings.Contains(lower, "staging") || strings.Contains(lower, "qa") {
-		return "staging"
-	}
-	if strings.Contains(lower, "local") || strings.Contains(lower, "kind") || strings.Contains(lower, "minikube") || strings.Contains(lower, "k3d") || strings.Contains(lower, "docker-desktop") {
-		return "local"
-	}
-	if strings.Contains(lower, "dev") || strings.Contains(lower, "test") {
-		return "dev"
-	}
-	return "default"
-}
 
 // MapPodToSummary converts a raw Kubernetes Pod into our PodSummary DTO.
 func MapPodToSummary(pod corev1.Pod) PodSummary {
@@ -889,12 +853,17 @@ func DeterminePodStatus(pod *corev1.Pod) string {
 	}
 
 	// 2. Check regular container statuses
-	hasRunning := false
+	// "Completed" only describes the pod when nothing else runs, waits or failed, so it is decided last
+	hasRunning, hasCompleted := false, false
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.State.Waiting != nil && cs.State.Waiting.Reason != "" {
 			return cs.State.Waiting.Reason
 		}
 		if cs.State.Terminated != nil {
+			if cs.State.Terminated.Reason == "Completed" {
+				hasCompleted = true
+				continue
+			}
 			if cs.State.Terminated.Reason != "" {
 				return cs.State.Terminated.Reason
 			}
@@ -902,9 +871,12 @@ func DeterminePodStatus(pod *corev1.Pod) string {
 				return fmt.Sprintf("ExitCode:%d", cs.State.Terminated.ExitCode)
 			}
 		}
-		if cs.State.Running != nil && cs.Ready {
+		if cs.State.Running != nil {
 			hasRunning = true
 		}
+	}
+	if hasCompleted && !hasRunning {
+		return "Completed"
 	}
 
 	if pod.Status.Reason != "" {
@@ -993,11 +965,20 @@ func MapStatefulSetToSummary(s appsv1.StatefulSet) StatefulSetSummary {
 
 // MapJobToSummary converts a batch/v1 Job to JobSummary.
 func MapJobToSummary(j batchv1.Job) JobSummary {
+	// Only the conditions say a job is over: the counters also move while it still runs or retries
 	status := "Running"
-	if j.Status.Succeeded > 0 {
-		status = "Completed"
-	} else if j.Status.Failed > 0 {
-		status = "Failed"
+	finishedAt := j.Status.CompletionTime
+	for _, c := range j.Status.Conditions {
+		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch c.Type {
+		case batchv1.JobComplete:
+			status = "Completed"
+		case batchv1.JobFailed:
+			status = "Failed"
+			finishedAt = &c.LastTransitionTime // failed jobs have no CompletionTime
+		}
 	}
 
 	completionsReq := int32(1)
@@ -1008,8 +989,8 @@ func MapJobToSummary(j batchv1.Job) JobSummary {
 
 	duration := "-"
 	if j.Status.StartTime != nil {
-		if j.Status.CompletionTime != nil {
-			d := j.Status.CompletionTime.Sub(j.Status.StartTime.Time).Round(time.Second)
+		if finishedAt != nil {
+			d := finishedAt.Sub(j.Status.StartTime.Time).Round(time.Second)
 			duration = d.String()
 		} else {
 			d := time.Since(j.Status.StartTime.Time).Round(time.Second)

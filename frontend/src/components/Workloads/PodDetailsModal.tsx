@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   X,
   Layers,
@@ -17,10 +17,12 @@ import { kubeApi } from "../../services/kubeApi";
 import {
   LiveContent,
   ResourceEventList,
+  useLiveResource,
   useResourceEvents,
   useResourceMetadata,
   useResourceYaml,
 } from "../Common/ResourceInspector";
+import { useCopy } from "../../hooks/useCopy";
 
 interface PodDetailsModalProps {
   pod: ipc.PodSummary | null;
@@ -38,32 +40,13 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
   const [activeTab, setActiveTab] = useState<
     "containers" | "metadata" | "resources" | "events" | "yaml"
   >(initialTab);
-  const [containers, setContainers] = useState<ipc.ContainerDetail[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy();
 
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
-
-  useEffect(() => {
-    if (isOpen && pod) {
-      setLoading(true);
-      kubeApi
-        .getContainerDetails(pod.namespace, pod.name)
-        .then((details) => {
-          setContainers(details);
-        })
-        .catch((err) => {
-          console.error("Failed to load container details:", err);
-        })
-        .finally(() => {
-          setLoading(false);
-        });
-    }
-  }, [isOpen, pod]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -78,17 +61,16 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
   const namespace = pod?.namespace ?? "";
   const name = pod?.name ?? "";
   const canLoad = isOpen && !!pod;
+  const loadContainers = useCallback(
+    () => kubeApi.getContainerDetails(namespace, name),
+    [namespace, name]
+  );
+  const containers = useLiveResource<ipc.ContainerDetail[]>(canLoad, loadContainers);
   const yaml = useResourceYaml(canLoad && activeTab === "yaml", "Pod", namespace, name);
   const metadata = useResourceMetadata(canLoad && activeTab === "metadata", "Pod", namespace, name);
   const events = useResourceEvents(canLoad && activeTab === "events", "Pod", namespace, name);
 
   if (!isOpen || !pod) return null;
-
-  const handleCopy = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1500);
-  };
 
   return (
     <div
@@ -141,7 +123,7 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
             }`}
           >
             <Box className="w-3.5 h-3.5" />
-            <span>Containers ({containers.length || pod.totalContainers})</span>
+            <span>Containers ({containers.data?.length || pod.totalContainers})</span>
           </button>
           <button
             type="button"
@@ -196,78 +178,72 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
         {/* Content Body */}
         <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs select-text font-sans">
           {activeTab === "containers" && (
-            <div className="space-y-3">
-              {loading ? (
-                <div className="py-8 text-center text-slate-500">
-                  Loading container specifications...
-                </div>
-              ) : containers.length === 0 ? (
-                <div className="py-8 text-center text-slate-500">
-                  No container specs available.
-                </div>
-              ) : (
-                containers.map((c) => (
-                  <div
-                    key={c.name}
-                    className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-2">
-                        <span
-                          className={`w-2 h-2 rounded-full ${c.ready ? "bg-emerald-400" : "bg-amber-400"}`}
-                        />
-                        <span className="font-mono font-semibold text-slate-200">
-                          {c.name}
-                        </span>
-                        {c.ready && (
-                          <span className="text-[10px] px-1.5 py-0.2 bg-emerald-950 text-emerald-400 rounded border border-emerald-800">
-                            Ready
+            <LiveContent state={containers} label="containers">
+              {(items) => (
+                <div className="space-y-3">
+                  {items.map((c) => (
+                    <div
+                      key={c.name}
+                      className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-2">
+                          <span
+                            className={`w-2 h-2 rounded-full ${c.ready ? "bg-emerald-400" : "bg-amber-400"}`}
+                          />
+                          <span className="font-mono font-semibold text-slate-200">
+                            {c.name}
                           </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-slate-400 font-mono">
-                        Restarts: {c.restartCount}
-                      </span>
-                    </div>
-
-                    <div>
-                      <span className="text-[10px] text-slate-500 uppercase tracking-wider block mb-0.5">
-                        Image Digest
-                      </span>
-                      <div className="flex items-center space-x-1.5 bg-slate-900 px-2 py-1 rounded border border-slate-800 font-mono text-[11px] text-slate-300">
-                        <span className="truncate flex-1">{c.image}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(c.image, `img-${c.name}`)}
-                          className="text-slate-500 hover:text-slate-300 p-0.5"
-                        >
-                          {copiedKey === `img-${c.name}` ? (
-                            <Check className="w-3 h-3 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3 h-3" />
+                          {c.ready && (
+                            <span className="text-[10px] px-1.5 py-0.2 bg-emerald-950 text-emerald-400 rounded border border-emerald-800">
+                              Ready
+                            </span>
                           )}
-                        </button>
+                        </div>
+                        <span className="text-[11px] text-slate-400 font-mono">
+                          Restarts: {c.restartCount}
+                        </span>
                       </div>
-                    </div>
 
-                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                      <div className="bg-slate-900/80 p-2 rounded border border-slate-800">
-                        <span className="text-slate-500 text-[10px] block">State</span>
-                        <span className="text-slate-200">
-                          {c.state?.status || "unknown"}
+                      <div>
+                        <span className="text-[10px] text-slate-500 uppercase tracking-wider block mb-0.5">
+                          Image Digest
                         </span>
+                        <div className="flex items-center space-x-1.5 bg-slate-900 px-2 py-1 rounded border border-slate-800 font-mono text-[11px] text-slate-300">
+                          <span className="truncate flex-1">{c.image}</span>
+                          <button
+                            type="button"
+                            onClick={() => copy(c.image, "", `img-${c.name}`)}
+                            className="text-slate-500 hover:text-slate-300 p-0.5"
+                          >
+                            {copiedItem === `img-${c.name}` ? (
+                              <Check className="w-3 h-3 text-emerald-400" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
                       </div>
-                      <div className="bg-slate-900/80 p-2 rounded border border-slate-800">
-                        <span className="text-slate-500 text-[10px] block">Ports</span>
-                        <span className="text-slate-200 break-words">
-                          {c.ports && c.ports.length > 0 ? c.ports.join(", ") : "None declared"}
-                        </span>
+
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                        <div className="bg-slate-900/80 p-2 rounded border border-slate-800">
+                          <span className="text-slate-500 text-[10px] block">State</span>
+                          <span className="text-slate-200">
+                            {c.state?.status || "unknown"}
+                          </span>
+                        </div>
+                        <div className="bg-slate-900/80 p-2 rounded border border-slate-800">
+                          <span className="text-slate-500 text-[10px] block">Ports</span>
+                          <span className="text-slate-200 break-words">
+                            {c.ports && c.ports.length > 0 ? c.ports.join(", ") : "None declared"}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))
+                  ))}
+                </div>
               )}
-            </div>
+            </LiveContent>
           )}
 
           {activeTab === "metadata" && (
@@ -370,10 +346,10 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
                 <div className="relative">
                   <button
                     type="button"
-                    onClick={() => handleCopy(content, "yaml")}
+                    onClick={() => copy(content, "", "yaml")}
                     className="absolute right-3 top-3 p-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors flex items-center space-x-1 text-[11px]"
                   >
-                    {copiedKey === "yaml" ? (
+                    {copiedItem === "yaml" ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-400" />
                         <span>Copied!</span>

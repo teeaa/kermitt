@@ -72,7 +72,7 @@ Open a shell in a container in a tab next to your logs. To copy files, browse th
 
 ## Themes
 
-Kermitt, Catppuccin Mocha, Tokyo Night, Nord, Dracula and a light mode. You can also change the log font, its size, the height of table rows, the columns and the buttons on each pod.
+Kermitt, Catppuccin Mocha, Tokyo Night, Nord, Dracula and a light mode. You can also change the contrast, the log font, its size, the height of table rows, the columns and the buttons on each pod.
 
 ![The same view in all six themes](assets/themes.png)
 

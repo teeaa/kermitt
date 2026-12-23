@@ -179,24 +179,17 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
   const fetchData = async () => {
     const seq = ++fetchSeqRef.current;
     setLoading(true);
-    try {
-      const [cmData, secData] = await Promise.all([
-        kubeApi.getConfigMaps(activeNamespace),
-        kubeApi.getSecrets(activeNamespace),
-      ]);
-      if (seq !== fetchSeqRef.current) return;
-      setConfigMapsList(Array.isArray(cmData) ? cmData : []);
-      setSecretsList(Array.isArray(secData) ? secData : []);
-      if (onCountsChange) {
-        onCountsChange();
-      }
-    } catch (err) {
-      if (seq !== fetchSeqRef.current) return;
-      console.error("[CONFIG-SECRETS] Failed to fetch data:", err);
-      reportApiError(err, "configmaps & secrets", activeNamespace);
-    } finally {
-      if (seq === fetchSeqRef.current) setLoading(false);
-    }
+    const [cmResult, secResult] = await Promise.allSettled([
+      kubeApi.getConfigMaps(activeNamespace),
+      kubeApi.getSecrets(activeNamespace),
+    ]);
+    if (seq !== fetchSeqRef.current) return;
+    setConfigMapsList((cmResult.status === "fulfilled" && cmResult.value) || []);
+    setSecretsList((secResult.status === "fulfilled" && secResult.value) || []);
+    if (cmResult.status === "rejected") reportApiError(cmResult.reason, "configmaps", activeNamespace);
+    if (secResult.status === "rejected") reportApiError(secResult.reason, "secrets", activeNamespace);
+    onCountsChange?.();
+    setLoading(false);
   };
 
   useEffect(() => {

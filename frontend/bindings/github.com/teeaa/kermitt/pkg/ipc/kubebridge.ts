@@ -215,11 +215,10 @@ export function GetInitialState(): $CancellablePromise<$models.InitialBootstrapS
 }
 
 /**
- * GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job.
- * GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job using the given context.
+ * GetJobLatestPod returns the newest pod of a Job, or of the newest run of a CronJob.
  */
-export function GetJobLatestPod($namespace: string, jobName: string): $CancellablePromise<$models.PodSummary | null> {
-    return $Call.ByID(1136212648, $namespace, jobName);
+export function GetJobLatestPod(kind: string, $namespace: string, name: string): $CancellablePromise<$models.PodSummary | null> {
+    return $Call.ByID(1136212648, kind, $namespace, name);
 }
 
 /**

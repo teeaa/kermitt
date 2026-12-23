@@ -39,7 +39,6 @@ import {
 import { playLogContainerGoneBeep } from "../../utils/sound";
 import { copyText } from "../../utils/clipboard";
 import { ProcessedLogLine, createProcessedLogLine } from "../../utils/logParser";
-import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
 import { LogToolbarExtras, logToolbarButtonClass } from "./LogToolbarExtras";
 import { AddStreamPopover } from "./AddStreamPopover";
@@ -111,7 +110,6 @@ export function DedicatedLogWindow() {
   const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
   const [searchInput, setSearchInput] = useState<string>("");
   const deferredQuery = useDeferredValue(searchInput);
-  const [workerFilteredIndices, setWorkerFilteredIndices] = useState<number[] | null>(null);
   const [activeMatchIndex, setActiveMatchIndex] = useState<number>(0);
 
   // Virtualized scroll tracking
@@ -257,6 +255,9 @@ export function DedicatedLogWindow() {
     []
   );
 
+  // Counts calls to stopAllStreams, so a stream that was still connecting can tell it is not wanted
+  const streamGenerationRef = useRef(0);
+
   // Start an independent backend stream and register it
   const startStreamForPod = useCallback(
     async (
@@ -264,9 +265,10 @@ export function DedicatedLogWindow() {
       targetPodName: string,
       targetContainerName: string,
       color: string,
-      isAborted?: () => boolean,
       range: LogTimeRange = "default"
     ): Promise<DedicatedStreamTarget | null> => {
+      const generation = streamGenerationRef.current;
+      const isStale = () => streamGenerationRef.current !== generation;
       const rangeOpt = getTimeRangeOption(range);
       try {
         const { streamId: createdId, unsubscribe } =
@@ -282,7 +284,7 @@ export function DedicatedLogWindow() {
               allLines: Boolean(rangeOpt.allLines),
             }),
             (payload: LogPayload) => {
-              if (isAborted?.()) return;
+              if (isStale()) return;
               const processed = buildProcessedLine(
                 payload,
                 payload.streamId,
@@ -294,7 +296,7 @@ export function DedicatedLogWindow() {
               incomingQueueRef.current.push(processed);
             },
             (reason, sid) => {
-              if (isAborted?.()) return;
+              if (isStale()) return;
               const wasManualStop = sid ? manualStopStreamIdsRef.current.has(sid) : false;
               if (sid && wasManualStop) {
                 manualStopStreamIdsRef.current.delete(sid);
@@ -315,7 +317,7 @@ export function DedicatedLogWindow() {
               });
             },
             (err, sid) => {
-              if (isAborted?.()) return;
+              if (isStale()) return;
               console.warn("[LOG-WIN] Stream error:", { streamId: sid, err });
               const errMsg =
                 err?.error || err?.message || String(err) || "Stream connection lost";
@@ -331,7 +333,7 @@ export function DedicatedLogWindow() {
             }
           );
 
-        if (isAborted?.()) {
+        if (isStale()) {
           unsubscribe();
           kubeApi.stopLogStream(createdId).catch(() => {});
           return null;
@@ -352,7 +354,7 @@ export function DedicatedLogWindow() {
           status: "live",
         };
       } catch (err: any) {
-        if (isAborted?.()) return null;
+        if (isStale()) return null;
         const errMsg =
           err?.message || String(err) || `Failed to start log stream for ${targetPodName}`;
         setStatus("error");
@@ -365,6 +367,7 @@ export function DedicatedLogWindow() {
 
   // Stop all active streams helper
   const stopAllStreams = useCallback(() => {
+    streamGenerationRef.current++;
     activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }, sid) => {
       manualStopStreamIdsRef.current.add(sid);
       try {
@@ -440,8 +443,6 @@ export function DedicatedLogWindow() {
 
   // Initialize initial pod stream on mount and clean up on unmount / window close
   useEffect(() => {
-    let aborted = false;
-
     async function init() {
       if (!podName || podName === "unknown-pod") {
         setStatus("error");
@@ -455,11 +456,10 @@ export function DedicatedLogWindow() {
         namespace,
         podName,
         initialContainer,
-        getDeterministicColor(podName),
-        () => aborted
+        getDeterministicColor(podName)
       );
 
-      if (!aborted && stream) {
+      if (stream) {
         setActiveStreams([stream]);
         setStatus("live");
       }
@@ -473,7 +473,6 @@ export function DedicatedLogWindow() {
     window.addEventListener("beforeunload", handleBeforeUnload);
 
     return () => {
-      aborted = true;
       window.removeEventListener("beforeunload", handleBeforeUnload);
       stopAllStreams();
     };
@@ -564,39 +563,11 @@ export function DedicatedLogWindow() {
     );
   }, []);
 
-  // Web Worker off-thread filtering for buffers >= 2,000 lines
-  useEffect(() => {
-    const q = deferredQuery.trim().toLowerCase();
-    if (!q || !isSearchOpen) {
-      setWorkerFilteredIndices(null);
-      return;
-    }
-
-    if (lines.length >= 2000) {
-      let subscribed = true;
-      const lowerLines = lines.map((l) => l.lower);
-      logFilterWorkerClient.filter(q, lowerLines).then((indices) => {
-        if (subscribed) {
-          setWorkerFilteredIndices(indices);
-        }
-      });
-      return () => {
-        subscribed = false;
-      };
-    } else {
-      setWorkerFilteredIndices(null);
-    }
-  }, [deferredQuery, isSearchOpen, lines]);
-
   // Filtered indices for search query
   const filteredIndices = useMemo<number[] | null>(() => {
     if (!isSearchOpen) return null;
     const q = deferredQuery.trim().toLowerCase();
     if (!q) return null;
-
-    if (lines.length >= 2000) {
-      return workerFilteredIndices;
-    }
 
     const matches: number[] = [];
     for (let i = 0; i < lines.length; i++) {
@@ -605,7 +576,7 @@ export function DedicatedLogWindow() {
       }
     }
     return matches;
-  }, [lines, isSearchOpen, deferredQuery, workerFilteredIndices]);
+  }, [lines, isSearchOpen, deferredQuery]);
 
   // Visible lines after search, hidden pods, and compiled include/exclude filter rules
   const visibleLines = useMemo<ProcessedLogLine[]>(() => {
@@ -675,7 +646,6 @@ export function DedicatedLogWindow() {
             s.podName,
             s.containerName,
             s.color,
-            undefined,
             nextRange
           )
         )
@@ -909,7 +879,6 @@ export function DedicatedLogWindow() {
   const handleCloseSearch = useCallback(() => {
     setIsSearchOpen(false);
     setSearchInput("");
-    setWorkerFilteredIndices(null);
     setActiveMatchIndex(0);
   }, []);
 

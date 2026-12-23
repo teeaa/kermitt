@@ -27,3 +27,14 @@ it("ignores a slow response for the previous namespace", async () => {
   expect(screen.getByText("new-config")).toBeTruthy();
   expect(screen.queryByText("old-config")).toBeNull();
 });
+
+it("still lists ConfigMaps when Secrets are forbidden", async () => {
+  vi.mocked(kubeApi.getSecrets).mockRejectedValue({ code: "FORBIDDEN", message: "forbidden" });
+  vi.mocked(kubeApi.getConfigMaps).mockResolvedValue([
+    { name: "app-config", namespace: "shop", keysCount: 1 } as ipc.ConfigMapSummary,
+  ]);
+
+  render(<ConfigMapsSecretsView activeNamespace="shop" onToast={() => {}} />);
+
+  expect(await screen.findByText("app-config")).toBeTruthy();
+});

@@ -236,11 +236,6 @@ export interface KubeContext {
     "userName": string;
     "isActive": boolean;
     "namespace"?: string;
-
-    /**
-     * "prod", "staging", "dev", "local", "default"
-     */
-    "environment"?: string;
 }
 
 /**

@@ -42,7 +42,6 @@ type WorkloadCache struct {
 	ingresses           map[string][]IngressSummary
 	namespaces          []Namespace
 	namespacesUpdatedAt time.Time
-	counts              map[string]int
 }
 
 // NewWorkloadCache initializes a clean WorkloadCache instance.
@@ -56,7 +55,6 @@ func NewWorkloadCache() *WorkloadCache {
 		cronJobs:     make(map[string][]CronJobSummary),
 		services:     make(map[string][]ServiceSummary),
 		ingresses:    make(map[string][]IngressSummary),
-		counts:       make(map[string]int),
 	}
 }
 
@@ -78,10 +76,10 @@ func (c *WorkloadCache) Clear() {
 	c.ingresses = make(map[string][]IngressSummary)
 	c.namespaces = nil
 	c.namespacesUpdatedAt = time.Time{}
-	c.counts = make(map[string]int)
 }
 
-// InvalidateWorkloads drops cached workload lists after a mutation so the next read is live.
+// InvalidateWorkloads expires every cached list except namespaces after a mutation so the
+// next read is live.
 func (c *WorkloadCache) InvalidateWorkloads() {
 	if c == nil {
 		return
@@ -204,12 +202,13 @@ func (c *WorkloadCache) SetNodes(items []NodeSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.nodes = items
+	c.workloadsUpdatedAt["nodes"] = time.Now()
 }
 
 func (c *WorkloadCache) GetNodes() ([]NodeSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.nodes == nil {
+	if c.nodes == nil || !c.isFreshLocked("nodes") {
 		return nil, false
 	}
 	return c.nodes, true
@@ -219,26 +218,34 @@ func (c *WorkloadCache) SetServices(ns string, items []ServiceSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.services[ns] = items
+	c.workloadsUpdatedAt["services/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetServices(ns string) ([]ServiceSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.services[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("services/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 func (c *WorkloadCache) SetIngresses(ns string, items []IngressSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ingresses[ns] = items
+	c.workloadsUpdatedAt["ingresses/"+ns] = time.Now()
 }
 
 func (c *WorkloadCache) GetIngresses(ns string) ([]IngressSummary, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	items, ok := c.ingresses[ns]
-	return items, ok
+	if !ok || !c.isFreshLocked("ingresses/"+ns) {
+		return nil, false
+	}
+	return items, true
 }
 
 const (
@@ -272,25 +279,6 @@ func (c *WorkloadCache) GetNamespaces() ([]Namespace, bool) {
 		return nil, false
 	}
 	return c.namespaces, true
-}
-
-func (c *WorkloadCache) SetCounts(counts map[string]int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.counts = counts
-}
-
-func (c *WorkloadCache) GetCounts() (map[string]int, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if len(c.counts) == 0 {
-		return nil, false
-	}
-	res := make(map[string]int, len(c.counts))
-	for k, v := range c.counts {
-		res[k] = v
-	}
-	return res, true
 }
 
 // ============================================================================
@@ -328,11 +316,6 @@ func NewBootstrapper(
 		informers: informers,
 		cache:     cache,
 	}
-}
-
-// GetCache returns the attached WorkloadCache.
-func (b *Bootstrapper) GetCache() *WorkloadCache {
-	return b.cache
 }
 
 // GetInitialState executes the Phase 1 Critical Path and triggers Phase 2 warm-up.
@@ -506,14 +489,12 @@ func (b *Bootstrapper) loadAllContexts(activeContext string) {
 		if ns == "" {
 			ns = "default"
 		}
-		env := ClassifyEnvironment(name)
 		contexts = append(contexts, KubeContext{
 			Name:        name,
 			ClusterName: ctxEntry.Cluster,
 			UserName:    ctxEntry.AuthInfo,
 			IsActive:    name == activeContext,
 			Namespace:   ns,
-			Environment: env,
 		})
 	}
 
@@ -759,25 +740,16 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 
 	// Calculate countsMap for dynamic sidebar badges
 	countsMap := map[string]int{
-		"deployments":          len(deployments),
-		"deploymentCount":      len(deployments),
-		"statefulsets":         len(statefulSets),
-		"statefulSetCount":     len(statefulSets),
-		"jobs":                 len(jobs),
-		"jobCount":             len(jobs),
-		"cronjobs":             len(cronJobs),
-		"cronJobCount":         len(cronJobs),
-		"nodes":                len(nodes),
-		"nodeCount":            len(nodes),
-		"services":             len(services),
-		"serviceCount":         len(services),
-		"ingresses":            len(ingresses),
-		"ingressCount":         len(ingresses),
-		"servicesIngress":      len(services) + len(ingresses),
-		"servicesIngressCount": len(services) + len(ingresses),
+		"deployments":  len(deployments),
+		"statefulsets": len(statefulSets),
+		"jobs":         len(jobs),
+		"cronjobs":     len(cronJobs),
+		"nodes":        len(nodes),
+		"services":     len(services),
+		"ingresses":    len(ingresses),
 	}
 
-	if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetCounts(countsMap) }) {
+	if b.cache.Generation() != cacheGen {
 		slog.Info("loadAuxiliaryWorkloads discarded: context changed while loading", "namespace", activeNamespace)
 		return
 	}
@@ -791,29 +763,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 // ============================================================================
 // DTO Mapping Helpers
 // ============================================================================
-
-// ClassifyEnvironment determines the tier for a context name.
-func ClassifyEnvironment(contextName string) string {
-	lower := strings.ToLower(strings.TrimSpace(contextName))
-	if lower == "" {
-		return "default"
-	}
-	if strings.Contains(lower, "prod") || strings.Contains(lower, "live") || strings.Contains(lower, "main") || strings.Contains(lower, "prd") {
-		if !strings.Contains(lower, "test") && !strings.Contains(lower, "dev") && !strings.Contains(lower, "stage") {
-			return "prod"
-		}
-	}
-	if strings.Contains(lower, "stage") || strings.Contains(lower, "staging") || strings.Contains(lower, "qa") {
-		return "staging"
-	}
-	if strings.Contains(lower, "local") || strings.Contains(lower, "kind") || strings.Contains(lower, "minikube") || strings.Contains(lower, "k3d") || strings.Contains(lower, "docker-desktop") {
-		return "local"
-	}
-	if strings.Contains(lower, "dev") || strings.Contains(lower, "test") {
-		return "dev"
-	}
-	return "default"
-}
 
 // MapPodToSummary converts a raw Kubernetes Pod into our PodSummary DTO.
 func MapPodToSummary(pod corev1.Pod) PodSummary {

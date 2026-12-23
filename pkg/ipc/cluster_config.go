@@ -9,6 +9,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // ============================================================================
@@ -33,15 +34,10 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 
 	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetNodes: client manager is nil")
-		slog.Info("GetNodes returned", "count", 0, "nodes", []string{})
-		return make([]NodeSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetNodes failed: unable to acquire clientset", "error", err)
-		return make([]NodeSummary, 0), nil
+		return make([]NodeSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -97,15 +93,10 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 
 	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetServices: client manager is nil")
-		slog.Info("GetServices returned", "namespace", ns, "count", 0, "services", []string{})
-		return make([]ServiceSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetServices failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]ServiceSummary, 0), nil
+		return make([]ServiceSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -157,15 +148,10 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 
 	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetIngresses: client manager is nil")
-		slog.Info("GetIngresses returned", "namespace", ns, "count", 0, "ingresses", []string{})
-		return make([]IngressSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetIngresses failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]IngressSummary, 0), nil
+		return make([]IngressSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -209,15 +195,10 @@ func (b *KubeBridge) GetConfigMaps(namespace string) ([]ConfigMapSummary, error)
 	slog.Info("GetConfigMaps called", "namespace", ns)
 
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetConfigMaps: client manager is nil")
-		slog.Info("GetConfigMaps returned", "namespace", ns, "count", 0, "configmaps", []string{})
-		return make([]ConfigMapSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetConfigMaps failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]ConfigMapSummary, 0), nil
+		return make([]ConfigMapSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -261,15 +242,10 @@ func (b *KubeBridge) GetSecrets(namespace string) ([]SecretSummary, error) {
 	slog.Info("GetSecrets called", "namespace", ns)
 
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetSecrets: client manager is nil")
-		slog.Info("GetSecrets returned", "namespace", ns, "count", 0, "secrets", []string{})
-		return make([]SecretSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetSecrets failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]SecretSummary, 0), nil
+		return make([]SecretSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -313,27 +289,6 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 
 	slog.Info("GetClusterConfigCounts called", "namespace", ns)
 
-	if b.workloadCache != nil {
-		if cMap, ok := b.workloadCache.GetCounts(); ok {
-			nodeC := cMap["nodeCount"]
-			svcC := cMap["serviceCount"]
-			ingC := cMap["ingressCount"]
-			cmC := cMap["configMapCount"]
-			secC := cMap["secretCount"]
-			if nodeC > 0 || svcC > 0 || ingC > 0 || cmC > 0 || secC > 0 {
-				counts := ClusterConfigCounts{
-					NodeCount:      nodeC,
-					ServiceCount:   svcC,
-					IngressCount:   ingC,
-					ConfigMapCount: cmC,
-					SecretCount:    secC,
-				}
-				slog.Info("GetClusterConfigCounts returned", "namespace", ns, "counts", counts, "cached", true)
-				return counts, nil
-			}
-		}
-	}
-
 	ctx := b.getContext()
 	var counts ClusterConfigCounts
 	if b.clientManager == nil {
@@ -350,6 +305,8 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	timeoutCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
+	// Badges only need totals, so fetch one item and let the server count the rest
+	firstOnly := metav1.ListOptions{Limit: 1}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 
@@ -357,9 +314,9 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if list, err := clientset.CoreV1().Nodes().List(timeoutCtx, metav1.ListOptions{}); err == nil {
+		if list, err := clientset.CoreV1().Nodes().List(timeoutCtx, firstOnly); err == nil {
 			mu.Lock()
-			counts.NodeCount = len(list.Items)
+			counts.NodeCount = totalItems(len(list.Items), list.RemainingItemCount)
 			mu.Unlock()
 		}
 	}()
@@ -368,9 +325,9 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if list, err := clientset.CoreV1().Services(ns).List(timeoutCtx, metav1.ListOptions{}); err == nil {
+		if list, err := clientset.CoreV1().Services(ns).List(timeoutCtx, firstOnly); err == nil {
 			mu.Lock()
-			counts.ServiceCount = len(list.Items)
+			counts.ServiceCount = totalItems(len(list.Items), list.RemainingItemCount)
 			mu.Unlock()
 		}
 	}()
@@ -379,9 +336,9 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if list, err := clientset.NetworkingV1().Ingresses(ns).List(timeoutCtx, metav1.ListOptions{}); err == nil {
+		if list, err := clientset.NetworkingV1().Ingresses(ns).List(timeoutCtx, firstOnly); err == nil {
 			mu.Lock()
-			counts.IngressCount = len(list.Items)
+			counts.IngressCount = totalItems(len(list.Items), list.RemainingItemCount)
 			mu.Unlock()
 		}
 	}()
@@ -390,9 +347,9 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if list, err := clientset.CoreV1().ConfigMaps(ns).List(timeoutCtx, metav1.ListOptions{}); err == nil {
+		if list, err := clientset.CoreV1().ConfigMaps(ns).List(timeoutCtx, firstOnly); err == nil {
 			mu.Lock()
-			counts.ConfigMapCount = len(list.Items)
+			counts.ConfigMapCount = totalItems(len(list.Items), list.RemainingItemCount)
 			mu.Unlock()
 		}
 	}()
@@ -401,9 +358,9 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		if list, err := clientset.CoreV1().Secrets(ns).List(timeoutCtx, metav1.ListOptions{}); err == nil {
+		if list, err := clientset.CoreV1().Secrets(ns).List(timeoutCtx, firstOnly); err == nil {
 			mu.Lock()
-			counts.SecretCount = len(list.Items)
+			counts.SecretCount = totalItems(len(list.Items), list.RemainingItemCount)
 			mu.Unlock()
 		}
 	}()
@@ -411,6 +368,14 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	wg.Wait()
 	slog.Info("GetClusterConfigCounts returned", "namespace", ns, "counts", counts)
 	return counts, nil
+}
+
+// totalItems adds the items the server left out of a limited list.
+func totalItems(returned int, remaining *int64) int {
+	if remaining == nil {
+		return returned
+	}
+	return returned + int(*remaining)
 }
 
 // ============================================================================
@@ -422,11 +387,7 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 func (b *KubeBridge) GetConfigMapData(namespace, name string) (map[string]string, error) {
 	slog.Info("GetConfigMapData called", "namespace", namespace, "name", name)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("GetConfigMapData failed: client manager not initialized", "namespace", namespace, "name", name)
-		return nil, NewAppError(ErrCodeInternalError, "Client manager not initialized", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetConfigMapData failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
 		return nil, err
@@ -438,7 +399,7 @@ func (b *KubeBridge) GetConfigMapData(namespace, name string) (map[string]string
 	cm, err := clientset.CoreV1().ConfigMaps(namespace).Get(timeoutCtx, name, metav1.GetOptions{})
 	if err != nil {
 		slog.Error("GetConfigMapData failed: get configmap failed", "namespace", namespace, "name", name, "error", err)
-		return nil, err
+		return nil, resourceError(err, "load", "ConfigMap", namespace, name)
 	}
 
 	res := make(map[string]string)
@@ -457,11 +418,7 @@ func (b *KubeBridge) GetConfigMapData(namespace, name string) (map[string]string
 func (b *KubeBridge) GetSecretData(namespace, name string) (map[string]string, error) {
 	slog.Info("GetSecretData called", "namespace", namespace, "name", name)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("GetSecretData failed: client manager not initialized", "namespace", namespace, "name", name)
-		return nil, NewAppError(ErrCodeInternalError, "Client manager not initialized", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetSecretData failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
 		return nil, err
@@ -473,7 +430,7 @@ func (b *KubeBridge) GetSecretData(namespace, name string) (map[string]string, e
 	sec, err := clientset.CoreV1().Secrets(namespace).Get(timeoutCtx, name, metav1.GetOptions{})
 	if err != nil {
 		slog.Error("GetSecretData failed: get secret failed", "namespace", namespace, "name", name, "error", err)
-		return nil, err
+		return nil, resourceError(err, "load", "Secret", namespace, name)
 	}
 
 	res := make(map[string]string)
@@ -487,45 +444,15 @@ func (b *KubeBridge) GetSecretData(namespace, name string) (map[string]string, e
 // DeleteConfigMap deletes a configmap by name.
 // DeleteConfigMap executes CoreV1().ConfigMaps().Delete().
 func (b *KubeBridge) DeleteConfigMap(contextName, namespace, name string) error {
-	slog.Info("DeleteConfigMap called", "context", contextName, "namespace", namespace, "name", name)
-	ctx := b.getContext()
-	clientset, err := b.clientsetForMutation(contextName)
-	if err != nil {
-		slog.Error("DeleteConfigMap failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
-		return err
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	err = clientset.CoreV1().ConfigMaps(namespace).Delete(timeoutCtx, name, metav1.DeleteOptions{})
-	if err != nil {
-		slog.Error("DeleteConfigMap failed", "namespace", namespace, "name", name, "error", err)
-		return err
-	}
-	slog.Info("DeleteConfigMap returned", "namespace", namespace, "name", name)
-	return nil
+	return b.mutateWorkload(contextName, "delete", "ConfigMap", namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
+		return cs.CoreV1().ConfigMaps(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
 }
 
 // DeleteSecret deletes a secret by name.
 // DeleteSecret executes CoreV1().Secrets().Delete().
 func (b *KubeBridge) DeleteSecret(contextName, namespace, name string) error {
-	slog.Info("DeleteSecret called", "context", contextName, "namespace", namespace, "name", name)
-	ctx := b.getContext()
-	clientset, err := b.clientsetForMutation(contextName)
-	if err != nil {
-		slog.Error("DeleteSecret failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
-		return err
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	err = clientset.CoreV1().Secrets(namespace).Delete(timeoutCtx, name, metav1.DeleteOptions{})
-	if err != nil {
-		slog.Error("DeleteSecret failed", "namespace", namespace, "name", name, "error", err)
-		return err
-	}
-	slog.Info("DeleteSecret returned", "namespace", namespace, "name", name)
-	return nil
+	return b.mutateWorkload(contextName, "delete", "Secret", namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
+		return cs.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	})
 }

@@ -34,15 +34,10 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 
 	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetDeployments: client manager is nil")
-		slog.Info("GetDeployments returned", "namespace", ns, "count", 0, "deployments", []string{})
-		return make([]DeploymentSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetDeployments failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]DeploymentSummary, 0), nil
+		return make([]DeploymentSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -94,15 +89,10 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 
 	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetStatefulSets: client manager is nil")
-		slog.Info("GetStatefulSets returned", "namespace", ns, "count", 0, "statefulsets", []string{})
-		return make([]StatefulSetSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetStatefulSets failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]StatefulSetSummary, 0), nil
+		return make([]StatefulSetSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -154,15 +144,10 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 
 	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetJobs: client manager is nil")
-		slog.Info("GetJobs returned", "namespace", ns, "count", 0, "jobs", []string{})
-		return make([]JobSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetJobs failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]JobSummary, 0), nil
+		return make([]JobSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -214,15 +199,10 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 
 	cacheGen := b.workloadCache.Generation()
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetCronJobs: client manager is nil")
-		slog.Info("GetCronJobs returned", "namespace", ns, "count", 0, "cronjobs", []string{})
-		return make([]CronJobSummary, 0), nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetCronJobs failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return make([]CronJobSummary, 0), nil
+		return make([]CronJobSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

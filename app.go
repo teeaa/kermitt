@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"runtime"
@@ -18,7 +17,6 @@ import (
 
 // App struct
 type App struct {
-	ctx            context.Context
 	kubeBridge     *ipc.KubeBridge
 	clientManager  *kube.ClientManager
 	notifier       *notifications.NotificationService
@@ -87,25 +85,6 @@ func (a *App) SetKubeBridge(bridge *ipc.KubeBridge) {
 //wails:ignore
 func (a *App) SetNotificationService(ns *notifications.NotificationService) {
 	a.notifier = ns
-}
-
-// ServiceStartup implements application.ServiceStartup lifecycle in Wails v3.
-func (a *App) ServiceStartup(ctx context.Context, options application.ServiceOptions) error {
-	a.ctx = ctx
-	return nil
-}
-
-// GetInitialState delegates to KubeBridge.GetInitialState.
-func (a *App) GetInitialState() (*ipc.InitialBootstrapState, error) {
-	if a.kubeBridge != nil {
-		return a.kubeBridge.GetInitialState()
-	}
-	return nil, fmt.Errorf("kube bridge not initialized")
-}
-
-// Greet returns a greeting for the given name
-func (a *App) Greet(name string) string {
-	return fmt.Sprintf("Hello %s, It's show time!", name)
 }
 
 // CopyToClipboard copies text to the system clipboard using Wails v3 application clipboard.
@@ -204,13 +183,4 @@ func (a *App) SendNotification(title, message string, playSound bool) error {
 		})
 	}
 	return fmt.Errorf("notification service not initialized")
-}
-
-// PlayNotificationSound emits an audio trigger event to the UI and plays sound.
-func (a *App) PlayNotificationSound() error {
-	app := application.Get()
-	if app != nil {
-		app.Event.Emit("app:play-notification-sound", nil)
-	}
-	return nil
 }

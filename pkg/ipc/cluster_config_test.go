@@ -1,7 +1,12 @@
 package ipc
 
 import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
 )
@@ -9,49 +14,23 @@ import (
 func TestKubeBridge_ClusterConfig_NilClientManager(t *testing.T) {
 	bridge := NewKubeBridge(nil)
 
-	// 1. GetNodes
-	nodes, err := bridge.GetNodes()
-	if err != nil {
-		t.Fatalf("expected nil error for nil client manager, got %v", err)
+	// Lists report the missing connection instead of looking empty
+	lists := map[string]func() error{
+		"nodes":        func() error { _, err := bridge.GetNodes(); return err },
+		"services":     func() error { _, err := bridge.GetServices("default"); return err },
+		"ingresses":    func() error { _, err := bridge.GetIngresses("default"); return err },
+		"configmaps":   func() error { _, err := bridge.GetConfigMaps("default"); return err },
+		"secrets":      func() error { _, err := bridge.GetSecrets("default"); return err },
+		"deployments":  func() error { _, err := bridge.GetDeployments("default"); return err },
+		"statefulsets": func() error { _, err := bridge.GetStatefulSets("default"); return err },
+		"jobs":         func() error { _, err := bridge.GetJobs("default"); return err },
+		"cronjobs":     func() error { _, err := bridge.GetCronJobs("default"); return err },
+		"containers":   func() error { _, err := bridge.GetContainerDetails("default", "pod"); return err },
 	}
-	if len(nodes) != 0 {
-		t.Errorf("expected 0 nodes, got %d", len(nodes))
-	}
-
-	// 2. GetServices
-	svcs, err := bridge.GetServices("default")
-	if err != nil {
-		t.Fatalf("expected nil error for nil client manager, got %v", err)
-	}
-	if len(svcs) != 0 {
-		t.Errorf("expected 0 services, got %d", len(svcs))
-	}
-
-	// 3. GetIngresses
-	ings, err := bridge.GetIngresses("default")
-	if err != nil {
-		t.Fatalf("expected nil error for nil client manager, got %v", err)
-	}
-	if len(ings) != 0 {
-		t.Errorf("expected 0 ingresses, got %d", len(ings))
-	}
-
-	// 4. GetConfigMaps
-	cms, err := bridge.GetConfigMaps("default")
-	if err != nil {
-		t.Fatalf("expected nil error for nil client manager, got %v", err)
-	}
-	if len(cms) != 0 {
-		t.Errorf("expected 0 configmaps, got %d", len(cms))
-	}
-
-	// 5. GetSecrets
-	secs, err := bridge.GetSecrets("default")
-	if err != nil {
-		t.Fatalf("expected nil error for nil client manager, got %v", err)
-	}
-	if len(secs) != 0 {
-		t.Errorf("expected 0 secrets, got %d", len(secs))
+	for name, list := range lists {
+		if appErr, ok := errors.AsType[*AppError](list()); !ok || appErr.Code != ErrCodeConnectionRefused {
+			t.Errorf("%s: expected a connection error, got %v", name, appErr)
+		}
 	}
 
 	// 6. Counts
@@ -114,5 +93,72 @@ func TestKubeBridge_ClusterConfig_WithClientManager(t *testing.T) {
 	_, err = bridge.GetResourceYAML("unsupported-kind", "default", "item")
 	if err == nil {
 		t.Fatal("expected error for unsupported kind")
+	}
+}
+
+func TestPodErrors_KeepTheirCause(t *testing.T) {
+	status := func(code int, reason string) *KubeBridge {
+		api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+			io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"`+reason+`"}`)
+		})
+		return newBridgeFor(t, apiContext{"a", api})
+	}
+	forbidden, missing := status(http.StatusForbidden, "Forbidden"), status(http.StatusNotFound, "NotFound")
+
+	calls := map[string]func(b *KubeBridge) error{
+		"details":   func(b *KubeBridge) error { _, err := b.GetContainerDetails("shop", "p"); return err },
+		"delete":    func(b *KubeBridge) error { return b.DeletePod("a", "shop", "p", nil) },
+		"restart":   func(b *KubeBridge) error { return b.RestartPod("a", "shop", "p") },
+		"job pod":   func(b *KubeBridge) error { _, err := b.GetJobLatestPod("Job", "shop", "j"); return err },
+		"cron pod":  func(b *KubeBridge) error { _, err := b.GetJobLatestPod("CronJob", "shop", "c"); return err },
+		"ctrl pods": func(b *KubeBridge) error { _, err := b.GetControllerPods("shop", "Deployment", "d"); return err },
+		"configmap": func(b *KubeBridge) error { _, err := b.GetConfigMapData("shop", "c"); return err },
+		"secret":    func(b *KubeBridge) error { return b.DeleteSecret("a", "shop", "s") },
+	}
+	for name, call := range calls {
+		if appErr, ok := errors.AsType[*AppError](call(forbidden)); !ok || appErr.Code != ErrCodeForbidden {
+			t.Errorf("%s: expected FORBIDDEN, got %v", name, appErr)
+		}
+	}
+	if appErr, ok := errors.AsType[*AppError](calls["details"](missing)); !ok || appErr.Code != ErrCodePodNotFound {
+		t.Errorf("expected POD_NOT_FOUND for a missing pod, got %v", appErr)
+	}
+}
+
+func TestGetClusterConfigCounts_PerNamespaceAndLive(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		remaining := "" // "shop" has one item of everything
+		if !strings.Contains(r.URL.Path, "/namespaces/shop/") {
+			remaining = `"remainingItemCount":4` // everywhere else has five
+		}
+		io.WriteString(w, `{"metadata":{`+remaining+`},"items":[{"metadata":{"name":"x"}}]}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+
+	for ns, want := range map[string]ClusterConfigCounts{
+		"all":  {NodeCount: 5, ServiceCount: 5, IngressCount: 5, ConfigMapCount: 5, SecretCount: 5},
+		"shop": {NodeCount: 5, ServiceCount: 1, IngressCount: 1, ConfigMapCount: 1, SecretCount: 1},
+	} {
+		if got, err := b.GetClusterConfigCounts(ns); err != nil || got != want {
+			t.Errorf("%s: got %+v, %v; want %+v", ns, got, err, want)
+		}
+	}
+}
+
+func TestWorkloadCache_ClusterListsExpire(t *testing.T) {
+	c := NewWorkloadCache()
+	c.SetNodes([]NodeSummary{{Name: "n"}})
+	c.SetServices("shop", []ServiceSummary{{Name: "s"}})
+	c.SetIngresses("shop", []IngressSummary{{Name: "i"}})
+	for key := range c.workloadsUpdatedAt {
+		c.workloadsUpdatedAt[key] = time.Now().Add(-workloadCacheTTL - time.Second)
+	}
+
+	_, nodes := c.GetNodes()
+	_, services := c.GetServices("shop")
+	_, ingresses := c.GetIngresses("shop")
+	if nodes || services || ingresses {
+		t.Errorf("expected expired lists to miss: nodes=%v services=%v ingresses=%v", nodes, services, ingresses)
 	}
 }

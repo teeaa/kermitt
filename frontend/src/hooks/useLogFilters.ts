@@ -340,32 +340,6 @@ export function matchesCompiledFilters(
   return true;
 }
 
-/**
- * Backwards-compatible substring filter check.
- */
-export function matchesLogFilterRules(
-  lowerText: string,
-  excludes: string[],
-  includes: string[]
-): boolean {
-  for (let i = 0; i < excludes.length; i++) {
-    if (lowerText.includes(excludes[i])) {
-      return false;
-    }
-  }
-  if (includes.length > 0) {
-    let matched = false;
-    for (let i = 0; i < includes.length; i++) {
-      if (lowerText.includes(includes[i])) {
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) return false;
-  }
-  return true;
-}
-
 export function applyLogFilters(
   logs: LogPayload[],
   rules: LogFilterRule[]

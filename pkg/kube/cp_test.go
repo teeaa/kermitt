@@ -97,11 +97,19 @@ lrwxrwxrwx 1 root root   11 Dec 16 09:00 latest.log -> logs/a.log
 // newExecServer serves the pod exec endpoint by handing each command to run, which returns its exit code.
 func newExecServer(t *testing.T, run func(cmd []string, stdout, stderr io.Writer) int) (kubernetes.Interface, *rest.Config) {
 	t.Helper()
+	return newExecStreamServer(t, 3, func(cmd []string, streams map[string]httpstream.Stream) int { // error, stdout and stderr
+		return run(cmd, streams[corev1.StreamTypeStdout], streams[corev1.StreamTypeStderr])
+	})
+}
+
+// newExecStreamServer is newExecServer for commands that need other streams than stdout and stderr.
+func newExecStreamServer(t *testing.T, streamCount int, run func(cmd []string, streams map[string]httpstream.Stream) int) (kubernetes.Interface, *rest.Config) {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := httpstream.Handshake(r, w, []string{"v4.channel.k8s.io"}); err != nil {
 			return
 		}
-		incoming := make(chan httpstream.Stream, 3)
+		incoming := make(chan httpstream.Stream, streamCount)
 		conn := spdy.NewResponseUpgrader().UpgradeResponse(w, r, func(s httpstream.Stream, _ <-chan struct{}) error {
 			incoming <- s
 			return nil
@@ -111,7 +119,7 @@ func newExecServer(t *testing.T, run func(cmd []string, stdout, stderr io.Writer
 		}
 		defer conn.Close()
 		streams := map[string]httpstream.Stream{}
-		for range 3 { // error, stdout and stderr
+		for range streamCount {
 			select {
 			case s := <-incoming:
 				streams[s.Headers().Get(corev1.StreamType)] = s
@@ -120,7 +128,7 @@ func newExecServer(t *testing.T, run func(cmd []string, stdout, stderr io.Writer
 			}
 		}
 		status := metav1.Status{Status: metav1.StatusSuccess}
-		if code := run(r.URL.Query()["command"], streams[corev1.StreamTypeStdout], streams[corev1.StreamTypeStderr]); code != 0 {
+		if code := run(r.URL.Query()["command"], streams); code != 0 {
 			status = metav1.Status{
 				Status: metav1.StatusFailure,
 				Reason: "NonZeroExitCode",

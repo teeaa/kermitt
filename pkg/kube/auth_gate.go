@@ -95,14 +95,6 @@ func (g *AuthGate) IsFocused() bool {
 	return g.focused
 }
 
-// ShouldPausePolling reports whether background polling (such as InformerManager)
-// should currently be paused to avoid triggering redundant auth attempts.
-func (g *AuthGate) ShouldPausePolling() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.shouldPauseLocked()
-}
-
 func (g *AuthGate) shouldPauseLocked() bool {
 	if g.systemAsleep || g.screenAsleep {
 		return true
@@ -303,11 +295,6 @@ func (g *AuthGate) Reset() {
 	if pauseCb != nil && prevPaused != newPaused {
 		pauseCb(newPaused)
 	}
-}
-
-// IsAuthBlockedError reports whether err is ErrAuthInProgress or ErrAuthPaused.
-func IsAuthBlockedError(err error) bool {
-	return errors.Is(err, ErrAuthInProgress) || errors.Is(err, ErrAuthPaused)
 }
 
 // authGateRoundTripper wraps an http.RoundTripper to prevent requests from running

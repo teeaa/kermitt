@@ -312,7 +312,6 @@ func (b *KubeBridge) GetContexts() ([]KubeContext, error) {
 			UserName:    ctxEntry.AuthInfo,
 			IsActive:    name == activeCtx,
 			Namespace:   ns,
-			Environment: ClassifyEnvironment(name),
 		})
 	}
 
@@ -689,16 +688,10 @@ func determinePodStatus(pod *corev1.Pod) string {
 func (b *KubeBridge) GetContainerDetails(namespace, podName string) ([]ContainerDetail, error) {
 	slog.Info("GetContainerDetails called", "namespace", namespace, "pod", podName)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Warn("GetContainerDetails: client manager is nil")
-		slog.Info("GetContainerDetails returned", "namespace", namespace, "pod", podName, "count", 0, "containers", []string{})
-		return make([]ContainerDetail, 0), nil
-	}
-
-	clientset, err := b.clientManager.GetClientset()
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetContainerDetails failed: unable to acquire clientset", "namespace", namespace, "pod", podName, "error", err)
-		return make([]ContainerDetail, 0), NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		return make([]ContainerDetail, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -706,8 +699,11 @@ func (b *KubeBridge) GetContainerDetails(namespace, podName string) ([]Container
 
 	pod, err := clientset.CoreV1().Pods(namespace).Get(timeoutCtx, podName, metav1.GetOptions{})
 	if err != nil {
-		slog.Error("GetContainerDetails failed: pod not found", "namespace", namespace, "pod", podName, "error", err)
-		return make([]ContainerDetail, 0), NewAppError(ErrCodePodNotFound, fmt.Sprintf("pod %s/%s not found", namespace, podName), err.Error(), false)
+		slog.Error("GetContainerDetails failed", "namespace", namespace, "pod", podName, "error", err)
+		if apierrors.IsNotFound(err) {
+			return make([]ContainerDetail, 0), NewAppError(ErrCodePodNotFound, fmt.Sprintf("pod %s/%s not found", namespace, podName), err.Error(), false)
+		}
+		return make([]ContainerDetail, 0), resourceError(err, "load", "Pod", namespace, podName)
 	}
 
 	statusMap := make(map[string]corev1.ContainerStatus)
@@ -1149,7 +1145,7 @@ func (b *KubeBridge) DeletePod(contextName, namespace, podName string, gracePeri
 	err = kube.DeletePod(timeoutCtx, clientset, namespace, podName, gracePeriodSeconds)
 	if err != nil {
 		slog.Error("DeletePod failed", "namespace", namespace, "podName", podName, "error", err)
-		return NewAppError(ErrCodeInternalError, fmt.Sprintf("failed to delete pod %s/%s", namespace, podName), err.Error(), false)
+		return resourceError(err, "delete", "Pod", namespace, podName)
 	}
 	slog.Info("DeletePod returned", "namespace", namespace, "pod", podName)
 	return nil
@@ -1175,38 +1171,42 @@ func (b *KubeBridge) RestartPod(contextName, namespace, podName string) error {
 		if errors.Is(err, kube.ErrPodNotManaged) {
 			return NewAppError(ErrCodeInvalidRequest, fmt.Sprintf("pod %s/%s has no controller to recreate it; use Delete Pod if you want to remove it", namespace, podName), err.Error(), false)
 		}
-		return NewAppError(ErrCodeInternalError, fmt.Sprintf("failed to restart pod %s/%s", namespace, podName), err.Error(), false)
+		return resourceError(err, "restart", "Pod", namespace, podName)
 	}
 	slog.Info("RestartPod returned", "namespace", namespace, "pod", podName)
 	return nil
 }
 
-// GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job.
-// GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job using the given context.
-func (b *KubeBridge) GetJobLatestPod(namespace, jobName string) (*PodSummary, error) {
-	slog.Info("GetJobLatestPod called", "namespace", namespace, "job", jobName)
-	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("GetJobLatestPod failed: no active Kubernetes client manager", "namespace", namespace, "job", jobName)
-		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+// GetJobLatestPod returns the newest pod of a Job, or of the newest run of a CronJob.
+func (b *KubeBridge) GetJobLatestPod(kind, namespace, name string) (*PodSummary, error) {
+	slog.Info("GetJobLatestPod called", "kind", kind, "namespace", namespace, "name", name)
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
-		slog.Error("GetJobLatestPod failed: unable to acquire clientset", "namespace", namespace, "job", jobName, "error", err)
-		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		slog.Error("GetJobLatestPod failed: unable to acquire clientset", "kind", kind, "namespace", namespace, "name", name, "error", err)
+		return nil, err
 	}
 
-	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	timeoutCtx, cancel := context.WithTimeout(b.getContext(), 10*time.Second)
 	defer cancel()
 
-	pod, err := kube.GetJobLatestPod(timeoutCtx, clientset, namespace, jobName)
+	jobName := name
+	if kind == "CronJob" {
+		jobName, err = kube.GetCronJobLatestJob(timeoutCtx, clientset, namespace, name)
+	}
+	var pod *corev1.Pod
+	if err == nil {
+		pod, err = kube.GetJobLatestPod(timeoutCtx, clientset, namespace, jobName)
+	}
 	if err != nil {
-		slog.Error("GetJobLatestPod failed", "namespace", namespace, "jobName", jobName, "error", err)
-		return nil, NewAppError(ErrCodePodNotFound, fmt.Sprintf("no pods found for job %s/%s", namespace, jobName), err.Error(), false)
+		slog.Error("GetJobLatestPod failed", "kind", kind, "namespace", namespace, "name", name, "error", err)
+		if errors.Is(err, kube.ErrNoJobPods) {
+			return nil, NewAppError(ErrCodePodNotFound, fmt.Sprintf("no pods found for %s %s/%s", kind, namespace, name), err.Error(), false)
+		}
+		return nil, resourceError(err, "load pods of", kind, namespace, name)
 	}
 
 	summary := mapPodToSummary(*pod)
-	slog.Info("GetJobLatestPod returned", "namespace", namespace, "job", jobName, "pod", summary.Name)
+	slog.Info("GetJobLatestPod returned", "kind", kind, "namespace", namespace, "name", name, "pod", summary.Name)
 	return &summary, nil
 }
 
@@ -1230,7 +1230,7 @@ func (b *KubeBridge) GetControllerPods(namespace, kind, name string) ([]PodSumma
 	pods, err := kube.GetControllerPods(timeoutCtx, clientset, namespace, kind, name)
 	if err != nil {
 		slog.Error("GetControllerPods failed", "kind", kind, "namespace", namespace, "name", name, "error", err)
-		return make([]PodSummary, 0), NewAppError(ErrCodePodNotFound, fmt.Sprintf("failed to get pods for %s %s/%s", kind, namespace, name), err.Error(), false)
+		return make([]PodSummary, 0), resourceError(err, "load pods of", kind, namespace, name)
 	}
 
 	summaries := make([]PodSummary, 0, len(pods))

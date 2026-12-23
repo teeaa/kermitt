@@ -125,7 +125,6 @@ type KubeContext struct {
 	UserName    string `json:"userName"`
 	IsActive    bool   `json:"isActive"`
 	Namespace   string `json:"namespace,omitempty"`
-	Environment string `json:"environment,omitempty"` // "prod", "staging", "dev", "local", "default"
 }
 
 // InitialBootstrapState holds the minimal critical path data required to paint the UI immediately.
@@ -542,8 +541,8 @@ type KubeBridgeContract interface {
 	// RestartPod gracefully deletes a controller-managed pod so that its controller recreates it.
 	RestartPod(contextName, namespace, podName string) error
 
-	// GetJobLatestPod returns the most recently created pod summary associated with a batch/v1 Job.
-	GetJobLatestPod(namespace, jobName string) (*PodSummary, error)
+	// GetJobLatestPod returns the newest pod of a Job, or of the newest run of a CronJob.
+	GetJobLatestPod(kind, namespace, name string) (*PodSummary, error)
 
 	// GetControllerPods returns all active matching pods for a given workload controller.
 	GetControllerPods(namespace, kind, name string) ([]PodSummary, error)

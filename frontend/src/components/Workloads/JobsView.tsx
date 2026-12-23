@@ -209,7 +209,12 @@ interface JobsViewProps {
   onToast: (msg: string) => void;
   onSwitchToPods: () => void;
   mutationsDisabled?: boolean;
-  onViewJobLogs?: (jobName: string, namespace: string, previous?: boolean) => void;
+  onViewJobLogs?: (
+    kind: "Job" | "CronJob",
+    name: string,
+    namespace: string,
+    previous?: boolean
+  ) => void;
 }
 
 export const JobsView: React.FC<JobsViewProps> = ({
@@ -1162,7 +1167,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           onClose={() => setJobContextMenu(null)}
           onViewLogs={(job, previous) => {
             if (onViewJobLogs) {
-              onViewJobLogs(job.name, job.namespace, previous);
+              onViewJobLogs("Job", job.name, job.namespace, previous);
             } else {
               onToast(`Streaming logs for job "${job.name}"...`);
             }
@@ -1282,7 +1287,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           }}
           onViewLogs={(cron) => {
             if (onViewJobLogs) {
-              onViewJobLogs(`${cron.name}-manual`, cron.namespace);
+              onViewJobLogs("CronJob", cron.name, cron.namespace);
             } else {
               onToast(`Viewing logs for latest run of cronjob "${cron.name}"...`);
             }

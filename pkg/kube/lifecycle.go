@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
+	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -72,6 +75,37 @@ func RestartPod(ctx context.Context, clientset kubernetes.Interface, namespace, 
 	return nil
 }
 
+// ErrNoJobPods is returned when a Job has no pods, or a CronJob has no runs.
+var ErrNoJobPods = errors.New("no pods found")
+
+// GetCronJobLatestJob returns the name of the newest Job that a CronJob started, on schedule or
+// through TriggerCronJob. Triggered jobs have no owner reference, so those are matched by name.
+func GetCronJobLatestJob(ctx context.Context, clientset kubernetes.Interface, namespace, cronJobName string) (string, error) {
+	jobs, err := clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("failed to list jobs for cronjob %s/%s: %w", namespace, cronJobName, err)
+	}
+
+	manualPrefix := GenerateJobName(cronJobName, "manual", time.Now().Unix())
+	manualPrefix = manualPrefix[:strings.LastIndex(manualPrefix, "-")+1]
+
+	var latest *batchv1.Job
+	for i := range jobs.Items {
+		job := &jobs.Items[i]
+		owned := len(job.OwnerReferences) == 0 && strings.HasPrefix(job.Name, manualPrefix)
+		for _, owner := range job.OwnerReferences {
+			owned = owned || owner.Kind == "CronJob" && owner.Name == cronJobName
+		}
+		if owned && (latest == nil || job.CreationTimestamp.After(latest.CreationTimestamp.Time)) {
+			latest = job
+		}
+	}
+	if latest == nil {
+		return "", fmt.Errorf("%w: cronjob %s/%s has no runs", ErrNoJobPods, namespace, cronJobName)
+	}
+	return latest.Name, nil
+}
+
 // GetJobLatestPod locates the most recently created pod associated with a batch/v1 Job.
 func GetJobLatestPod(ctx context.Context, clientset kubernetes.Interface, namespace, jobName string) (*corev1.Pod, error) {
 	if clientset == nil {
@@ -90,7 +124,7 @@ func GetJobLatestPod(ctx context.Context, clientset kubernetes.Interface, namesp
 	}
 
 	if len(podList.Items) == 0 {
-		return nil, fmt.Errorf("no pods found matching job %s/%s", namespace, jobName)
+		return nil, fmt.Errorf("%w matching job %s/%s", ErrNoJobPods, namespace, jobName)
 	}
 
 	// Pick the latest pod created

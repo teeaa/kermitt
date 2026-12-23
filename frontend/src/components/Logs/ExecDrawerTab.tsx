@@ -145,47 +145,6 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
           }
         });
 
-        // Browser preview mock mode
-        if (id.startsWith("mock-exec-")) {
-          term.writeln(`\x1b[1;32m✓ Connected to pod "${podName}" (browser preview mode)\x1b[0m`);
-          term.writeln(`\x1b[90mRunning interactive shell fallback. Type 'exit' to quit.\x1b[0m\r\n`);
-          term.write(`root@${podName}:/# `);
-          let mockBuffer = "";
-          const mockDataDisposable = term.onData((chunk) => {
-            if (chunk === "\r") {
-              term.writeln("");
-              if (mockBuffer.trim() === "exit") {
-                term.writeln("[Session concluded]");
-                setSessionStatus("ended");
-                onStatusChangeRef.current?.("ended");
-              } else if (mockBuffer.trim() === "ls") {
-                term.writeln("bin  boot  dev  etc  home  lib  media  mnt  opt  proc  root  run  sbin  sys  tmp  usr  var");
-                term.write(`root@${podName}:/# `);
-              } else if (mockBuffer.trim() === "pwd") {
-                term.writeln("/");
-                term.write(`root@${podName}:/# `);
-              } else if (mockBuffer.trim() !== "") {
-                term.writeln(`sh: command not found: ${mockBuffer.trim()}`);
-                term.write(`root@${podName}:/# `);
-              } else {
-                term.write(`root@${podName}:/# `);
-              }
-              mockBuffer = "";
-            } else if (chunk === "\u007F") {
-              if (mockBuffer.length > 0) {
-                mockBuffer = mockBuffer.slice(0, -1);
-                term.write("\b \b");
-              }
-            } else {
-              mockBuffer += chunk;
-              term.write(chunk);
-            }
-          });
-          dataDisposable.dispose();
-          unsubscribeRef.current = () => mockDataDisposable.dispose();
-          return;
-        }
-
         // Subscribe to live Wails events
         const unsubscribe = kubeApi.subscribeToExec(
           id,

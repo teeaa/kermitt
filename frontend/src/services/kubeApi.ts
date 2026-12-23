@@ -19,19 +19,6 @@ export interface ResourceChangeEvent {
   phase?: string;
 }
 
-// Helper to resolve active Wails IPC bridge
-const getBridge = () => {
-  if (typeof window !== "undefined") {
-    return KubeBridge;
-  }
-  return null;
-};
-
-// Helper to detect if running within the Wails desktop WebView environment
-const isWailsEnvironment = (): boolean => {
-  return typeof window !== "undefined";
-};
-
 // ============================================================================
 // Centralized Lossless Log Stream Dispatcher
 // Buffers early events emitted while StartLogStream is in-flight so no initial
@@ -55,7 +42,7 @@ let pendingLogStreamStarts = 0;
 let globalLogDispatcherUnsubs: (() => void)[] | null = null;
 
 function ensureGlobalLogDispatcher() {
-  if (globalLogDispatcherUnsubs || !isWailsEnvironment()) return;
+  if (globalLogDispatcherUnsubs) return;
 
   const pushEarly = (streamId: string, ev: BufferedLogStreamEvent) => {
     if (pendingLogStreamStarts <= 0) return;
@@ -164,21 +151,12 @@ export const kubeApi = {
    * Fast-path startup: returns active context, active namespace, and active pods immediately (<300ms)
    * while triggering asynchronous background Phase 2 warm-up.
    */
-  getInitialState: async (): Promise<ipc.InitialBootstrapState> => {
+  getInitialState: async (): Promise<ipc.InitialBootstrapState | null> => {
     console.debug("[IPC-REQ] Calling GetInitialState");
     try {
-      const bridge = getBridge();
-      if (!bridge || typeof (bridge as any).GetInitialState !== "function") {
-        console.debug("[IPC] Non-Wails environment or GetInitialState missing; returning fallback");
-        return new ipc.InitialBootstrapState({
-          activeContext: "",
-          activeNamespace: "default",
-          pods: [],
-        });
-      }
-      const res = await (bridge as any).GetInitialState();
+      const res = await KubeBridge.GetInitialState();
       console.debug("[IPC-RESP] GetInitialState received:", res);
-      return res;
+      return res as ipc.InitialBootstrapState | null;
     } catch (err) {
       console.error("[IPC-ERR] GetInitialState call failed:", err);
       throw err;
@@ -191,12 +169,7 @@ export const kubeApi = {
   getContexts: async (): Promise<ipc.KubeContext[]> => {
     console.debug("[IPC-REQ] Calling GetContexts");
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; returning empty contexts");
-        return [];
-      }
-      const res = await bridge.GetContexts();
+      const res = await KubeBridge.GetContexts();
       const safeContexts = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetContexts received:", safeContexts);
       return safeContexts;
@@ -212,10 +185,7 @@ export const kubeApi = {
   switchContext: async (contextName: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling SwitchContext:", { contextName });
     try {
-      const bridge = getBridge();
-      if (bridge) {
-        await bridge.SwitchContext(contextName);
-      }
+      await KubeBridge.SwitchContext(contextName);
       console.debug("[IPC-RESP] SwitchContext succeeded for:", contextName);
     } catch (err) {
       console.error("[IPC-ERR] SwitchContext call failed:", err);
@@ -229,10 +199,7 @@ export const kubeApi = {
   setNamespace: async (namespace: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling SetNamespace:", { namespace });
     try {
-      const bridge = getBridge();
-      if (bridge && (bridge as any).SetNamespace) {
-        await (bridge as any).SetNamespace(namespace);
-      }
+      await KubeBridge.SetNamespace(namespace);
       console.debug("[IPC-RESP] SetNamespace succeeded for:", namespace);
     } catch (err) {
       console.error("[IPC-ERR] SetNamespace call failed:", err);
@@ -246,12 +213,7 @@ export const kubeApi = {
   getNamespaces: async (): Promise<ipc.Namespace[]> => {
     console.debug("[IPC-REQ] Calling GetNamespaces");
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; returning empty namespaces");
-        return [];
-      }
-      const res = await bridge.GetNamespaces();
+      const res = await KubeBridge.GetNamespaces();
       const safeNamespaces = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetNamespaces received:", safeNamespaces);
       return safeNamespaces;
@@ -267,12 +229,7 @@ export const kubeApi = {
   getPods: async (namespace: string): Promise<ipc.PodSummary[]> => {
     console.debug("[IPC-REQ] Calling GetPods:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; returning empty pods");
-        return [];
-      }
-      const res = await bridge.GetPods(namespace);
+      const res = await KubeBridge.GetPods(namespace);
       const safePods = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetPods received:", safePods);
       return safePods;
@@ -288,12 +245,7 @@ export const kubeApi = {
   getDeployments: async (namespace: string): Promise<ipc.DeploymentSummary[]> => {
     console.debug("[IPC-REQ] Calling GetDeployments:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; returning empty deployments");
-        return [];
-      }
-      const res = await bridge.GetDeployments(namespace);
+      const res = await KubeBridge.GetDeployments(namespace);
       const safeDeployments = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetDeployments received:", safeDeployments);
       return safeDeployments;
@@ -309,12 +261,7 @@ export const kubeApi = {
   getStatefulSets: async (namespace: string): Promise<ipc.StatefulSetSummary[]> => {
     console.debug("[IPC-REQ] Calling GetStatefulSets:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; returning empty statefulsets");
-        return [];
-      }
-      const res = await bridge.GetStatefulSets(namespace);
+      const res = await KubeBridge.GetStatefulSets(namespace);
       const safeStatefulSets = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetStatefulSets received:", safeStatefulSets);
       return safeStatefulSets;
@@ -330,12 +277,7 @@ export const kubeApi = {
   getJobs: async (namespace: string): Promise<ipc.JobSummary[]> => {
     console.debug("[IPC-REQ] Calling GetJobs:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; returning empty jobs");
-        return [];
-      }
-      const res = await bridge.GetJobs(namespace);
+      const res = await KubeBridge.GetJobs(namespace);
       const safeJobs = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetJobs received:", safeJobs);
       return safeJobs;
@@ -351,12 +293,7 @@ export const kubeApi = {
   getCronJobs: async (namespace: string): Promise<ipc.CronJobSummary[]> => {
     console.debug("[IPC-REQ] Calling GetCronJobs:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; returning empty cronjobs");
-        return [];
-      }
-      const res = await bridge.GetCronJobs(namespace);
+      const res = await KubeBridge.GetCronJobs(namespace);
       const safeCronJobs = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetCronJobs received:", safeCronJobs);
       return safeCronJobs;
@@ -376,11 +313,7 @@ export const kubeApi = {
   ): Promise<ipc.JobSummary | null> => {
     console.debug("[IPC-REQ] Calling TriggerCronJob:", { contextName, namespace, cronJobName });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return null;
-      }
-      const res = await bridge.TriggerCronJob(contextName, namespace, cronJobName);
+      const res = await KubeBridge.TriggerCronJob(contextName, namespace, cronJobName);
       console.debug("[IPC-RESP] TriggerCronJob received:", res);
       return res;
     } catch (err) {
@@ -399,11 +332,7 @@ export const kubeApi = {
   ): Promise<ipc.JobSummary | null> => {
     console.debug("[IPC-REQ] Calling RerunJob:", { contextName, namespace, jobName });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return null;
-      }
-      const res = await bridge.RerunJob(contextName, namespace, jobName);
+      const res = await KubeBridge.RerunJob(contextName, namespace, jobName);
       console.debug("[IPC-RESP] RerunJob received:", res);
       return res;
     } catch (err) {
@@ -421,11 +350,7 @@ export const kubeApi = {
   ): Promise<ipc.ContainerDetail[]> => {
     console.debug("[IPC-REQ] Calling GetContainerDetails:", { namespace, podName });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return [];
-      }
-      const res = await bridge.GetContainerDetails(namespace, podName);
+      const res = await KubeBridge.GetContainerDetails(namespace, podName);
       const safeDetails = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetContainerDetails received:", safeDetails);
       return safeDetails;
@@ -449,12 +374,7 @@ export const kubeApi = {
       follow: req.follow,
     });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        console.debug("[IPC] Non-Wails environment; cannot stream logs");
-        return "";
-      }
-      const streamId = await bridge.StartLogStream(req);
+      const streamId = await KubeBridge.StartLogStream(req);
       console.debug("[IPC-RESP] StartLogStream session started:", { streamId });
       return streamId;
     } catch (err) {
@@ -470,10 +390,7 @@ export const kubeApi = {
   stopLogStream: async (streamId: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling StopLogStream:", { streamId });
     try {
-      const bridge = getBridge();
-      if (bridge) {
-        await bridge.StopLogStream(streamId);
-      }
+      await KubeBridge.StopLogStream(streamId);
       console.debug("[IPC-RESP] StopLogStream terminated session:", { streamId });
     } catch (err) {
       console.debug("[IPC-DEBUG] StopLogStream called on inactive or concluded session:", { streamId, err });
@@ -527,42 +444,12 @@ export const kubeApi = {
   },
 
   /**
-   * Subscribes to a specific log stream by stream ID
-   */
-  subscribeToStream: (
-    streamId: string,
-    onLine: (payload: LogPayload) => void,
-    onEnd?: (reason: string, streamId?: string) => void,
-    onError?: (err: any, streamId?: string) => void
-  ): (() => void) => {
-    if (isWailsEnvironment()) {
-      return registerLogStreamHandlers(streamId, { onLine, onEnd, onError });
-    }
-    return () => {};
-  },
-
-  /**
-   * Subscribes to global log stream events emitted by the backend
-   */
-  subscribeToLogs: (callback: (payload: LogPayload) => void): (() => void) => {
-    if (isWailsEnvironment()) {
-      return EventsOn("k8s:log:data", (data: any) => {
-        callback(data as LogPayload);
-      });
-    }
-    return () => {};
-  },
-
-  /**
    * Subscribes to real-time cluster state refresh signals (debounced informers)
    */
   subscribeToClusterRefresh: (callback: () => void): (() => void) => {
-    if (isWailsEnvironment()) {
-      return EventsOn("k8s:cluster:refresh", () => {
-        callback();
-      });
-    }
-    return () => {};
+    return EventsOn("k8s:cluster:refresh", () => {
+      callback();
+    });
   },
 
   /**
@@ -571,12 +458,9 @@ export const kubeApi = {
   subscribeToResourceChanges: (
     callback: (event: ResourceChangeEvent) => void
   ): (() => void) => {
-    if (isWailsEnvironment()) {
-      return EventsOn("k8s:resource:changed", (data: any) => {
-        callback(data as ResourceChangeEvent);
-      });
-    }
-    return () => {};
+    return EventsOn("k8s:resource:changed", (data: any) => {
+      callback(data as ResourceChangeEvent);
+    });
   },
 
   /**
@@ -590,10 +474,7 @@ export const kubeApi = {
   ): Promise<void> => {
     console.debug("[IPC-REQ] Calling DeletePod:", { contextName, namespace, podName, gracePeriodSeconds });
     try {
-      const bridge = getBridge();
-      if (bridge) {
-        await bridge.DeletePod(contextName, namespace, podName, gracePeriodSeconds ?? null);
-      }
+      await KubeBridge.DeletePod(contextName, namespace, podName, gracePeriodSeconds ?? null);
       console.debug("[IPC-RESP] DeletePod succeeded for:", { namespace, podName });
     } catch (err) {
       console.error("[IPC-ERR] DeletePod call failed:", err);
@@ -607,10 +488,7 @@ export const kubeApi = {
   restartPod: async (contextName: string, namespace: string, podName: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling RestartPod:", { contextName, namespace, podName });
     try {
-      const bridge = getBridge();
-      if (bridge) {
-        await bridge.RestartPod(contextName, namespace, podName);
-      }
+      await KubeBridge.RestartPod(contextName, namespace, podName);
       console.debug("[IPC-RESP] RestartPod succeeded for:", { namespace, podName });
     } catch (err) {
       console.error("[IPC-ERR] RestartPod call failed:", err);
@@ -619,16 +497,16 @@ export const kubeApi = {
   },
 
   /**
-   * Finds the latest created pod for a batch/v1 Job
+   * Finds the newest pod of a Job, or of the newest run of a CronJob
    */
-  getJobLatestPod: async (namespace: string, jobName: string): Promise<ipc.PodSummary | null> => {
-    console.debug("[IPC-REQ] Calling GetJobLatestPod:", { namespace, jobName });
+  getJobLatestPod: async (
+    kind: "Job" | "CronJob",
+    namespace: string,
+    name: string
+  ): Promise<ipc.PodSummary | null> => {
+    console.debug("[IPC-REQ] Calling GetJobLatestPod:", { kind, namespace, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return null;
-      }
-      const res = await bridge.GetJobLatestPod(namespace, jobName);
+      const res = await KubeBridge.GetJobLatestPod(kind, namespace, name);
       console.debug("[IPC-RESP] GetJobLatestPod received:", res);
       return res;
     } catch (err) {
@@ -647,11 +525,7 @@ export const kubeApi = {
   ): Promise<ipc.PodSummary[]> => {
     console.debug("[IPC-REQ] Calling GetControllerPods:", { namespace, kind, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return [];
-      }
-      const res = await bridge.GetControllerPods(namespace, kind, name);
+      const res = await KubeBridge.GetControllerPods(namespace, kind, name);
       const safePods = Array.isArray(res) ? res : [];
       console.debug("[IPC-RESP] GetControllerPods received:", safePods);
       return safePods;
@@ -668,19 +542,7 @@ export const kubeApi = {
   getClusterOverview: async (): Promise<ipc.ClusterOverview> => {
     console.debug("[IPC-REQ] Calling GetClusterOverview");
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return new ipc.ClusterOverview({
-          contextName: "",
-          nodeCount: 0,
-          namespaceCount: 0,
-          podCount: 0,
-          runningPods: 0,
-          pendingPods: 0,
-          failedPods: 0,
-        });
-      }
-      const res = await bridge.GetClusterOverview();
+      const res = await KubeBridge.GetClusterOverview();
       console.debug("[IPC-RESP] GetClusterOverview received:", res);
       return res;
     } catch (err) {
@@ -695,17 +557,7 @@ export const kubeApi = {
   getClusterHealthInfo: async (): Promise<ipc.ClusterHealthInfo> => {
     console.debug("[IPC-REQ] Calling GetClusterHealthInfo");
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return new ipc.ClusterHealthInfo({
-          endpoint: "",
-          serverVersion: "",
-          latencyMs: 0,
-          authIdentity: "",
-          status: "disconnected",
-        });
-      }
-      const res = await bridge.GetClusterHealthInfo();
+      const res = await KubeBridge.GetClusterHealthInfo();
       console.debug("[IPC-RESP] GetClusterHealthInfo received:", res);
       return res;
     } catch (err) {
@@ -727,12 +579,8 @@ export const kubeApi = {
   getApplicationLogs: async (): Promise<string[]> => {
     console.debug("[IPC-REQ] Calling GetApplicationLogs");
     try {
-      const bridge = getBridge();
-      if (bridge && typeof bridge.GetApplicationLogs === "function") {
-        const res = await bridge.GetApplicationLogs();
-        return Array.isArray(res) ? res : [];
-      }
-      return [];
+      const res = await KubeBridge.GetApplicationLogs();
+      return Array.isArray(res) ? res : [];
     } catch (err) {
       console.error("[IPC-ERR] GetApplicationLogs failed:", err);
       return [];
@@ -745,10 +593,7 @@ export const kubeApi = {
   clearApplicationLogs: async (): Promise<void> => {
     console.debug("[IPC-REQ] Calling ClearApplicationLogs");
     try {
-      const bridge = getBridge();
-      if (bridge && typeof bridge.ClearApplicationLogs === "function") {
-        await bridge.ClearApplicationLogs();
-      }
+      await KubeBridge.ClearApplicationLogs();
     } catch (err) {
       console.error("[IPC-ERR] ClearApplicationLogs failed:", err);
     }
@@ -760,9 +605,7 @@ export const kubeApi = {
   getNodes: async (): Promise<ipc.NodeSummary[]> => {
     console.debug("[IPC-REQ] Calling GetNodes");
     try {
-      const bridge = getBridge();
-      if (!bridge) return [];
-      const res = await bridge.GetNodes();
+      const res = await KubeBridge.GetNodes();
       return Array.isArray(res) ? res : [];
     } catch (err) {
       console.error("[IPC-ERR] GetNodes failed:", err);
@@ -776,9 +619,7 @@ export const kubeApi = {
   getServices: async (namespace: string): Promise<ipc.ServiceSummary[]> => {
     console.debug("[IPC-REQ] Calling GetServices:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) return [];
-      const res = await bridge.GetServices(namespace);
+      const res = await KubeBridge.GetServices(namespace);
       return Array.isArray(res) ? res : [];
     } catch (err) {
       console.error("[IPC-ERR] GetServices failed:", err);
@@ -792,9 +633,7 @@ export const kubeApi = {
   getIngresses: async (namespace: string): Promise<ipc.IngressSummary[]> => {
     console.debug("[IPC-REQ] Calling GetIngresses:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) return [];
-      const res = await bridge.GetIngresses(namespace);
+      const res = await KubeBridge.GetIngresses(namespace);
       return Array.isArray(res) ? res : [];
     } catch (err) {
       console.error("[IPC-ERR] GetIngresses failed:", err);
@@ -808,9 +647,7 @@ export const kubeApi = {
   getConfigMaps: async (namespace: string): Promise<ipc.ConfigMapSummary[]> => {
     console.debug("[IPC-REQ] Calling GetConfigMaps:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) return [];
-      const res = await bridge.GetConfigMaps(namespace);
+      const res = await KubeBridge.GetConfigMaps(namespace);
       return Array.isArray(res) ? res : [];
     } catch (err) {
       console.error("[IPC-ERR] GetConfigMaps failed:", err);
@@ -824,9 +661,7 @@ export const kubeApi = {
   getSecrets: async (namespace: string): Promise<ipc.SecretSummary[]> => {
     console.debug("[IPC-REQ] Calling GetSecrets:", { namespace });
     try {
-      const bridge = getBridge();
-      if (!bridge) return [];
-      const res = await bridge.GetSecrets(namespace);
+      const res = await KubeBridge.GetSecrets(namespace);
       return Array.isArray(res) ? res : [];
     } catch (err) {
       console.error("[IPC-ERR] GetSecrets failed:", err);
@@ -841,17 +676,7 @@ export const kubeApi = {
     namespace: string
   ): Promise<ipc.ClusterConfigCounts> => {
     try {
-      const bridge = getBridge();
-      if (!bridge) {
-        return {
-          nodeCount: 0,
-          serviceCount: 0,
-          ingressCount: 0,
-          configMapCount: 0,
-          secretCount: 0,
-        } as ipc.ClusterConfigCounts;
-      }
-      return await bridge.GetClusterConfigCounts(namespace);
+      return await KubeBridge.GetClusterConfigCounts(namespace);
     } catch (err) {
       console.error("[IPC-ERR] GetClusterConfigCounts failed:", err);
       return {
@@ -874,9 +699,7 @@ export const kubeApi = {
   ): Promise<string> => {
     console.debug("[IPC-REQ] Calling GetResourceYAML:", { kind, namespace, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) return "";
-      return await bridge.GetResourceYAML(kind, namespace, name);
+      return await KubeBridge.GetResourceYAML(kind, namespace, name);
     } catch (err) {
       console.error("[IPC-ERR] GetResourceYAML failed:", err);
       throw err;
@@ -889,9 +712,7 @@ export const kubeApi = {
   getResourceEvents: async (kind: string, namespace: string, name: string): Promise<ipc.ResourceEvent[]> => {
     console.debug("[IPC-REQ] Calling GetResourceEvents:", { kind, namespace, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      return (await bridge.GetResourceEvents(kind, namespace, name)) || [];
+      return (await KubeBridge.GetResourceEvents(kind, namespace, name)) || [];
     } catch (err) {
       console.error("[IPC-ERR] GetResourceEvents failed:", err);
       throw err;
@@ -904,9 +725,7 @@ export const kubeApi = {
   getResourceMetadata: async (kind: string, namespace: string, name: string): Promise<ipc.ResourceMetadata> => {
     console.debug("[IPC-REQ] Calling GetResourceMetadata:", { kind, namespace, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      return await bridge.GetResourceMetadata(kind, namespace, name);
+      return await KubeBridge.GetResourceMetadata(kind, namespace, name);
     } catch (err) {
       console.error("[IPC-ERR] GetResourceMetadata failed:", err);
       throw err;
@@ -919,9 +738,7 @@ export const kubeApi = {
   scaleWorkload: async (contextName: string, namespace: string, kind: string, name: string, replicas: number): Promise<void> => {
     console.debug("[IPC-REQ] Calling ScaleWorkload:", { contextName, namespace, kind, name, replicas });
     try {
-      const bridge = getBridge();
-      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.ScaleWorkload(contextName, namespace, kind, name, replicas);
+      await KubeBridge.ScaleWorkload(contextName, namespace, kind, name, replicas);
     } catch (err) {
       console.error("[IPC-ERR] ScaleWorkload failed:", err);
       throw err;
@@ -934,9 +751,7 @@ export const kubeApi = {
   restartRollout: async (contextName: string, namespace: string, kind: string, name: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling RestartRollout:", { contextName, namespace, kind, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.RestartRollout(contextName, namespace, kind, name);
+      await KubeBridge.RestartRollout(contextName, namespace, kind, name);
     } catch (err) {
       console.error("[IPC-ERR] RestartRollout failed:", err);
       throw err;
@@ -949,9 +764,7 @@ export const kubeApi = {
   deleteWorkload: async (contextName: string, namespace: string, kind: string, name: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling DeleteWorkload:", { contextName, namespace, kind, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.DeleteWorkload(contextName, namespace, kind, name);
+      await KubeBridge.DeleteWorkload(contextName, namespace, kind, name);
     } catch (err) {
       console.error("[IPC-ERR] DeleteWorkload failed:", err);
       throw err;
@@ -964,9 +777,7 @@ export const kubeApi = {
   setCronJobSuspend: async (contextName: string, namespace: string, name: string, suspend: boolean): Promise<void> => {
     console.debug("[IPC-REQ] Calling SetCronJobSuspend:", { contextName, namespace, name, suspend });
     try {
-      const bridge = getBridge();
-      if (!bridge) throw new Error("Kubernetes bridge is unavailable");
-      await bridge.SetCronJobSuspend(contextName, namespace, name, suspend);
+      await KubeBridge.SetCronJobSuspend(contextName, namespace, name, suspend);
     } catch (err) {
       console.error("[IPC-ERR] SetCronJobSuspend failed:", err);
       throw err;
@@ -982,9 +793,7 @@ export const kubeApi = {
   ): Promise<Record<string, string>> => {
     console.debug("[IPC-REQ] Calling GetConfigMapData:", { namespace, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) return {};
-      const res = await bridge.GetConfigMapData(namespace, name);
+      const res = await KubeBridge.GetConfigMapData(namespace, name);
       return (res as Record<string, string>) || {};
     } catch (err) {
       console.error("[IPC-ERR] GetConfigMapData failed:", err);
@@ -1001,9 +810,7 @@ export const kubeApi = {
   ): Promise<Record<string, string>> => {
     console.debug("[IPC-REQ] Calling GetSecretData:", { namespace, name });
     try {
-      const bridge = getBridge();
-      if (!bridge) return {};
-      const res = await bridge.GetSecretData(namespace, name);
+      const res = await KubeBridge.GetSecretData(namespace, name);
       return (res as Record<string, string>) || {};
     } catch (err) {
       console.error("[IPC-ERR] GetSecretData failed:", err);
@@ -1017,10 +824,7 @@ export const kubeApi = {
   deleteConfigMap: async (contextName: string, namespace: string, name: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling DeleteConfigMap:", { contextName, namespace, name });
     try {
-      const bridge = getBridge();
-      if (bridge) {
-        await bridge.DeleteConfigMap(contextName, namespace, name);
-      }
+      await KubeBridge.DeleteConfigMap(contextName, namespace, name);
     } catch (err) {
       console.error("[IPC-ERR] DeleteConfigMap failed:", err);
       throw err;
@@ -1033,10 +837,7 @@ export const kubeApi = {
   deleteSecret: async (contextName: string, namespace: string, name: string): Promise<void> => {
     console.debug("[IPC-REQ] Calling DeleteSecret:", { contextName, namespace, name });
     try {
-      const bridge = getBridge();
-      if (bridge) {
-        await bridge.DeleteSecret(contextName, namespace, name);
-      }
+      await KubeBridge.DeleteSecret(contextName, namespace, name);
     } catch (err) {
       console.error("[IPC-ERR] DeleteSecret failed:", err);
       throw err;
@@ -1056,11 +857,6 @@ export const kubeApi = {
   }): Promise<string> => {
     console.debug("[IPC-REQ] Calling StartPodExec:", req);
     try {
-      const bridge = getBridge();
-      if (!bridge || typeof (bridge as any).StartPodExec !== "function") {
-        console.debug("[IPC] Non-Wails environment or StartPodExec unavailable; returning mock session");
-        return `mock-exec-${Date.now()}`;
-      }
       const execReq = new ipc.ExecRequest({
         namespace: req.namespace,
         podName: req.podName,
@@ -1069,7 +865,7 @@ export const kubeApi = {
         cols: req.cols || 80,
         rows: req.rows || 24,
       });
-      const sessionId = await (bridge as any).StartPodExec(execReq);
+      const sessionId = await KubeBridge.StartPodExec(execReq);
       console.debug("[IPC-RESP] StartPodExec session started:", sessionId);
       return sessionId;
     } catch (err) {
@@ -1083,10 +879,7 @@ export const kubeApi = {
    */
   execWrite: async (sessionId: string, data: string): Promise<void> => {
     try {
-      const bridge = getBridge();
-      if (bridge && typeof (bridge as any).ExecWrite === "function") {
-        await (bridge as any).ExecWrite(sessionId, data);
-      }
+      await KubeBridge.ExecWrite(sessionId, data);
     } catch (err) {
       console.error("[IPC-ERR] ExecWrite failed:", err);
       throw err;
@@ -1098,10 +891,7 @@ export const kubeApi = {
    */
   execResize: async (sessionId: string, cols: number, rows: number): Promise<void> => {
     try {
-      const bridge = getBridge();
-      if (bridge && typeof (bridge as any).ExecResize === "function") {
-        await (bridge as any).ExecResize(sessionId, cols, rows);
-      }
+      await KubeBridge.ExecResize(sessionId, cols, rows);
     } catch (err) {
       console.error("[IPC-ERR] ExecResize failed:", err);
       throw err;
@@ -1113,10 +903,7 @@ export const kubeApi = {
    */
   stopPodExec: async (sessionId: string): Promise<void> => {
     try {
-      const bridge = getBridge();
-      if (bridge && typeof (bridge as any).StopPodExec === "function") {
-        await (bridge as any).StopPodExec(sessionId);
-      }
+      await KubeBridge.StopPodExec(sessionId);
     } catch (err) {
       console.error("[IPC-ERR] StopPodExec failed:", err);
     }
@@ -1130,26 +917,23 @@ export const kubeApi = {
     onStdout: (chunk: string) => void,
     onExit?: (exitPayload: { sessionId: string; exitCode: number; error?: string }) => void
   ): (() => void) => {
-    if (isWailsEnvironment()) {
-      const stdoutEvent = `k8s:exec:stdout:${sessionId}`;
-      const exitEvent = `k8s:exec:exit:${sessionId}`;
+    const stdoutEvent = `k8s:exec:stdout:${sessionId}`;
+    const exitEvent = `k8s:exec:exit:${sessionId}`;
 
-      const unsubs: (() => void)[] = [];
-      unsubs.push(EventsOn(stdoutEvent, (data: any) => {
-        onStdout(typeof data === "string" ? data : String(data || ""));
+    const unsubs: (() => void)[] = [];
+    unsubs.push(EventsOn(stdoutEvent, (data: any) => {
+      onStdout(typeof data === "string" ? data : String(data || ""));
+    }));
+
+    if (onExit) {
+      unsubs.push(EventsOn(exitEvent, (data: any) => {
+        onExit(data);
       }));
-
-      if (onExit) {
-        unsubs.push(EventsOn(exitEvent, (data: any) => {
-          onExit(data);
-        }));
-      }
-
-      return () => {
-        unsubs.forEach(unsub => unsub());
-      };
     }
-    return () => {};
+
+    return () => {
+      unsubs.forEach(unsub => unsub());
+    };
   },
 
   /**
@@ -1158,13 +942,10 @@ export const kubeApi = {
   subscribeToContextsReady: (
     callback: (contexts: ipc.KubeContext[]) => void
   ): (() => void) => {
-    if (isWailsEnvironment()) {
-      return EventsOn("k8s:contexts:ready", (data: any) => {
-        console.debug("[EVENT] k8s:contexts:ready received:", data);
-        callback(Array.isArray(data) ? data : []);
-      });
-    }
-    return () => {};
+    return EventsOn("k8s:contexts:ready", (data: any) => {
+      console.debug("[EVENT] k8s:contexts:ready received:", data);
+      callback(Array.isArray(data) ? data : []);
+    });
   },
 
   /**
@@ -1173,13 +954,10 @@ export const kubeApi = {
   subscribeToNamespacesReady: (
     callback: (namespaces: string[]) => void
   ): (() => void) => {
-    if (isWailsEnvironment()) {
-      return EventsOn("k8s:namespaces:ready", (data: any) => {
-        console.debug("[EVENT] k8s:namespaces:ready received:", data);
-        callback(Array.isArray(data) ? data : []);
-      });
-    }
-    return () => {};
+    return EventsOn("k8s:namespaces:ready", (data: any) => {
+      console.debug("[EVENT] k8s:namespaces:ready received:", data);
+      callback(Array.isArray(data) ? data : []);
+    });
   },
 
   /**
@@ -1188,13 +966,10 @@ export const kubeApi = {
   subscribeToSidebarCounts: (
     callback: (counts: Record<string, number>) => void
   ): (() => void) => {
-    if (isWailsEnvironment()) {
-      return EventsOn("k8s:sidebar-counts:updated", (data: any) => {
-        console.debug("[EVENT] k8s:sidebar-counts:updated received:", data);
-        callback(typeof data === "object" && data !== null ? data : {});
-      });
-    }
-    return () => {};
+    return EventsOn("k8s:sidebar-counts:updated", (data: any) => {
+      console.debug("[EVENT] k8s:sidebar-counts:updated received:", data);
+      callback(typeof data === "object" && data !== null ? data : {});
+    });
   },
 
   /**
@@ -1202,11 +977,8 @@ export const kubeApi = {
    */
   getAppSettings: async (): Promise<ipc.AppSettingsDTO> => {
     try {
-      const bridge = getBridge();
-      if (bridge && typeof (bridge as any).GetAppSettings === "function") {
-        const res = await (bridge as any).GetAppSettings();
-        return res || { contextNamespaces: {}, preferences: {} };
-      }
+      const res = await KubeBridge.GetAppSettings();
+      return res || { contextNamespaces: {}, preferences: {} };
     } catch (err) {
       console.warn("[IPC-ERR] GetAppSettings failed:", err);
     }
@@ -1218,10 +990,7 @@ export const kubeApi = {
    */
   patchAppPreferences: async (patch: Record<string, string>): Promise<void> => {
     try {
-      const bridge = getBridge();
-      if (bridge && typeof (bridge as any).PatchAppPreferences === "function") {
-        await (bridge as any).PatchAppPreferences(patch);
-      }
+      await KubeBridge.PatchAppPreferences(patch);
     } catch (err) {
       console.warn("[IPC-ERR] PatchAppPreferences failed:", err);
     }
@@ -1232,10 +1001,7 @@ export const kubeApi = {
    */
   deleteAppPreference: async (key: string): Promise<void> => {
     try {
-      const bridge = getBridge();
-      if (bridge && typeof (bridge as any).DeleteAppPreference === "function") {
-        await (bridge as any).DeleteAppPreference(key);
-      }
+      await KubeBridge.DeleteAppPreference(key);
     } catch (err) {
       console.warn("[IPC-ERR] DeleteAppPreference failed:", err);
     }
@@ -1250,14 +1016,11 @@ export const kubeApi = {
     format: "log" | "json" | "txt",
     content: string
   ): Promise<string> => {
-    const bridge = getBridge();
-    if (bridge && typeof (bridge as any).ExportLogsToFile === "function") {
-      try {
-        const savedPath = await (bridge as any).ExportLogsToFile(defaultFilename, format, content);
-        return typeof savedPath === "string" ? savedPath : "";
-      } catch (err) {
-        console.warn("[IPC-ERR] ExportLogsToFile failed, falling back to browser download:", err);
-      }
+    try {
+      const savedPath = await KubeBridge.ExportLogsToFile(defaultFilename, format, content);
+      return typeof savedPath === "string" ? savedPath : "";
+    } catch (err) {
+      console.warn("[IPC-ERR] ExportLogsToFile failed, falling back to browser download:", err);
     }
     // Browser fallback
     if (typeof document !== "undefined") {
@@ -1283,46 +1046,30 @@ export const kubeApi = {
    * Opens a native file/directory picker dialog and returns the selected path.
    */
   pickLocalFile: async (title: string, allowDirectories = false): Promise<string> => {
-    const bridge = getBridge();
-    if (bridge && typeof (bridge as any).PickLocalFile === "function") {
-      const res = await (bridge as any).PickLocalFile(title, allowDirectories);
-      return typeof res === "string" ? res : "";
-    }
-    return "";
+    const res = await KubeBridge.PickLocalFile(title, allowDirectories);
+    return typeof res === "string" ? res : "";
   },
 
   /**
    * Opens a native save file dialog and returns the selected destination path.
    */
   pickSaveFile: async (title: string, defaultFilename: string): Promise<string> => {
-    const bridge = getBridge();
-    if (bridge && typeof (bridge as any).PickSaveFile === "function") {
-      const res = await (bridge as any).PickSaveFile(title, defaultFilename);
-      return typeof res === "string" ? res : "";
-    }
-    return "";
+    const res = await KubeBridge.PickSaveFile(title, defaultFilename);
+    return typeof res === "string" ? res : "";
   },
 
   /**
    * Copies a local file or directory into a running container (kubectl cp upload).
    */
   copyFileToPod: async (req: ipc.CopyToPodRequest): Promise<ipc.CopyFileResult> => {
-    const bridge = getBridge();
-    if (!bridge || typeof (bridge as any).CopyFileToPod !== "function") {
-      throw new Error("CopyFileToPod is only available inside the desktop app");
-    }
-    return await (bridge as any).CopyFileToPod(req);
+    return (await KubeBridge.CopyFileToPod(req))!;
   },
 
   /**
    * Downloads a file or directory from a running container to local disk (kubectl cp download).
    */
   copyFileFromPod: async (req: ipc.CopyFromPodRequest): Promise<ipc.CopyFileResult> => {
-    const bridge = getBridge();
-    if (!bridge || typeof (bridge as any).CopyFileFromPod !== "function") {
-      throw new Error("CopyFileFromPod is only available inside the desktop app");
-    }
-    return await (bridge as any).CopyFileFromPod(req);
+    return (await KubeBridge.CopyFileFromPod(req))!;
   },
 
   /**
@@ -1334,11 +1081,7 @@ export const kubeApi = {
     containerName: string,
     dirPath: string
   ): Promise<ipc.PodFileEntry[]> => {
-    const bridge = getBridge();
-    if (!bridge || typeof (bridge as any).ListPodFiles !== "function") {
-      return [];
-    }
-    const res = await (bridge as any).ListPodFiles(namespace, podName, containerName, dirPath);
+    const res = await KubeBridge.ListPodFiles(namespace, podName, containerName, dirPath);
     return Array.isArray(res) ? res : [];
   },
 };

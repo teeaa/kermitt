@@ -10,10 +10,6 @@
 // @ts-ignore: Unused imports
 import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
-import * as ipc$0 from "./pkg/ipc/models.js";
-
 /**
  * CopyToClipboard copies text to the system clipboard using Wails v3 application clipboard.
  */
@@ -36,33 +32,12 @@ export function GetAppVersion(): $CancellablePromise<string> {
 }
 
 /**
- * GetInitialState delegates to KubeBridge.GetInitialState.
- */
-export function GetInitialState(): $CancellablePromise<ipc$0.InitialBootstrapState | null> {
-    return $Call.ByID(2822137102);
-}
-
-/**
- * Greet returns a greeting for the given name
- */
-export function Greet(name: string): $CancellablePromise<string> {
-    return $Call.ByID(2659711170, name);
-}
-
-/**
  * OpenLogWindow opens a new independent WebviewWindow streaming live logs for a pod.
  * Because log streaming is handled by Wails v3 event bus and client-go background streams,
  * it continues updating independently even when active context or namespace changes in the main window.
  */
 export function OpenLogWindow(streamID: string, podName: string, $namespace: string, containerName: string): $CancellablePromise<void> {
     return $Call.ByID(3937883445, streamID, podName, $namespace, containerName);
-}
-
-/**
- * PlayNotificationSound emits an audio trigger event to the UI and plays sound.
- */
-export function PlayNotificationSound(): $CancellablePromise<void> {
-    return $Call.ByID(1588625451);
 }
 
 /**

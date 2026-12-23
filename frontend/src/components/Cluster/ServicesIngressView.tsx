@@ -202,19 +202,15 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
 
   const fetchData = async () => {
     setLoading(true);
-    try {
-      const [svcData, ingData] = await Promise.all([
-        kubeApi.getServices(activeNamespace),
-        kubeApi.getIngresses(activeNamespace),
-      ]);
-      setServicesList(Array.isArray(svcData) ? svcData : []);
-      setIngressesList(Array.isArray(ingData) ? ingData : []);
-    } catch (err) {
-      console.error("[SERVICES-INGRESS] Failed to fetch data:", err);
-      reportApiError(err, "services & ingress", activeNamespace);
-    } finally {
-      setLoading(false);
-    }
+    const [svcResult, ingResult] = await Promise.allSettled([
+      kubeApi.getServices(activeNamespace),
+      kubeApi.getIngresses(activeNamespace),
+    ]);
+    setServicesList((svcResult.status === "fulfilled" && svcResult.value) || []);
+    setIngressesList((ingResult.status === "fulfilled" && ingResult.value) || []);
+    if (svcResult.status === "rejected") reportApiError(svcResult.reason, "services", activeNamespace);
+    if (ingResult.status === "rejected") reportApiError(ingResult.reason, "ingresses", activeNamespace);
+    setLoading(false);
   };
 
   useEffect(() => {

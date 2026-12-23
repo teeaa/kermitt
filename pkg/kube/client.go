@@ -107,18 +107,18 @@ func (cm *ClientManager) buildClientsetLocked(contextName string) error {
 	// Apply a sensible timeout to prevent hanging UI on unreachable networks
 	restConfig.Timeout = 10 * time.Second
 
-	// Retire any previous context's exec authenticator and reset per-context auth state.
-	if cm.execAuth != nil {
-		cm.execAuth.Close()
-		cm.execAuth = nil
-	}
-	if cm.authGate != nil {
-		cm.authGate.Reset()
-	}
-
 	effectiveConfig, clientset, streamingClientset, metricsClientset, execAuth, err := cm.buildClientsetsForConfig(restConfig)
 	if err != nil {
 		return err
+	}
+
+	// Retire the previous context's exec authenticator and reset per-context auth state. This comes
+	// after the new clients exist, so a failed switch leaves the previous context working.
+	if cm.execAuth != nil {
+		cm.execAuth.Close()
+	}
+	if cm.authGate != nil {
+		cm.authGate.Reset()
 	}
 
 	cm.clientConfig = clientConfig

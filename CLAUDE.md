@@ -73,11 +73,10 @@ Exec credential plugins (AWS SSO/EKS, for example) can open browser tabs, so `Au
 
 ### Frontend
 
-- Shared state lives in module-level stores built on `useSyncExternalStore` (`useClusterStore`, `useWorkloadsStore`), not a state library.
+- Cluster, namespace and pod state lives in `App.tsx` and is passed down as props; the workload views load their own lists. There is no state library.
 - Preferences are plain `localStorage` writes. `utils/persistentStorage.ts` patches `localStorage` to mirror keys starting with `kermitt:` or `kermitt_` into the backend's `settings.json`, and restores them before React mounts. A key without one of those prefixes won't be persisted there.
 - Pop-out log windows load the same bundle with `?window=log&...`; `App.tsx` renders `DedicatedLogWindow` for them. Each window has its own JavaScript state.
 - `kubeApi.ts` buffers log events that arrive while a stream is still starting, so the first lines aren't lost. Subscribe through it rather than listening to `k8s:log:*` directly.
-- Production/staging/dev classification of context names exists in both `ClassifyEnvironment` (Go) and `utils/environment.ts`, with different matching rules (substring versus whole word).
 
 ## Tests
 

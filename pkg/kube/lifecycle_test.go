@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
@@ -141,5 +142,38 @@ func TestGetJobLatestPod_NotFound(t *testing.T) {
 	_, err := GetJobLatestPod(ctx, clientset, "default", "nonexistent-job")
 	if err == nil {
 		t.Fatal("expected error when no pods match job, got nil")
+	}
+}
+
+func TestGetCronJobLatestJob(t *testing.T) {
+	job := func(name, owner string, minutesAgo int) *batchv1.Job {
+		j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "default",
+			CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Duration(minutesAgo) * time.Minute)),
+		}}
+		if owner != "" {
+			j.OwnerReferences = []metav1.OwnerReference{{Kind: "CronJob", Name: owner}}
+		}
+		return j
+	}
+	clientset := fake.NewSimpleClientset(
+		job("backup-100", "backup", 30),
+		job("backup-101", "backup", 20),
+		job("backup-db-200", "backup-db", 2),
+		job("backup-manual-300", "backup-manual", 1),
+		job("report-1", "report", 30),
+		job("report-manual-2", "", 10),
+	)
+
+	for cron, want := range map[string]string{
+		"backup": "backup-101",      // not the newer runs of cronjobs with similar names
+		"report": "report-manual-2", // triggered by hand after the last scheduled run
+	} {
+		if got, err := GetCronJobLatestJob(context.Background(), clientset, "default", cron); err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", cron, got, err, want)
+		}
+	}
+	if _, err := GetCronJobLatestJob(context.Background(), clientset, "default", "never-ran"); !errors.Is(err, ErrNoJobPods) {
+		t.Errorf("expected ErrNoJobPods for a cronjob without runs, got %v", err)
 	}
 }

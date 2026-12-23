@@ -75,16 +75,9 @@ export function useInputHistory(historyKey: string, maxItems = 15) {
     [historyKey]
   );
 
-  const clearHistory = useCallback(() => {
-    const store = readStore();
-    delete store[historyKey];
-    writeStore(store);
-  }, [historyKey]);
-
   return {
     entries,
     addEntry,
     removeEntry,
-    clearHistory,
   };
 }

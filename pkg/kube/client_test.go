@@ -1,6 +1,8 @@
 package kube
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 )
@@ -56,5 +58,39 @@ func TestClientManager_ActiveNamespace(t *testing.T) {
 	cm.SetActiveNamespace("custom-ns")
 	if cm.GetActiveNamespace() != "custom-ns" {
 		t.Errorf("expected custom-ns, got %s", cm.GetActiveNamespace())
+	}
+}
+
+func TestSwitchContext_LateFailureKeepsPreviousLogin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	// The "bad" login helper passes kubeconfig validation and is only rejected while building clients.
+	if err := os.WriteFile(path, []byte(`apiVersion: v1
+kind: Config
+current-context: good
+clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}]
+contexts:
+- {name: good, context: {cluster: c, user: good}}
+- {name: bad, context: {cluster: c, user: bad}}
+users:
+- {name: good, user: {exec: {apiVersion: client.authentication.k8s.io/v1, command: "true", interactiveMode: Never}}}
+- {name: bad, user: {exec: {apiVersion: client.authentication.k8s.io/v9, command: "true", interactiveMode: Never}}}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", path)
+	cm, err := NewClientManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cm.GetClientset(); err != nil {
+		t.Fatal(err)
+	}
+	login := cm.execAuth
+
+	if err := cm.SwitchContext("bad"); err == nil {
+		t.Fatal("expected switching to an unsupported login helper to fail")
+	}
+	if cm.GetCurrentContext() != "good" || login == nil || cm.execAuth != login || login.closed.Load() {
+		t.Errorf("expected the previous context's login helper to keep working, context=%q", cm.GetCurrentContext())
 	}
 }

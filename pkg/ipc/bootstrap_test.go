@@ -77,14 +77,6 @@ func TestWorkloadCache_CRUD(t *testing.T) {
 		t.Fatalf("expected ing-1, got %v, ok=%v", gotIngresses, ok)
 	}
 
-	// Counts
-	counts := map[string]int{"deployments": 5, "pods": 12}
-	cache.SetCounts(counts)
-	gotCounts, ok := cache.GetCounts()
-	if !ok || gotCounts["deployments"] != 5 || gotCounts["pods"] != 12 {
-		t.Fatalf("expected counts, got %v, ok=%v", gotCounts, ok)
-	}
-
 	// Clear
 	cache.Clear()
 	if _, ok := cache.GetDeployments("default"); ok {
@@ -93,57 +85,24 @@ func TestWorkloadCache_CRUD(t *testing.T) {
 	if _, ok := cache.GetNodes(); ok {
 		t.Fatalf("expected cache to be cleared of nodes")
 	}
-	if _, ok := cache.GetCounts(); ok {
-		t.Fatalf("expected cache to be cleared of counts")
-	}
 }
 
 func TestWorkloadCache_Concurrency(t *testing.T) {
 	cache := NewWorkloadCache()
 	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		wg.Add(2)
-		go func(idx int) {
+		go func() {
 			defer wg.Done()
 			cache.SetDeployments("ns", []DeploymentSummary{{Name: "dep"}})
-			cache.SetCounts(map[string]int{"pods": idx})
 			cache.Clear()
-		}(i)
+		}()
 		go func() {
 			defer wg.Done()
 			_, _ = cache.GetDeployments("ns")
-			_, _ = cache.GetCounts()
 		}()
 	}
 	wg.Wait()
-}
-
-func TestClassifyEnvironment(t *testing.T) {
-	tests := []struct {
-		contextName string
-		expected    string
-	}{
-		{"production-us-east-1", "prod"},
-		{"prod-cluster", "prod"},
-		{"staging-eu-west-1", "staging"},
-		{"stage-k8s", "staging"},
-		{"development-cluster", "dev"},
-		{"dev-eks", "dev"},
-		{"docker-desktop", "local"},
-		{"minikube", "local"},
-		{"kind-cluster", "local"},
-		{"k3d-k3s-default", "local"},
-		{"my-custom-cluster", "default"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.contextName, func(t *testing.T) {
-			got := ClassifyEnvironment(tt.contextName)
-			if got != tt.expected {
-				t.Errorf("ClassifyEnvironment(%q) = %q, expected %q", tt.contextName, got, tt.expected)
-			}
-		})
-	}
 }
 
 func TestFormatAge(t *testing.T) {
@@ -314,7 +273,6 @@ func TestKubeBridge_WorkloadCache_Hit(t *testing.T) {
 	cache.SetServices(testNs, []ServiceSummary{{Name: "cached-svc", Namespace: testNs}})
 	cache.SetIngresses(testNs, []IngressSummary{{Name: "cached-ing", Namespace: testNs}})
 	cache.SetNodes([]NodeSummary{{Name: "cached-node"}})
-	cache.SetCounts(map[string]int{"nodeCount": 3, "serviceCount": 5})
 
 	// Verify GetDeployments hits cache
 	deps, err := bridge.GetDeployments(testNs)
@@ -356,12 +314,6 @@ func TestKubeBridge_WorkloadCache_Hit(t *testing.T) {
 	nodes, err := bridge.GetNodes()
 	if err != nil || len(nodes) != 1 || nodes[0].Name != "cached-node" {
 		t.Fatalf("expected cached node, got %v, err=%v", nodes, err)
-	}
-
-	// Verify GetClusterConfigCounts hits cache
-	counts, err := bridge.GetClusterConfigCounts(testNs)
-	if err != nil || counts.NodeCount != 3 || counts.ServiceCount != 5 {
-		t.Fatalf("expected cached counts (nodes=3, svcs=5), got %v, err=%v", counts, err)
 	}
 
 	// Switching context clears cache

@@ -52,12 +52,11 @@ import {
   ProcessedLogLine,
   createProcessedLogLine,
 } from "../../utils/logParser";
-import { logFilterWorkerClient } from "../../utils/logFilterWorkerClient";
 import { LogFilterModal } from "./LogFilterModal";
 import { LogToolbarExtras, logToolbarButtonClass } from "./LogToolbarExtras";
 import { AddStreamPopover } from "./AddStreamPopover";
 import { StreamChipBar } from "./StreamChipBar";
-import { ExecTerminalView } from "./ExecTerminalView";
+import { ExecDrawerTab } from "./ExecDrawerTab";
 import { HistoryInput } from "../Common/HistoryInput";
 import {
   LogLineItem,
@@ -258,6 +257,18 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     Map<string, { tabId: string; unsubscribe: () => void; stop: () => void }>
   >(new Map());
 
+  // Current session per tab. Stopping a tab's streams ends its session, so a stream that was still
+  // connecting can tell on arrival that nobody wants it any more.
+  const tabSessionsRef = useRef<Map<string, object>>(new Map());
+  const mountedRef = useRef(true);
+
+  // Returns a check for whether the tab's current session has ended
+  const joinTabSession = useCallback((tabId: string) => {
+    const session = tabSessionsRef.current.get(tabId) ?? {};
+    tabSessionsRef.current.set(tabId, session);
+    return () => !mountedRef.current || tabSessionsRef.current.get(tabId) !== session;
+  }, []);
+
   // Streams explicitly stopped by user actions (tab close, container switch, time-range switch)
   // so they never trigger the container-gone audio beep.
   const manualStopStreamIdsRef = useRef<Set<string>>(new Set());
@@ -334,7 +345,9 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
   // Clean up all active streams on component unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       // oxlint-disable-next-line react-hooks/exhaustive-deps -- holds the live streams, not a DOM node; the latest value is wanted
       activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }) => {
         try {
@@ -349,6 +362,23 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       // oxlint-disable-next-line react-hooks/exhaustive-deps -- holds queued lines, not a DOM node; the latest value is wanted
       incomingQueuesRef.current.clear();
     };
+  }, []);
+
+  // Stops all streams of a tab, including those still connecting, without the container-gone beep
+  const stopTabStreams = useCallback((tabIdToStop: string) => {
+    tabSessionsRef.current.delete(tabIdToStop);
+    incomingQueuesRef.current.delete(tabIdToStop);
+    activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, streamId) => {
+      if (tabId !== tabIdToStop) return;
+      manualStopStreamIdsRef.current.add(streamId);
+      try {
+        unsubscribe();
+      } catch {}
+      try {
+        stop();
+      } catch {}
+      activeStreamsRegistryRef.current.delete(streamId);
+    });
   }, []);
 
   // Helper to safely append an incoming log line to a tab session's buffer queue
@@ -389,7 +419,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     []
   );
 
-  // Helper to start streaming a specific pod container and wire to tab
+  // Starts streaming a specific pod container into a tab. Resolves to whether the stream started.
   const startStreamForPod = useCallback(
     async (
       tabId: string,
@@ -399,7 +429,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       color: string,
       previous = false,
       timeRange: LogTimeRange = "default"
-    ): Promise<LogStreamTarget | null> => {
+    ): Promise<boolean> => {
+      const isStale = joinTabSession(tabId);
       // Transition tab into connecting state and clear any previous error
       setTabs((prev) =>
         prev.map((t) =>
@@ -411,6 +442,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
       try {
         let resolvedStreamId = "";
+        // A short stream can end before it is added to the tab
+        let outcome: Pick<LogStreamTarget, "status" | "errorMessage"> = { status: "live" };
         const { streamId, unsubscribe } = await kubeApi.startAndSubscribeLogStream(
           new ipc.LogStreamRequest({
             namespace,
@@ -423,6 +456,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             allLines: !previous && Boolean(rangeOpt.allLines),
           }),
           (payload) => {
+            if (isStale()) return;
             const sid = payload.streamId || resolvedStreamId;
             const line = createProcessedLogLine({
               streamId: sid,
@@ -453,15 +487,19 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             ) {
               playLogContainerGoneBeep();
             }
+            if (isStale()) return;
+            outcome = { status: "ended" };
             setTabs((prev) =>
               prev.map((t) => {
                 if (t.id !== tabId) return t;
+                const activeStreams = t.activeStreams.map((s) =>
+                  s.streamId === targetSid ? { ...s, status: "ended" as const } : s
+                );
+                const anyLive = activeStreams.some((s) => s.status === "live");
                 return {
                   ...t,
-                  status: t.lines.length > 0 ? "ended" : t.status,
-                  activeStreams: t.activeStreams.map((s) =>
-                    s.streamId === targetSid ? { ...s, status: "ended" } : s
-                  ),
+                  status: !anyLive && t.lines.length > 0 ? "ended" : t.status,
+                  activeStreams,
                 };
               })
             );
@@ -474,6 +512,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             });
             const errMsg =
               streamErr?.error || streamErr?.message || String(streamErr) || "Stream encountered an error";
+            if (isStale()) return;
+            outcome = { status: "error", errorMessage: errMsg };
             setTabs((prev) =>
               prev.map((t) => {
                 if (t.id !== tabId) return t;
@@ -497,17 +537,35 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           kubeApi.stopLogStream(streamId).catch(() => {});
         };
 
-        activeStreamsRegistryRef.current.set(streamId, { tabId, unsubscribe, stop });
+        if (isStale()) {
+          unsubscribe();
+          stop();
+          return false;
+        }
 
-        return {
+        activeStreamsRegistryRef.current.set(streamId, { tabId, unsubscribe, stop });
+        const target: LogStreamTarget = {
           streamId,
           namespace,
           podName,
           containerName,
           color,
-          status: "live",
+          ...outcome,
         };
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  activeStreams: [...t.activeStreams, target],
+                  isTerminated: t.isTerminated && target.status !== "live",
+                }
+              : t
+          )
+        );
+        return true;
       } catch (err: any) {
+        if (isStale()) return false;
         console.error("[LOGS] Failed to start stream for pod:", { podName, err });
         const errMsg = err?.message || String(err) || `Failed to open log stream for ${podName}`;
         setTabs((prev) =>
@@ -520,10 +578,10 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             };
           })
         );
-        return null;
+        return false;
       }
     },
-    [appendLogLine]
+    [appendLogLine, joinTabSession]
   );
 
   // Create or switch to Pod tab session when `pod` prop changes
@@ -583,15 +641,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         chosenContainer,
         getDeterministicColor(pod.name),
         initialPrevious
-      ).then((streamTarget) => {
-        if (streamTarget) {
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === tabId ? { ...t, activeStreams: [streamTarget] } : t
-            )
-          );
-        }
-      });
+      );
     }
 
     // Async fetch container details if not provided
@@ -623,19 +673,18 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       setTabs((prevTabs) => {
         let anyModified = false;
         const updatedTabs = prevTabs.map((tab) => {
-          const matchingStreams = tab.activeStreams.filter(
+          const podStreams = tab.activeStreams.filter(
             (s) => s.podName === podName && (!namespace || s.namespace === namespace)
           );
+          const matchingStreams = podStreams.filter((s) => !s.isTerminated);
           const isDirectPod =
             tab.kind === "Pod" &&
             tab.targetName === podName &&
             (!namespace || tab.namespace === namespace);
 
-          if (matchingStreams.length === 0 && !isDirectPod) {
-            return tab;
-          }
-
-          if (tab.isTerminated) {
+          // A pod tab also ends when its pod goes before the stream was up
+          const endsUnstarted = isDirectPod && podStreams.length === 0 && !tab.isTerminated;
+          if (matchingStreams.length === 0 && !endsUnstarted) {
             return tab;
           }
 
@@ -674,17 +723,15 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             isSystemBanner: true,
           });
 
+          const activeStreams = tab.activeStreams.map((s) =>
+            matchingStreams.includes(s) ? { ...s, status: "ended" as const, isTerminated: true } : s
+          );
+          const anyLive = activeStreams.some((s) => s.status === "live");
           return {
             ...tab,
-            isTerminated: true,
-            status: "ended" as const,
-            autoScroll: false,
+            ...(!anyLive && { isTerminated: true, status: "ended" as const, autoScroll: false }),
             lines: [...tab.lines, systemNoticeLine],
-            activeStreams: tab.activeStreams.map((s) =>
-              s.podName === podName && (!namespace || s.namespace === namespace)
-                ? { ...s, status: "ended" as const, isTerminated: true }
-                : s
-            ),
+            activeStreams,
           };
         });
 
@@ -791,10 +838,12 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     setActiveTabId(tabId);
 
     if (shouldFetch) {
+      const isStale = joinTabSession(tabId);
       // Resolve controller pods and stream simultaneously
       kubeApi
         .getControllerPods(workload.namespace, workload.kind, workload.name)
-        .then(async (resolvedPods) => {
+        .then((resolvedPods) => {
+          if (isStale()) return;
           if (!resolvedPods || resolvedPods.length === 0) {
             appendLogLine(tabId, {
               id: `sys-${Date.now()}`,
@@ -826,32 +875,15 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           );
 
           // Stream up to 25 pods concurrently
-          const streamPromises = resolvedPods.slice(0, 25).map((p, idx) => {
+          resolvedPods.slice(0, 25).forEach((p, idx) => {
             const color = STREAM_COLORS[idx % STREAM_COLORS.length];
             const defaultCont = p.containers?.[0] || "";
-            return startStreamForPod(
-              tabId,
-              p.namespace,
-              p.name,
-              defaultCont,
-              color,
-              false
-            );
+            startStreamForPod(tabId, p.namespace, p.name, defaultCont, color, false);
           });
-
-          const results = await Promise.all(streamPromises);
-          const validStreams = results.filter(
-            (s): s is LogStreamTarget => s !== null
-          );
-
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === tabId ? { ...t, activeStreams: validStreams } : t
-            )
-          );
         })
         .catch((err) => {
           console.error("[LOGS] Failed to resolve controller pods:", err);
+          if (isStale()) return;
           appendLogLine(tabId, {
             id: `sys-${Date.now()}`,
             streamId: "system",
@@ -864,7 +896,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           });
         });
     }
-  }, [workload, startStreamForPod, appendLogLine, combinedPods]);
+  }, [workload, startStreamForPod, appendLogLine, joinTabSession, combinedPods]);
 
   // Track opened combined signatures to avoid re-creating on re-renders
   const lastOpenedCombinedSigRef = useRef<string>("");
@@ -922,28 +954,10 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
     if (shouldStart) {
       // Concurrently stream all pods in combinedPods (up to 25 pods)
-      const streamPromises = combinedPods.slice(0, 25).map((p, idx) => {
+      combinedPods.slice(0, 25).forEach((p, idx) => {
         const color = STREAM_COLORS[idx % STREAM_COLORS.length];
         const defaultCont = p.containers?.[0] || p.name;
-        return startStreamForPod(
-          tabId,
-          p.namespace,
-          p.name,
-          defaultCont,
-          color,
-          false
-        );
-      });
-
-      Promise.all(streamPromises).then((results) => {
-        const validStreams = results.filter(
-          (s): s is LogStreamTarget => s !== null
-        );
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.id === tabId ? { ...t, activeStreams: validStreams } : t
-          )
-        );
+        startStreamForPod(tabId, p.namespace, p.name, defaultCont, color, false);
       });
     }
   }, [combinedPods, startStreamForPod]);
@@ -962,21 +976,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     (e: React.MouseEvent, tabIdToClose: string) => {
       e.stopPropagation();
 
-      // Clean up streams for this tab
-      activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, streamId) => {
-        if (tabId === tabIdToClose) {
-          manualStopStreamIdsRef.current.add(streamId);
-          try {
-            unsubscribe();
-          } catch {}
-          try {
-            stop();
-          } catch {}
-          activeStreamsRegistryRef.current.delete(streamId);
-        }
-      });
-
-      incomingQueuesRef.current.delete(tabIdToClose);
+      stopTabStreams(tabIdToClose);
       setTabs((prev) => {
         const remaining = prev.filter((t) => t.id !== tabIdToClose);
         if (remaining.length === 0) {
@@ -990,25 +990,15 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         return remaining;
       });
     },
-    [activeTabId, onClose]
+    [activeTabId, onClose, stopTabStreams]
   );
 
   // Close entire drawer and all open streams
   const handleCloseAll = useCallback(() => {
-    activeStreamsRegistryRef.current.forEach(({ unsubscribe, stop }, streamId) => {
-      manualStopStreamIdsRef.current.add(streamId);
-      try {
-        unsubscribe();
-      } catch {}
-      try {
-        stop();
-      } catch {}
-    });
-    activeStreamsRegistryRef.current.clear();
-    incomingQueuesRef.current.clear();
+    [...tabSessionsRef.current.keys()].forEach(stopTabStreams);
     setTabs([]);
     onClose();
-  }, [onClose]);
+  }, [onClose, stopTabStreams]);
 
   // Tab mutator helpers
   const updateActiveTab = useCallback(
@@ -1106,7 +1096,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         getDeterministicColor(targetPod.name);
 
       const defaultContainer = targetPod.containers?.[0] || targetPod.name;
-      const streamTarget = await startStreamForPod(
+      const started = await startStreamForPod(
         activeTab.id,
         targetPod.namespace,
         targetPod.name,
@@ -1115,16 +1105,12 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         false
       );
 
-      if (streamTarget) {
-        updateActiveTab((t) => {
-          const updatedStreams = [...t.activeStreams, streamTarget];
-          return {
-            ...t,
-            activeStreams: updatedStreams,
-            showPrefixes: true,
-            title: t.isCustomTitle ? t.title : deriveTabTitle(updatedStreams),
-          };
-        });
+      if (started) {
+        updateActiveTab((t) => ({
+          ...t,
+          showPrefixes: true,
+          title: t.isCustomTitle ? t.title : deriveTabTitle(t.activeStreams),
+        }));
       }
     },
     [activeTab, startStreamForPod, updateActiveTab]
@@ -1146,22 +1132,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       }
 
       // Stop old stream
-      activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, sId) => {
-        if (tabId === activeTab.id) {
-          manualStopStreamIdsRef.current.add(sId);
-          try {
-            unsubscribe();
-          } catch {}
-          try {
-            stop();
-          } catch {}
-          activeStreamsRegistryRef.current.delete(sId);
-        }
-      });
+      stopTabStreams(activeTab.id);
 
       // Restart stream on new container
       updateActiveTab((t) => ({ ...t, lines: [], activeStreams: [] }));
-      const newStream = await startStreamForPod(
+      await startStreamForPod(
         activeTab.id,
         activeTab.namespace,
         activeTab.targetName,
@@ -1170,11 +1145,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         activeTab.isPrevious,
         activeTab.timeRange
       );
-      if (newStream) {
-        updateActiveTab((t) => ({ ...t, activeStreams: [newStream] }));
-      }
     },
-    [activeTab, onSelectContainerProp, startStreamForPod, updateActiveTab]
+    [activeTab, onSelectContainerProp, startStreamForPod, stopTabStreams, updateActiveTab]
   );
 
   // Quick action: switch active tab from previous logs to live logs
@@ -1182,18 +1154,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     if (!activeTab) return;
 
     // Stop old stream(s) for this tab
-    activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, sId) => {
-      if (tabId === activeTab.id) {
-        manualStopStreamIdsRef.current.add(sId);
-        try {
-          unsubscribe();
-        } catch {}
-        try {
-          stop();
-        } catch {}
-        activeStreamsRegistryRef.current.delete(sId);
-      }
-    });
+    stopTabStreams(activeTab.id);
 
     // Clear lines, error states, and toggle isPrevious to false
     updateActiveTab((t) => ({
@@ -1213,7 +1174,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       selectedContainerProp ||
       "";
 
-    const newStream = await startStreamForPod(
+    const started = await startStreamForPod(
       activeTab.id,
       activeTab.namespace,
       activeTab.targetName,
@@ -1222,19 +1183,14 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       false // live streaming
     );
 
-    if (newStream) {
-      updateActiveTab((t) => ({
-        ...t,
-        activeStreams: [newStream],
-        status: "streaming",
-      }));
-    }
+    if (started) updateActiveTab((t) => ({ ...t, status: "streaming" }));
   }, [
     activeTab,
     activeContainerOverride,
     podContainers,
     selectedContainerProp,
     startStreamForPod,
+    stopTabStreams,
     updateActiveTab,
   ]);
 
@@ -1311,7 +1267,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   // Local immediate state for search input to decouple keystroke typing from background filtering
   const [searchInput, setSearchInput] = useState("");
   const deferredQuery = useDeferredValue(searchInput);
-  const [workerFilteredIndices, setWorkerFilteredIndices] = useState<number[] | null>(null);
 
   // Virtualized list scroll tracking
   const [scrollTop, setScrollTop] = useState(0);
@@ -1331,43 +1286,12 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- activeTab changes with every batch of log lines
   }, [deferredQuery, activeTab?.id, updateActiveTab]);
 
-  // Web Worker off-thread filtering for buffers >= 2,000 lines
-  useEffect(() => {
-    if (!activeTab || activeTab.kind === "Exec") return;
-    const q = deferredQuery.trim().toLowerCase();
-    if (!q || !isSearchOpen) {
-      setWorkerFilteredIndices(null);
-      return;
-    }
-
-    if (activeTab.lines.length >= 2000) {
-      let isSubscribed = true;
-      const lowerLines = activeTab.lines.map((l) => l.lower);
-      logFilterWorkerClient.filter(q, lowerLines).then((indices) => {
-        if (isSubscribed) {
-          setWorkerFilteredIndices(indices);
-        }
-      });
-      return () => {
-        isSubscribed = false;
-      };
-    } else {
-      setWorkerFilteredIndices(null);
-    }
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- lists the activeTab fields it reads, so other tab changes do not re-filter large logs
-  }, [deferredQuery, isSearchOpen, activeTab?.id, activeTab?.lines, activeTab?.kind]);
-
-  // Filtered indices: uses worker results for >= 2000 lines, synchronous inline for < 2000 lines
+  // Line indices matching the search query
   const filteredIndices = useMemo<number[] | null>(() => {
     if (!activeTab || !isSearchOpen) return null;
     const q = deferredQuery.trim().toLowerCase();
     if (!q) return null;
 
-    if (activeTab.lines.length >= 2000) {
-      return workerFilteredIndices;
-    }
-
-    // Fast-path synchronous main-thread filtering for < 2000 lines using pre-lowercased string
     const matches: number[] = [];
     const lines = activeTab.lines;
     const len = lines.length;
@@ -1377,7 +1301,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       }
     }
     return matches;
-  }, [activeTab, isSearchOpen, deferredQuery, workerFilteredIndices]);
+  }, [activeTab, isSearchOpen, deferredQuery]);
 
   // Visible lines: zero-allocation evaluation of hidden pods and compiled substring/regex filter rules
   const visibleLines = useMemo<ProcessedLogLine[]>(() => {
@@ -1436,20 +1360,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
       const currentStreams = [...activeTab.activeStreams];
       // Stop existing streams cleanly without triggering container-gone beep
-      activeStreamsRegistryRef.current.forEach(({ tabId, unsubscribe, stop }, sId) => {
-        if (tabId === activeTab.id) {
-          manualStopStreamIdsRef.current.add(sId);
-          try {
-            unsubscribe();
-          } catch {}
-          try {
-            stop();
-          } catch {}
-          activeStreamsRegistryRef.current.delete(sId);
-        }
-      });
-
-      incomingQueuesRef.current.delete(activeTab.id);
+      stopTabStreams(activeTab.id);
       updateActiveTab((t) => ({
         ...t,
         timeRange: nextRange,
@@ -1490,12 +1401,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           )
         )
       );
-      const valid = restarted.filter((s): s is LogStreamTarget => s !== null);
-      updateActiveTab((t) => ({
-        ...t,
-        activeStreams: valid,
-        status: valid.length > 0 ? "streaming" : t.status,
-      }));
+      if (restarted.includes(true)) updateActiveTab((t) => ({ ...t, status: "streaming" }));
       showDrawerToast(`Time range set to ${getTimeRangeOption(nextRange).label}`);
     },
     [
@@ -1503,6 +1409,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       activeContainerOverride,
       podContainers,
       startStreamForPod,
+      stopTabStreams,
       updateActiveTab,
       showDrawerToast,
     ]
@@ -1754,7 +1661,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const handleCloseSearch = useCallback(() => {
     setIsSearchOpen(false);
     setSearchInput("");
-    setWorkerFilteredIndices(null);
     updateActiveTab((t) => ({ ...t, searchQuery: "" }));
     setActiveMatchIndex(0);
   }, [updateActiveTab]);
@@ -2256,7 +2162,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               t.id === activeTabId ? "flex flex-col" : "hidden"
             }`}
           >
-            <ExecTerminalView
+            <ExecDrawerTab
               namespace={t.namespace}
               podName={t.targetName}
               containerName={activeContainerOverride[t.id] || t.containerName}

@@ -331,7 +331,7 @@ func TestKubeBridge_RestartPod_Validation(t *testing.T) {
 
 func TestKubeBridge_GetJobLatestPod_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	_, err := bridgeNoCM.GetJobLatestPod("default", "my-job")
+	_, err := bridgeNoCM.GetJobLatestPod("Job", "default", "my-job")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}

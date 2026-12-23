@@ -22,29 +22,39 @@ import (
 // transmit PTY dimension resize events from xterm.js to client-go SPDY stream.
 type terminalSizeQueue struct {
 	sizeChan chan *remotecommand.TerminalSize
+	last     atomic.Pointer[remotecommand.TerminalSize]
+	done     chan struct{}
 }
 
 func newTerminalSizeQueue() *terminalSizeQueue {
 	return &terminalSizeQueue{
 		sizeChan: make(chan *remotecommand.TerminalSize, 16),
+		done:     make(chan struct{}),
 	}
 }
 
 // Next blocks until a new terminal size is pushed, or returns nil when closed.
 func (q *terminalSizeQueue) Next() *remotecommand.TerminalSize {
-	size, ok := <-q.sizeChan
-	if !ok {
+	select {
+	case size := <-q.sizeChan:
+		return size
+	case <-q.done:
 		return nil
 	}
-	return size
 }
 
-// resize pushes new columns and rows dimensions.
+// close releases the stream waiting in Next. Call it once, when that stream has ended.
+func (q *terminalSizeQueue) close() {
+	close(q.done)
+}
+
+// resize pushes new columns and rows dimensions. It never blocks.
 func (q *terminalSizeQueue) resize(cols, rows uint16) {
 	if cols == 0 || rows == 0 {
 		return
 	}
 	size := &remotecommand.TerminalSize{Width: cols, Height: rows}
+	q.last.Store(size)
 	select {
 	case q.sizeChan <- size:
 	default:
@@ -53,7 +63,10 @@ func (q *terminalSizeQueue) resize(cols, rows uint16) {
 		case <-q.sizeChan:
 		default:
 		}
-		q.sizeChan <- size
+		select {
+		case q.sizeChan <- size:
+		default:
+		}
 	}
 }
 
@@ -69,6 +82,28 @@ func (w *chunkWriter) Write(p []byte) (n int, err error) {
 		w.onChunk(cp)
 	}
 	return len(p), nil
+}
+
+// shellMissing reports whether an exec attempt failed because the container lacks that shell. A shell
+// that sent output did start, so whatever it exited with came from the user's last command. Docker is
+// the exception: it sends its own "cannot start" message as output.
+func shellMissing(err error, firstOutput *string, duration time.Duration) bool {
+	if err == nil {
+		return false
+	}
+	if firstOutput != nil {
+		return strings.HasPrefix(*firstOutput, "OCI runtime exec failed")
+	}
+	if exitErr, ok := err.(interface{ ExitStatus() int }); ok && (exitErr.ExitStatus() == 127 || exitErr.ExitStatus() == 126) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, hint := range []string{"not found", "executable", "no such file", "exit code 126", "exit code 127", "exit status 126", "exit status 127"} {
+		if strings.Contains(msg, hint) {
+			return true
+		}
+	}
+	return duration < 1500*time.Millisecond
 }
 
 // ExecSession tracks the active state of an interactive PTY session.
@@ -217,12 +252,13 @@ func (m *ExecSessionManager) StartSession(
 				continue
 			}
 
-			var bytesReceived atomic.Int64
+			var firstOutput atomic.Pointer[string]
 			stdoutWriter := &chunkWriter{
 				onChunk: func(chunk []byte) {
-					bytesReceived.Add(int64(len(chunk)))
+					text := string(chunk)
+					firstOutput.CompareAndSwap(nil, &text)
 					if onStdout != nil {
-						onStdout(sessionID, string(chunk))
+						onStdout(sessionID, text)
 					}
 				},
 			}
@@ -236,30 +272,9 @@ func (m *ExecSessionManager) StartSession(
 				TerminalSizeQueue: sizeQueue,
 			})
 
-			duration := time.Since(streamStart)
+			sizeQueue.close()
 
-			// Determine if execution failed due to missing binary / exit status 127/126
-			isMissingBinary := false
-			if streamErr != nil {
-				errStr := strings.ToLower(streamErr.Error())
-				isExit127 := false
-				if exitErr, ok := streamErr.(interface{ ExitStatus() int }); ok && (exitErr.ExitStatus() == 127 || exitErr.ExitStatus() == 126) {
-					isExit127 = true
-				}
-
-				if strings.Contains(errStr, "not found") ||
-					strings.Contains(errStr, "stat") ||
-					strings.Contains(errStr, "executable") ||
-					strings.Contains(errStr, "no such file") ||
-					strings.Contains(errStr, "exit code 126") ||
-					strings.Contains(errStr, "exit code 127") ||
-					strings.Contains(errStr, "exit status 126") ||
-					strings.Contains(errStr, "exit status 127") ||
-					isExit127 ||
-					(duration < 1500*time.Millisecond && bytesReceived.Load() == 0) {
-					isMissingBinary = true
-				}
-			}
+			isMissingBinary := shellMissing(streamErr, firstOutput.Load(), time.Since(streamStart))
 
 			if isMissingBinary && i < len(commandsToTry)-1 {
 				slog.Info("Exec attempt failed, falling back to next shell",
@@ -268,12 +283,18 @@ func (m *ExecSessionManager) StartSession(
 					"nextCmd", commandsToTry[i+1],
 					"error", streamErr,
 				)
-				// Re-create stdin pipe for clean fallback attempt
+				// Give the next shell its own stdin pipe and size queue, starting at the current size
 				_ = stdinWriter.Close()
 				stdinReader, stdinWriter = io.Pipe()
 				m.mu.Lock()
+				size := sizeQueue.last.Load()
+				sizeQueue = newTerminalSizeQueue()
+				if size != nil {
+					sizeQueue.resize(size.Width, size.Height)
+				}
 				if curr, ok := m.sessions[sessionID]; ok {
 					curr.stdinWriter = stdinWriter
+					curr.sizeQueue = sizeQueue
 				}
 				m.mu.Unlock()
 				continue
@@ -328,6 +349,10 @@ func (m *ExecSessionManager) StartSession(
 func (m *ExecSessionManager) Write(sessionID string, data string) error {
 	m.mu.RLock()
 	session, exists := m.sessions[sessionID]
+	var stdin io.WriteCloser
+	if session != nil {
+		stdin = session.stdinWriter // replaced when the session falls back to another shell
+	}
 	m.mu.RUnlock()
 
 	if !exists || session == nil {
@@ -337,19 +362,20 @@ func (m *ExecSessionManager) Write(sessionID string, data string) error {
 		return fmt.Errorf("exec session %q is closed", sessionID)
 	}
 
-	if session.stdinWriter == nil {
+	if stdin == nil {
 		return fmt.Errorf("exec session %q has no stdin writer", sessionID)
 	}
 
-	_, err := session.stdinWriter.Write([]byte(data))
+	_, err := stdin.Write([]byte(data))
 	return err
 }
 
 // Resize pushes new columns and rows dimensions to the active terminal size queue.
 func (m *ExecSessionManager) Resize(sessionID string, cols, rows uint16) error {
+	// Held throughout, so a resize cannot land on a size queue that is just being replaced
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	session, exists := m.sessions[sessionID]
-	m.mu.RUnlock()
 
 	if !exists || session == nil {
 		return fmt.Errorf("exec session %q not found", sessionID)

@@ -21,7 +21,7 @@ import { AboutModal } from "./components/Common/AboutModal";
 import { NodesView } from "./components/Cluster/NodesView";
 import { ServicesIngressView } from "./components/Cluster/ServicesIngressView";
 import { ConfigMapsSecretsView } from "./components/Cluster/ConfigMapsSecretsView";
-import { reportApiError } from "./hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "./hooks/useNotificationStore";
 import { usePinnedItems, PinnedItem } from "./hooks/usePinnedItems";
 import { useQuickTools, QuickToolId } from "./hooks/useQuickTools";
 import { useTheme } from "./hooks/useTheme";
@@ -31,7 +31,6 @@ import { EventsOn } from "../wailsjs/runtime/runtime";
 import { DedicatedLogWindow } from "./components/Logs/DedicatedLogWindow";
 import { usePodAlertMonitor } from "./hooks/usePodAlertMonitor";
 import {
-  AlertCircle,
   CheckCircle2,
 } from "lucide-react";
 
@@ -202,12 +201,13 @@ function MainWindow() {
   const [isContextsLoading, setIsContextsLoading] = useState<boolean>(true);
   const [isNamespacesLoading, setIsNamespacesLoading] = useState<boolean>(true);
   const hasBootstrapped = useRef(false);
+  const [startupAttempt, setStartupAttempt] = useState(0);
 
   // Pods state
   const [pods, setPods] = useState<ipc.PodSummary[]>([]);
-  const [loadingPods, setLoadingPods] = useState<boolean>(false);
+  const [loadingPods, setLoadingPods] = useState<boolean>(true);
   const [loadingContext, setLoadingContext] = useState<boolean>(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [podsLoadFailed, setPodsLoadFailed] = useState<boolean>(false);
   const [podSearchTerm, setPodSearchTerm] = useState<string>("");
 
   // Live monitor for configured pod alerts (restart, recreate, failure -> sound, focus, notification)
@@ -447,7 +447,10 @@ function MainWindow() {
           setActiveContext(initialCtx);
           setActiveNamespace(initialNs);
           setPods(initialPods);
-          setLoadingPods(false);
+          // With a context set, refreshPods runs next and ends the loading state
+          setLoadingPods(initialCtx !== "");
+          setPodsLoadFailed(false);
+          clearApiError("connect to Kubernetes");
           setLoadingContext(false);
 
           hasBootstrapped.current = true;
@@ -480,7 +483,10 @@ function MainWindow() {
         }
       } catch (err: any) {
         console.error("[STARTUP] Fast path bootstrap failed:", err);
-        setErrorMessage(err?.message || "Failed to initialize Kubernetes connection");
+        if (!isMounted) return;
+        reportApiError(err, "connect to Kubernetes");
+        setLoadingPods(false);
+        setPodsLoadFailed(true);
         setIsContextsLoading(false);
         setIsNamespacesLoading(false);
       }
@@ -491,7 +497,13 @@ function MainWindow() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [startupAttempt]);
+
+  // Without a context there are no pods to refresh, so start over
+  const retryStartup = () => {
+    setLoadingPods(true);
+    setStartupAttempt((n) => n + 1);
+  };
 
   // Phase 2: Background Warm-Up Event Subscriptions
   useEffect(() => {
@@ -589,12 +601,13 @@ function MainWindow() {
     if (!activeContext) return;
     const seq = ++podRequestSeqRef.current;
     setLoadingPods(true);
-    setErrorMessage(null);
     try {
       const podList = await kubeApi.getPods(activeNamespace, fromWatch);
       if (seq !== podRequestSeqRef.current) return;
       const safePods = Array.isArray(podList) ? podList : [];
       setPods(safePods);
+      setPodsLoadFailed(false);
+      clearApiError("load pods");
 
       // If pods appeared from namespaces not yet in the picker (e.g. Docker/cluster came
       // online after startup), refresh the namespace list automatically.
@@ -609,8 +622,8 @@ function MainWindow() {
       if (seq !== podRequestSeqRef.current) return;
       console.error("[APP] Failed to retrieve pods from cluster:", err);
       setPods([]);
-      reportApiError(err, "pods", activeNamespace);
-      setErrorMessage(err?.message || "Failed to retrieve pods from cluster");
+      setPodsLoadFailed(true);
+      reportApiError(err, "load pods", activeNamespace);
     } finally {
       if (seq === podRequestSeqRef.current) setLoadingPods(false);
     }
@@ -661,6 +674,7 @@ function MainWindow() {
     setLoadingContext(true);
     try {
       await kubeApi.switchContext(contextName);
+      clearApiError("switch context");
       // Everything on screen belongs to the previous cluster. Drop it, and anything still in
       // flight, so no action can target a same-named resource in the new one.
       podRequestSeqRef.current++;
@@ -691,7 +705,7 @@ function MainWindow() {
       return true;
     } catch (err: any) {
       console.error("[APP] Failed to switch context:", err);
-      setErrorMessage(err?.message || `Failed to switch context to ${contextName}`);
+      reportApiError(err, "switch context");
       return false;
     } finally {
       setIsContextsLoading(false);
@@ -904,10 +918,7 @@ function MainWindow() {
       }, 1500);
     } catch (err: any) {
       console.error("[ACTION-ERR] Failed to execute pod action:", err);
-      const errMsg = err?.message || String(err) || "Unknown error";
-      reportApiError(err, type, pod.namespace);
-      setErrorMessage(`Action failed on pod "${pod.name}": ${errMsg}`);
-      setToastMessage(`Action failed: ${errMsg}`);
+      reportApiError(err, `${type === "kill" ? "delete" : "restart"} pod "${pod.name}"`, pod.namespace);
     } finally {
       setIsActionSubmitting(false);
       setTimeout(() => setToastMessage(null), 4000);
@@ -925,8 +936,7 @@ function MainWindow() {
       const jobPod = await kubeApi.getJobLatestPod(kind, namespace, name);
       if (jobPod) handleSelectPod(jobPod, previous);
     } catch (err: any) {
-      setToastMessage(err?.message || String(err));
-      setTimeout(() => setToastMessage(null), 3500);
+      reportApiError(err, `open logs of ${kind} "${name}"`, namespace);
     }
   };
 
@@ -980,23 +990,6 @@ function MainWindow() {
           onOpenSettings={() => setIsSettingsOpen(true)}
         />
 
-        {/* Global Error Banner (if any) */}
-        {errorMessage && (
-          <div className="bg-rose-950/80 border-b border-rose-800 text-rose-300 px-4 py-2 text-xs flex items-center justify-between">
-            <div className="flex items-center space-x-2">
-              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
-              <span>{errorMessage}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setErrorMessage(null)}
-              className="text-rose-400 hover:text-rose-200 text-xs font-bold px-2 py-0.5"
-            >
-              ✕
-            </button>
-          </div>
-        )}
-
         {/* Toast Notification */}
         {toastMessage && (
           <div className="bg-cyan-950/90 border-b border-cyan-800 text-cyan-300 px-4 py-2 text-xs flex items-center justify-between animate-in slide-in-from-top-2 duration-150">
@@ -1027,7 +1020,8 @@ function MainWindow() {
                   selectedPod={selectedPod}
                   onSelectPod={handleSelectPod}
                   loading={loadingPods}
-                  onRefresh={() => refreshPods()}
+                  loadFailed={podsLoadFailed}
+                  onRefresh={activeContext ? () => refreshPods() : retryStartup}
                   activeNamespace={activeNamespace}
                   onSelectNamespace={handleSelectNamespace}
                   isPodPinned={isPodCurrentlyPinned}

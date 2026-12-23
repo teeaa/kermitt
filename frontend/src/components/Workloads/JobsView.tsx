@@ -23,7 +23,7 @@ import {
 } from "../../hooks/useTableColumns";
 import { ColumnVisibilityMenu } from "../Common/ColumnVisibilityMenu";
 import { kubeApi } from "../../services/kubeApi";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
 import { useWorkloadRefresh } from "../../hooks/useWorkloadRefresh";
 import { ResizableTableHead } from "../Common/ResizableTableHead";
 import { useTableDensity } from "../../context/TableDensityContext";
@@ -236,6 +236,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   const [jobsList, setJobsList] = useState<JobItem[]>([]);
   const [cronJobsList, setCronJobsList] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const fetchWorkloads = useCallback(async () => {
     setLoading(true);
@@ -252,6 +253,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
         const data = await kubeApi.getCronJobs(activeNamespace);
         setCronJobsList(data || []);
       }
+      setLoadFailed(false);
+      clearApiError(`load ${resourceType}`);
     } catch (err) {
       console.error("[JOBS/CRONJOBS] Failed to fetch data:", err);
       if (resourceType === "jobs") {
@@ -259,7 +262,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
       } else {
         setCronJobsList([]);
       }
-      reportApiError(err, resourceType, activeNamespace);
+      setLoadFailed(true);
+      reportApiError(err, `load ${resourceType}`, activeNamespace);
     } finally {
       setLoading(false);
     }
@@ -286,7 +290,11 @@ export const JobsView: React.FC<JobsViewProps> = ({
     if (cronResult.status === "fulfilled") {
       setCronJobsList(cronResult.value || []);
     }
-  }, [activeNamespace]);
+    if ((resourceType === "jobs" ? jobsResult : cronResult).status === "fulfilled") {
+      setLoadFailed(false);
+      clearApiError(`load ${resourceType}`);
+    }
+  }, [resourceType, activeNamespace]);
 
   useWorkloadRefresh(refreshWorkloads);
 
@@ -339,7 +347,6 @@ export const JobsView: React.FC<JobsViewProps> = ({
       console.error("[JOBS] Confirmation action failed:", err);
       const errMsg = err?.message || (typeof err === "string" ? err : "Failed to execute action");
       setConfirmError(errMsg);
-      reportApiError(err, confirmDialog.actionType, confirmDialog.namespace);
     } finally {
       setIsConfirmSubmitting(false);
     }
@@ -633,7 +640,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={jobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
                       <span className="text-slate-300 font-medium">
                         Loading jobs...
@@ -647,10 +654,12 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={jobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <Briefcase className="w-8 h-8 text-slate-600" />
                       <span className="text-slate-300 font-medium">
-                        {activeNamespace === "all"
+                        {loadFailed
+                          ? "Couldn't load jobs"
+                          : activeNamespace === "all"
                           ? "No jobs found in cluster"
                           : `No jobs found in namespace "${activeNamespace}"`}
                       </span>
@@ -788,7 +797,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={cronJobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
                       <span className="text-slate-300 font-medium">
                         Loading cronjobs...
@@ -802,10 +811,12 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     colSpan={cronJobsCols.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <CalendarClock className="w-8 h-8 text-slate-600" />
                       <span className="text-slate-300 font-medium">
-                        {activeNamespace === "all"
+                        {loadFailed
+                          ? "Couldn't load cronjobs"
+                          : activeNamespace === "all"
                           ? "No cronjobs found in cluster"
                           : `No cronjobs found in namespace "${activeNamespace}"`}
                       </span>

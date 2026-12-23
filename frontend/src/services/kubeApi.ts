@@ -1,6 +1,7 @@
 import * as KubeBridge from "../../wailsjs/go/ipc/KubeBridge";
 import { ipc } from "../../wailsjs/go/models";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
+import { explainError, toUserError } from "../utils/errors";
 
 export interface LogPayload {
   streamId: string;
@@ -153,7 +154,7 @@ type BackendMethod = {
 type Result<K extends BackendMethod> = Awaited<ReturnType<Backend[K]>>;
 
 /**
- * Calls the backend, logging the request and any failure before passing the failure on.
+ * Calls the backend, logging the request and any failure before passing the failure on in user-friendly form.
  * The arguments are logged, so never use it for secrets, typed shell text or file contents.
  */
 async function call<K extends BackendMethod>(method: K, ...args: Parameters<Backend[K]>): Promise<Result<K>> {
@@ -162,7 +163,7 @@ async function call<K extends BackendMethod>(method: K, ...args: Parameters<Back
     return await (KubeBridge[method] as (...a: any[]) => Promise<any>)(...args);
   } catch (err) {
     console.error(`[IPC-ERR] ${method} failed:`, err);
-    throw err;
+    throw toUserError(err);
   }
 }
 
@@ -316,7 +317,8 @@ export const kubeApi = {
   /** Reports connectivity, latency, endpoint and server version; a failure is a "disconnected" result */
   getClusterHealthInfo: async (): Promise<ipc.ClusterHealthInfo> => {
     try {
-      return await call("GetClusterHealthInfo");
+      const info = await call("GetClusterHealthInfo");
+      return new ipc.ClusterHealthInfo({ ...info, error: info.error && explainError(info.error) });
     } catch (err: any) {
       return new ipc.ClusterHealthInfo({ error: err?.message || "Failed to query health info" });
     }

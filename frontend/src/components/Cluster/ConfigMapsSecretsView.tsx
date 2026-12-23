@@ -22,7 +22,7 @@ import { ConfigDataModal } from "./ConfigDataModal";
 import { ResourceYamlModal } from "./ResourceYamlModal";
 import { kubeApi } from "../../services/kubeApi";
 import { ipc } from "../../../wailsjs/go/models";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
 import { ResizableTableHead } from "../Common/ResizableTableHead";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { useCopy } from "../../hooks/useCopy";
@@ -143,6 +143,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
   const [configMapsList, setConfigMapsList] = useState<ipc.ConfigMapSummary[]>([]);
   const [secretsList, setSecretsList] = useState<ipc.SecretSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState({ configmaps: false, secrets: false });
 
   // Inspector data modal state
   const [inspectDataTarget, setInspectDataTarget] = useState<{
@@ -187,8 +188,11 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
     if (seq !== fetchSeqRef.current) return;
     setConfigMapsList((cmResult.status === "fulfilled" && cmResult.value) || []);
     setSecretsList((secResult.status === "fulfilled" && secResult.value) || []);
-    if (cmResult.status === "rejected") reportApiError(cmResult.reason, "configmaps", activeNamespace);
-    if (secResult.status === "rejected") reportApiError(secResult.reason, "secrets", activeNamespace);
+    setLoadFailed({ configmaps: cmResult.status === "rejected", secrets: secResult.status === "rejected" });
+    if (cmResult.status === "rejected") reportApiError(cmResult.reason, "load configmaps", activeNamespace);
+    else clearApiError("load configmaps");
+    if (secResult.status === "rejected") reportApiError(secResult.reason, "load secrets", activeNamespace);
+    else clearApiError("load secrets");
     onCountsChange?.();
     setLoading(false);
   };
@@ -429,7 +433,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={cmTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      <div className="flex flex-col items-center justify-center space-y-2">
+                      <div className="table-message space-y-2">
                         <RotateCw className="w-5 h-5 animate-spin text-cyan-400" />
                         <span>Loading configmaps from cluster...</span>
                       </div>
@@ -441,9 +445,15 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={cmTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      {searchTerm
-                        ? `No ConfigMaps matching "${searchTerm}"`
-                        : "No ConfigMaps found in this namespace."}
+                      <div className="table-message">
+                        <span>
+                          {loadFailed.configmaps
+                            ? "Couldn't load configmaps"
+                            : searchTerm
+                            ? `No ConfigMaps matching "${searchTerm}"`
+                            : "No ConfigMaps found in this namespace."}
+                        </span>
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -550,7 +560,7 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={secTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      <div className="flex flex-col items-center justify-center space-y-2">
+                      <div className="table-message space-y-2">
                         <RotateCw className="w-5 h-5 animate-spin text-cyan-400" />
                         <span>Loading secrets from cluster...</span>
                       </div>
@@ -562,9 +572,15 @@ export const ConfigMapsSecretsView: React.FC<ConfigMapsSecretsViewProps> = ({
                       colSpan={secTable.visibleColumns.length}
                       className="py-20 text-center text-slate-500 font-mono"
                     >
-                      {searchTerm
-                        ? `No Secrets matching "${searchTerm}"`
-                        : "No Secrets found in this namespace."}
+                      <div className="table-message">
+                        <span>
+                          {loadFailed.secrets
+                            ? "Couldn't load secrets"
+                            : searchTerm
+                            ? `No Secrets matching "${searchTerm}"`
+                            : "No Secrets found in this namespace."}
+                        </span>
+                      </div>
                     </td>
                   </tr>
                 ) : (

@@ -24,7 +24,7 @@ import { WorkloadDetailsModal } from "./WorkloadDetailsModal";
 import { ScaleReplicasModal } from "../Common/ScaleReplicasModal";
 import { ConfirmDialog } from "../Common/ConfirmDialog";
 import { kubeApi } from "../../services/kubeApi";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
 import { useCopy } from "../../hooks/useCopy";
 import { menuPositionAt } from "../../hooks/useDismissableMenu";
 import { useWorkloadRefresh } from "../../hooks/useWorkloadRefresh";
@@ -134,6 +134,7 @@ export function WorkloadsView<T extends WorkloadItem, TKey extends string>({
   const { copiedItem, copy } = useCopy(onToast);
   const [items, setItems] = useState<T[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Sequence number of the latest list request; older responses are ignored
   const fetchSeqRef = useRef(0);
@@ -146,13 +147,16 @@ export function WorkloadsView<T extends WorkloadItem, TKey extends string>({
         const data = await list(activeNamespace);
         if (seq !== fetchSeqRef.current) return;
         setItems(data.map((item) => ({ ...item, status: item.status || "Ready" })));
+        setLoadFailed(false);
+        clearApiError(`load ${resourceKey}`);
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
         console.error(`[WORKLOADS] Failed to fetch ${resourceKey}:`, err);
         // A failed background refresh keeps the last known rows on screen
         if (!silent) {
           setItems([]);
-          reportApiError(err, resourceKey, activeNamespace);
+          setLoadFailed(true);
+          reportApiError(err, `load ${resourceKey}`, activeNamespace);
         }
       } finally {
         // Always clear: a silent refresh may have superseded the request that set it
@@ -220,9 +224,8 @@ export function WorkloadsView<T extends WorkloadItem, TKey extends string>({
     try {
       await kubeApi.scaleWorkload(activeContext, item.namespace, kind, item.name, replicas);
       onToast(`Scaled ${noun} "${item.name}" to ${replicas} replicas.`);
-    } catch (err: any) {
-      reportApiError(err, `scale ${noun}`, item.namespace);
-      onToast(`Failed to scale ${noun} "${item.name}": ${err?.message || err}`);
+    } catch (err) {
+      reportApiError(err, `scale ${noun} "${item.name}"`, item.namespace);
     }
     await fetchItems(true);
   };
@@ -426,7 +429,7 @@ export function WorkloadsView<T extends WorkloadItem, TKey extends string>({
                   colSpan={visibleColumns.length}
                   className="py-16 text-center text-slate-500"
                 >
-                  <div className="flex flex-col items-center justify-center space-y-2">
+                  <div className="table-message space-y-2">
                     <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
                     <span className="text-slate-300 font-medium">
                       Loading {resourceKey}...
@@ -440,10 +443,12 @@ export function WorkloadsView<T extends WorkloadItem, TKey extends string>({
                   colSpan={visibleColumns.length}
                   className="py-16 text-center text-slate-500"
                 >
-                  <div className="flex flex-col items-center justify-center space-y-2">
+                  <div className="table-message space-y-2">
                     <Icon className="w-8 h-8 text-slate-600" />
                     <span className="text-slate-300 font-medium">
-                      {activeNamespace === "all"
+                      {loadFailed
+                        ? `Couldn't load ${resourceKey}`
+                        : activeNamespace === "all"
                         ? `No ${resourceKey} found in cluster`
                         : `No ${resourceKey} found in namespace "${activeNamespace}"`}
                     </span>

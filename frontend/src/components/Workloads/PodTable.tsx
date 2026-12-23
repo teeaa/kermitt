@@ -206,6 +206,7 @@ interface PodTableProps {
   selectedPod: ipc.PodSummary | null;
   onSelectPod: (pod: ipc.PodSummary, previous?: boolean) => void;
   loading?: boolean;
+  loadFailed?: boolean;
   onRefresh?: () => void;
   activeNamespace: string;
   onSelectNamespace?: (namespace: string) => void;
@@ -243,6 +244,7 @@ export const PodTable: React.FC<PodTableProps> = ({
   selectedPod,
   onSelectPod,
   loading = false,
+  loadFailed = false,
   onRefresh,
   activeNamespace,
   onSelectNamespace,
@@ -748,11 +750,27 @@ export const PodTable: React.FC<PodTableProps> = ({
                   )}
                 </tr>
               ))
+            ) : loadFailed && safePods.length === 0 ? (
+              /* The error itself is in the alert; an empty list would wrongly say there are no pods */
+              <tr>
+                <td colSpan={visibleColumns.length} className="py-16 text-center">
+                  <div className="table-message space-y-3">
+                    <h3 className="text-sm font-medium text-slate-200">Couldn't load pods</h3>
+                    <button
+                      type="button"
+                      onClick={onRefresh}
+                      className="px-3.5 py-1.5 rounded-md text-xs font-medium bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-800 transition-colors shadow-xs cursor-pointer"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                </td>
+              </tr>
             ) : safePods.length === 0 ? (
               /* 2. Empty Namespace State */
               <tr>
                 <td colSpan={visibleColumns.length} className="py-16 text-center text-slate-400">
-                  <div className="flex flex-col items-center justify-center space-y-3 max-w-sm mx-auto">
+                  <div className="table-message space-y-3">
                     <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 shadow-inner">
                       <Boxes className="w-6 h-6 text-slate-400" />
                     </div>
@@ -784,7 +802,7 @@ export const PodTable: React.FC<PodTableProps> = ({
               /* 3. Search / Filter Mismatch State */
               <tr>
                 <td colSpan={visibleColumns.length} className="py-16 text-center text-slate-500">
-                  <div className="flex flex-col items-center justify-center space-y-3 max-w-sm mx-auto">
+                  <div className="table-message space-y-3">
                     <div className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500">
                       <Filter className="w-5 h-5 text-slate-400" />
                     </div>

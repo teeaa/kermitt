@@ -20,7 +20,7 @@ import { ServicesIngressContextMenu } from "./ServicesIngressContextMenu";
 import { ResourceYamlModal } from "./ResourceYamlModal";
 import { kubeApi } from "../../services/kubeApi";
 import { ipc } from "../../../wailsjs/go/models";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
 import { ResizableTableHead } from "../Common/ResizableTableHead";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { useCopy } from "../../hooks/useCopy";
@@ -184,6 +184,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
   const [servicesList, setServicesList] = useState<ipc.ServiceSummary[]>([]);
   const [ingressesList, setIngressesList] = useState<ipc.IngressSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState({ services: false, ingresses: false });
 
   // Inspector modal state
   const [inspectYamlTarget, setInspectYamlTarget] = useState<{
@@ -209,8 +210,11 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
     ]);
     setServicesList((svcResult.status === "fulfilled" && svcResult.value) || []);
     setIngressesList((ingResult.status === "fulfilled" && ingResult.value) || []);
-    if (svcResult.status === "rejected") reportApiError(svcResult.reason, "services", activeNamespace);
-    if (ingResult.status === "rejected") reportApiError(ingResult.reason, "ingresses", activeNamespace);
+    setLoadFailed({ services: svcResult.status === "rejected", ingresses: ingResult.status === "rejected" });
+    if (svcResult.status === "rejected") reportApiError(svcResult.reason, "load services", activeNamespace);
+    else clearApiError("load services");
+    if (ingResult.status === "rejected") reportApiError(ingResult.reason, "load ingresses", activeNamespace);
+    else clearApiError("load ingresses");
     setLoading(false);
   };
 
@@ -398,7 +402,9 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                     colSpan={svcTable.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    {loading ? "Loading services..." : "No services found."}
+                    <div className="table-message">
+                      <span>{loading ? "Loading services..." : loadFailed.services ? "Couldn't load services" : "No services found."}</span>
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -510,7 +516,9 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                     colSpan={ingTable.visibleColumns.length}
                     className="py-16 text-center text-slate-500"
                   >
-                    {loading ? "Loading ingresses..." : "No ingresses found."}
+                    <div className="table-message">
+                      <span>{loading ? "Loading ingresses..." : loadFailed.ingresses ? "Couldn't load ingresses" : "No ingresses found."}</span>
+                    </div>
                   </td>
                 </tr>
               ) : (

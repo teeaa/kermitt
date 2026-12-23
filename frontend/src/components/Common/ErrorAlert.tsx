@@ -44,12 +44,12 @@ export const ErrorAlert: React.FC = () => {
       className="fixed top-4 right-4 z-50 flex flex-col space-y-2.5 max-w-lg w-[calc(100vw-2rem)] sm:w-[460px] pointer-events-auto"
     >
       {notifications.length > 1 && (
-        <div className="flex items-center justify-between px-2 py-0.5 text-[11px] text-rose-300 font-mono">
-          <span>{notifications.length} Active System Alerts</span>
+        <div className="flex items-center justify-between px-3.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl text-[11px] text-slate-300">
+          <span>{notifications.length} problems</span>
           <button
             type="button"
             onClick={() => notificationStore.clear()}
-            className="flex items-center space-x-1 text-rose-400 hover:text-rose-200 transition-colors cursor-pointer"
+            className="flex items-center space-x-1 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
             title="Clear all alerts"
           >
             <Trash2 className="w-3 h-3" />
@@ -66,7 +66,7 @@ export const ErrorAlert: React.FC = () => {
           <div
             key={item.id}
             role="alert"
-            className="relative bg-rose-950/95 border border-rose-700/80 text-rose-100 rounded-lg p-3.5 shadow-2xl backdrop-blur-md transition-all animate-in fade-in slide-in-from-top-2 duration-150"
+            className="relative bg-slate-900 border border-slate-700 text-slate-100 rounded-lg p-3.5 shadow-2xl transition-all animate-in fade-in slide-in-from-top-2 duration-150"
           >
             {/* Header: Icon, Title, Actions */}
             <div className="flex items-start justify-between gap-2.5">
@@ -77,12 +77,12 @@ export const ErrorAlert: React.FC = () => {
                   <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
                 )}
                 <div className="min-w-0">
-                  <h4 className="text-xs font-semibold text-rose-200 truncate select-text cursor-text font-sans">
+                  <h4 className="text-xs font-semibold text-slate-100 break-words select-text cursor-text font-sans">
                     {item.title}
                   </h4>
-                  <div className="text-[10px] text-rose-400/80 font-mono">
-                    {item.timestamp.toLocaleTimeString()}
-                  </div>
+                  <p className="mt-1 text-xs text-slate-300 leading-relaxed select-text cursor-text break-words">
+                    {item.message}
+                  </p>
                 </div>
               </div>
 
@@ -92,12 +92,12 @@ export const ErrorAlert: React.FC = () => {
                   type="button"
                   onClick={() => handleCopy(item)}
                   title="Copy full error details"
-                  className="p-1 rounded text-rose-300 hover:text-white hover:bg-rose-900/60 transition-colors cursor-pointer flex items-center space-x-1 text-[11px]"
+                  className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer flex items-center space-x-1 text-[11px]"
                 >
                   {isCopied ? (
                     <>
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-[10px] text-emerald-300 font-mono">Copied</span>
+                      <span className="text-[10px] text-emerald-400">Copied</span>
                     </>
                   ) : (
                     <Copy className="w-3.5 h-3.5" />
@@ -108,25 +108,21 @@ export const ErrorAlert: React.FC = () => {
                   type="button"
                   onClick={() => notificationStore.dismiss(item.id)}
                   title="Dismiss alert"
-                  className="p-1 rounded text-rose-400 hover:text-rose-100 hover:bg-rose-900/60 transition-colors cursor-pointer"
+                  className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
-            {/* Error Message: Fully Selectable Text */}
-            <div className="mt-2 text-xs text-rose-100/90 leading-relaxed font-sans select-text cursor-text bg-rose-900/30 rounded p-2 border border-rose-800/40 break-words">
-              {item.message}
-            </div>
-
-            {/* Expandable Raw Details / Stack Trace */}
+            {/* Original error text, for troubleshooting */}
             {item.details && (
-              <div className="mt-2">
+              <div className="mt-2 pl-[26px]">
                 <button
                   type="button"
                   onClick={() => toggleDetails(item.id)}
-                  className="flex items-center space-x-1 text-[11px] text-rose-300 hover:text-rose-100 font-mono transition-colors cursor-pointer"
+                  className="flex items-center space-x-1 text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                  aria-expanded={isExpanded}
                 >
                   {isExpanded ? (
                     <>
@@ -136,14 +132,14 @@ export const ErrorAlert: React.FC = () => {
                   ) : (
                     <>
                       <ChevronDown className="w-3 h-3" />
-                      <span>Show raw details</span>
+                      <span>Show details</span>
                     </>
                   )}
                 </button>
 
                 {isExpanded && (
-                  <pre className="mt-1.5 p-2 bg-black/40 rounded text-[11px] font-mono text-rose-200/90 overflow-x-auto select-text cursor-text border border-rose-800/50 max-h-36 whitespace-pre-wrap break-all">
-                    {item.details}
+                  <pre className="mt-1.5 p-2 bg-slate-950 rounded text-[11px] font-mono text-slate-300 overflow-x-auto select-text cursor-text border border-slate-800 max-h-36 whitespace-pre-wrap break-words">
+                    {item.timestamp.toLocaleTimeString()} {item.details}
                   </pre>
                 )}
               </div>

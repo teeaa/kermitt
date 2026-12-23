@@ -295,6 +295,27 @@
 .text-accent-primary, .hover\:text-accent-primary:hover { color: var(--accent-primary); }
 .text-accent-secondary { color: var(--accent-secondary); }
 
+/*
+ * Message in place of a table's rows. Tables can be wider than their scroll area, so this centers on the
+ * visible part: a zero-width anchor stuck at 50% of it. Container units would do, but WebKit zooms them twice.
+ */
+@layer components {
+  .table-message {
+    position: sticky;
+    left: 50%;
+    width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .table-message > * {
+    width: max-content;
+    max-width: 24rem;
+    overflow-wrap: anywhere;
+    flex-shrink: 0;
+  }
+}
+
 /* Global App Container */
 html, body, #root {
   height: 100%;

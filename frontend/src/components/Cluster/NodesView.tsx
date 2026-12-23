@@ -23,7 +23,7 @@ import { NodeContextMenu } from "./NodeContextMenu";
 import { ResourceYamlModal } from "./ResourceYamlModal";
 import { kubeApi } from "../../services/kubeApi";
 import { ipc } from "../../../wailsjs/go/models";
-import { reportApiError } from "../../hooks/useNotificationStore";
+import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
 import { ResizableTableHead } from "../Common/ResizableTableHead";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { useCopy } from "../../hooks/useCopy";
@@ -114,6 +114,7 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
   const { copiedItem, copy } = useCopy(onToast);
   const [nodesList, setNodesList] = useState<ipc.NodeSummary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Inspector modal state
   const [yamlModalNode, setYamlModalNode] = useState<ipc.NodeSummary | null>(null);
@@ -130,10 +131,13 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
     try {
       const data = await kubeApi.getNodes();
       setNodesList(Array.isArray(data) ? data : []);
+      setLoadFailed(false);
+      clearApiError("load nodes");
     } catch (err) {
       console.error("[NODES] Failed to fetch nodes:", err);
       setNodesList([]);
-      reportApiError(err, "nodes", "");
+      setLoadFailed(true);
+      reportApiError(err, "load nodes");
     } finally {
       setLoading(false);
     }
@@ -249,12 +253,14 @@ export const NodesView: React.FC<NodesViewProps> = ({ onToast }) => {
                   className="py-16 text-center text-slate-500"
                 >
                   {loading ? (
-                    <div className="flex flex-col items-center justify-center space-y-2">
+                    <div className="table-message space-y-2">
                       <RotateCw className="w-5 h-5 animate-spin text-cyan-400" />
                       <span>Loading cluster nodes...</span>
                     </div>
                   ) : (
-                    <span>No cluster nodes found matching search filter.</span>
+                    <div className="table-message">
+                      <span>{loadFailed ? "Couldn't load nodes" : "No cluster nodes found matching search filter."}</span>
+                    </div>
                   )}
                 </td>
               </tr>

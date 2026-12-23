@@ -128,7 +128,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
         setBrowseDir(cleanDir);
         setBrowseEntries(entries);
       } catch (err: any) {
-        setBrowseError(err?.details || err?.message || String(err));
+        setBrowseError(err?.message || String(err));
         setBrowseEntries([]);
       } finally {
         setBrowseLoading(false);
@@ -239,7 +239,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
         loadDirectory(browseDir);
       }
     } catch (err: any) {
-      const msg = err?.details || err?.message || String(err) || "File transfer failed";
+      const msg = err?.message || String(err) || "File transfer failed";
       setTransferError(msg);
     } finally {
       setIsTransferring(false);

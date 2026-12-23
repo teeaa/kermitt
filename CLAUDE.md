@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Kermitt is a Kubernetes desktop GUI: a Go backend (client-go) and a React/TypeScript frontend in a Wails v3 webview. It requires Go 1.27+ and the `wails3` CLI v3.0.0+; CI uses Node 24.
+Kermitt is a Kubernetes desktop GUI: a Go backend (client-go) and a React/TypeScript frontend in a Wails v3 webview. It requires Go 1.27+ and the `wails3` CLI v3.1.0+; CI uses Node 24.
 
 ## Commands
 

@@ -48,7 +48,9 @@ export function useKeyboardNav<T>({
       if (!containerRef?.current || index < 0) return;
       const row = containerRef.current.querySelector<HTMLElement>(`[data-row-index="${index}"]`);
       if (row) {
-        row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        // Real focus, so that a screen reader follows and Tab continues from the row
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "nearest" });
       } else {
         scrollToIndex?.(index);
       }
@@ -63,6 +65,9 @@ export function useKeyboardNav<T>({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (disabled) return;
+
+      // First, so that a dialog or menu gets its own Escape and arrow keys
+      if (document.querySelector('[role="dialog"], [role="menu"]') !== null) return;
 
       const target = e.target as HTMLElement | null;
       const tagName = (target?.tagName || "").toLowerCase();
@@ -79,14 +84,6 @@ export function useKeyboardNav<T>({
           target?.blur();
           onEscape?.();
         }
-        return;
-      }
-
-      // Check if any modal or overlay dialog is open in the DOM
-      const isModalOpen =
-        document.querySelector('[role="dialog"]') !== null ||
-        document.querySelector(".fixed.inset-0.z-50") !== null;
-      if (isModalOpen) {
         return;
       }
 
@@ -112,36 +109,30 @@ export function useKeyboardNav<T>({
 
       if (items.length === 0) return;
 
+      // Not inside a state updater: focusing the row sets the index too, and would move it twice
+      const moveTo = (index: number) => {
+        setFocusedIndex(index);
+        scrollToRow(index);
+        onFocusChange?.(items[index], index);
+      };
+
       // 3. "j" or "ArrowDown": Move visual row focus down ONLY (no log streaming side effect)
       if ((e.key === "j" || e.key === "ArrowDown") && !hasModifiers) {
         e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = prev < items.length - 1 ? (prev < 0 ? 0 : prev + 1) : prev;
-          scrollToRow(next);
-          if (items[next]) {
-            onFocusChange?.(items[next], next);
-          }
-          return next;
-        });
+        moveTo(Math.min(focusedIndex + 1, items.length - 1));
         return;
       }
 
       // 4. "k" or "ArrowUp": Move visual row focus up ONLY (no log streaming side effect)
       if ((e.key === "k" || e.key === "ArrowUp") && !hasModifiers) {
         e.preventDefault();
-        setFocusedIndex((prev) => {
-          const next = prev > 0 ? prev - 1 : 0;
-          scrollToRow(next);
-          if (items[next]) {
-            onFocusChange?.(items[next], next);
-          }
-          return next;
-        });
+        moveTo(Math.max(focusedIndex - 1, 0));
         return;
       }
 
-      // 5. "Enter": Open log drawer and connect stream for focused item
+      // 5. "Enter": Open log drawer and connect stream for focused item. On a button, Enter presses that button.
       if (e.key === "Enter" && !hasModifiers) {
+        if (target?.closest?.("button, a, [role='button']")) return;
         if (focusedIndex >= 0 && focusedIndex < items.length) {
           e.preventDefault();
           if (onEnter) {

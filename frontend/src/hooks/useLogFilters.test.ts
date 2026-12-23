@@ -111,11 +111,11 @@ describe("compileHighlightRules", () => {
   });
 
   it.each([
-    ["Request / Trace ID", "request_id=abc-1234 done", "abc-1234"],
+    ["Request or trace ID", "request_id=abc-1234 done", "abc-1234"],
     ["UUID", "id 3F2504E0-4F89-11D3-9A0C-0305E82C3301", "3F2504E0-4F89-11D3-9A0C-0305E82C3301"],
-    ["Latency (ms/s)", "took 12.5ms", "12.5ms"],
-    ["HTTP 4xx/5xx", '"GET / HTTP/1.1" 503 0', "503"],
-    ["IPv4 Address", "from 10.0.0.12:8080", "10.0.0.12:8080"],
+    ["Latency", "took 12.5ms", "12.5ms"],
+    ["HTTP 4xx and 5xx", '"GET / HTTP/1.1" 503 0', "503"],
+    ["IPv4 address", "from 10.0.0.12:8080", "10.0.0.12:8080"],
   ])("quick template %s finds its value", (name, line, expected) => {
     const template = QUICK_HIGHLIGHT_TEMPLATES.find((t) => t.name === name)!;
     const [compiled] = compileHighlightRules([highlight(template)]);

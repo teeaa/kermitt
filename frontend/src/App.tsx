@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Sidebar } from "./components/Layout/Sidebar";
+import { ResourceViewKey, Sidebar } from "./components/Layout/Sidebar";
 import { TopBar } from "./components/Layout/TopBar";
-import { PodTable } from "./components/Workloads/PodTable";
+import { PodTable, PodStatusFilter } from "./components/Workloads/PodTable";
 import {
   PodFileTransferModal,
   PodFileTransferTarget,
@@ -30,9 +30,7 @@ import { ipc } from "../wailsjs/go/models";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { DedicatedLogWindow } from "./components/Logs/DedicatedLogWindow";
 import { usePodAlertMonitor } from "./hooks/usePodAlertMonitor";
-import {
-  CheckCircle2,
-} from "lucide-react";
+import { X } from "lucide-react";
 
 const WATCH_REFRESH_INTERVAL_MS = 30_000;
 
@@ -113,22 +111,12 @@ function MainWindow() {
   } = usePinnedItems();
 
   const [editingPin, setEditingPin] = useState<PinnedItem | null>(null);
-  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
 
   // Settings modal state
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   // Active Workload Resource View ("pods" | "deployments" | "statefulsets" | "jobs" | "cronjobs" | "nodes" | "services" | "configmaps")
   // Persisted across app restarts
-  type ResourceViewKey =
-    | "pods"
-    | "deployments"
-    | "statefulsets"
-    | "jobs"
-    | "cronjobs"
-    | "nodes"
-    | "services"
-    | "configmaps";
   const VALID_RESOURCES: ResourceViewKey[] = [
     "pods",
     "deployments",
@@ -178,7 +166,6 @@ function MainWindow() {
   const [detailsInitialTab, setDetailsInitialTab] = useState<
     "containers" | "metadata" | "resources" | "events" | "yaml"
   >("containers");
-  const [isDetailsOpen, setIsDetailsOpen] = useState(false);
 
   // Destructive action confirmation dialog state
   const [confirmAction, setConfirmAction] = useState<{
@@ -190,6 +177,12 @@ function MainWindow() {
 
   // User feedback toast notification
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showToast = useCallback((msg: string) => {
+    clearTimeout(toastTimerRef.current);
+    setToastMessage(msg);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 5000);
+  }, []);
 
   // Global cluster state
   const [contexts, setContexts] = useState<ipc.KubeContext[]>([]);
@@ -209,6 +202,7 @@ function MainWindow() {
   const [loadingContext, setLoadingContext] = useState<boolean>(false);
   const [podsLoadFailed, setPodsLoadFailed] = useState<boolean>(false);
   const [podSearchTerm, setPodSearchTerm] = useState<string>("");
+  const [podStatusFilter, setPodStatusFilter] = useState<PodStatusFilter>("ALL");
 
   // Live monitor for configured pod alerts (restart, recreate, failure -> sound, focus, notification)
   usePodAlertMonitor(pods, activeContext, activeNamespace);
@@ -221,7 +215,6 @@ function MainWindow() {
   const [execTarget, setExecTarget] = useState<{ pod: ipc.PodSummary; timestamp: number } | null>(null);
 
   // Dynamic live workload counts
-  const livePodCount = pods.length;
   const [liveDeploymentCount, setLiveDeploymentCount] = useState<number>(0);
   const [liveStatefulSetCount, setLiveStatefulSetCount] = useState<number>(0);
   const [liveJobCount, setLiveJobCount] = useState<number>(0);
@@ -381,9 +374,9 @@ function MainWindow() {
       handleSelectNamespace(namespace);
     }
     setPodSearchTerm(workloadName);
-    setToastMessage(`Filtered pods for: ${workloadName}`);
-    setTimeout(() => setToastMessage(null), 3500);
-  }, [setActiveResource, handleSelectNamespace]);
+    setPodStatusFilter("ALL");
+    showToast(`Showing the pods of ${workloadName}`);
+  }, [setActiveResource, handleSelectNamespace, showToast]);
 
   // Track latest namespaces in a ref so pod refreshes can detect newly visible namespaces
   // without re-triggering pod fetches on namespace list updates.
@@ -681,7 +674,6 @@ function MainWindow() {
       setPods([]);
       setClusterOverview(null);
       setDetailsPod(null);
-      setIsDetailsOpen(false);
       setConfirmAction(null);
       setFileTransferTarget(null);
       setExecTarget(null);
@@ -836,26 +828,22 @@ function MainWindow() {
     }
     if (pin.podPattern) {
       setPodSearchTerm(pin.podPattern);
+      setPodStatusFilter("ALL");
     }
+    setActiveResource("pods");
   };
 
-  const handleEditPin = (pin: PinnedItem) => {
-    setEditingPin(pin);
-    setIsPinModalOpen(true);
-  };
-
-  const handleCreateCustomPin = () => {
-    const newPin = addPin({
-      label: "Custom Workload",
+  // Not in the list until it is saved: it has no id yet
+  const handleCreateCustomPin = () =>
+    setEditingPin({
+      id: "",
+      label: "Custom workload",
       emoji: "⭐",
       color: "amber",
       context: activeContext || "default",
       namespace: activeNamespace === "all" ? "default" : activeNamespace,
       podPattern: "*",
     });
-    setEditingPin(newPin);
-    setIsPinModalOpen(true);
-  };
 
   const isPodCurrentlyPinned = useCallback(
     (pod: ipc.PodSummary) => {
@@ -880,7 +868,6 @@ function MainWindow() {
         break;
       case "details":
         setDetailsPod(pod);
-        setIsDetailsOpen(true);
         break;
       case "exec":
         handleOpenExec(pod);
@@ -904,11 +891,11 @@ function MainWindow() {
     try {
       if (type === "kill") {
         await kubeApi.deletePod(activeContext, pod.namespace, pod.name, isForceTermination ? 0 : undefined);
-        setToastMessage(`Pod ${pod.name} terminated${isForceTermination ? " (forced)" : ""}.`);
+        showToast(`Pod "${pod.name}" deleted`);
         setPods((prev) => prev.filter((p) => p.name !== pod.name || p.namespace !== pod.namespace));
       } else if (type === "restart") {
         await kubeApi.restartPod(activeContext, pod.namespace, pod.name);
-        setToastMessage(`Pod ${pod.name} restarted. Replacement pod spinning up.`);
+        showToast(`Pod "${pod.name}" restarted. Its replacement is starting.`);
       }
       setConfirmAction(null);
       // Immediately trigger a pod list refresh, followed by a delayed re-fetch after 1.5s
@@ -921,7 +908,6 @@ function MainWindow() {
       reportApiError(err, `${type === "kill" ? "delete" : "restart"} pod "${pod.name}"`, pod.namespace);
     } finally {
       setIsActionSubmitting(false);
-      setTimeout(() => setToastMessage(null), 4000);
     }
   };
 
@@ -945,31 +931,33 @@ function MainWindow() {
       className="flex h-screen w-screen bg-slate-950 text-slate-100 font-sans overflow-hidden antialiased select-none"
     >
       {/* 1. Collapsible Sidebar navigation */}
-      <Sidebar
-        isOpen={sidebarOpen}
-        onToggleOpen={toggleSidebar}
-        activeContext={activeContext}
-        activeNamespace={activeNamespace}
-        clusterOverview={clusterOverview}
-        pinnedItems={pinnedItems}
-        onSelectPin={handleSelectPin}
-        onEditPin={handleEditPin}
-        onDeletePin={deletePin}
-        onCreatePin={handleCreateCustomPin}
-        activeResource={activeResource}
-        onSelectResource={(res) => setActiveResource(res as any)}
-        podCount={livePodCount}
-        deploymentCount={liveDeploymentCount}
-        statefulSetCount={liveStatefulSetCount}
-        jobCount={liveJobCount}
-        cronJobCount={liveCronJobCount}
-        nodeCount={clusterConfigCounts.nodeCount}
-        servicesIngressCount={clusterConfigCounts.serviceCount + clusterConfigCounts.ingressCount}
-        configMapsSecretsCount={clusterConfigCounts.configMapCount + clusterConfigCounts.secretCount}
-      />
+      {sidebarOpen && (
+        <Sidebar
+          onClose={toggleSidebar}
+          activeContext={activeContext}
+          activeNamespace={activeNamespace}
+          pinnedItems={pinnedItems}
+          onSelectPin={handleSelectPin}
+          onEditPin={setEditingPin}
+          onDeletePin={deletePin}
+          onCreatePin={handleCreateCustomPin}
+          activeResource={activeResource}
+          onSelectResource={setActiveResource}
+          counts={{
+            pods: pods.length,
+            deployments: liveDeploymentCount,
+            statefulsets: liveStatefulSetCount,
+            jobs: liveJobCount,
+            cronjobs: liveCronJobCount,
+            nodes: clusterConfigCounts.nodeCount,
+            services: clusterConfigCounts.serviceCount + clusterConfigCounts.ingressCount,
+            configmaps: clusterConfigCounts.configMapCount + clusterConfigCounts.secretCount,
+          }}
+        />
+      )}
 
       {/* 2. Main Content Area */}
-      <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden transition-all duration-300 ease-in-out">
+      <main className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {/* Top Application Header */}
         <TopBar
           sidebarOpen={sidebarOpen}
@@ -987,32 +975,40 @@ function MainWindow() {
           loadingContext={loadingContext}
           isContextsLoading={isContextsLoading}
           isNamespacesLoading={isNamespacesLoading}
+          onShowFailingPods={() => {
+            // The number is for the whole cluster, so everything else must not hide any of them
+            handleSelectNamespace("all");
+            setPodSearchTerm("");
+            setPodStatusFilter("ISSUES");
+            setActiveResource("pods");
+          }}
           onOpenSettings={() => setIsSettingsOpen(true)}
         />
 
-        {/* Toast Notification */}
-        {toastMessage && (
-          <div className="bg-cyan-950/90 border-b border-cyan-800 text-cyan-300 px-4 py-2 text-xs flex items-center justify-between animate-in slide-in-from-top-2 duration-150">
-            <div className="flex items-center space-x-2">
-              <CheckCircle2 className="w-4 h-4 text-cyan-400 flex-shrink-0" />
-              <span>{toastMessage}</span>
+        {/* Always in the document, so that screen readers announce what appears in it */}
+        <div role="status" className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[60] max-w-[80vw]">
+          {toastMessage && (
+            <div className="bg-slate-800 border border-slate-600 rounded-lg shadow-2xl pl-4 pr-1.5 py-1.5 text-xs text-slate-100 flex items-center gap-2">
+              <span className="break-words min-w-0">{toastMessage}</span>
+              <button
+                type="button"
+                onClick={() => setToastMessage(null)}
+                aria-label="Dismiss"
+                title="Dismiss"
+                className="icon-btn icon-btn-sm"
+              >
+                <X />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setToastMessage(null)}
-              className="text-cyan-400 hover:text-cyan-200 text-xs font-bold px-2 py-0.5"
-            >
-              ✕
-            </button>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Workload View Area with Container-Constrained Zoom & Overflow Bounds */}
         <div
           className="flex-1 min-h-0 relative overflow-auto"
           style={{ zoom: zoomLevel }}
         >
-          <ErrorBoundary fallbackTitle="Workload View Error">
+          <ErrorBoundary fallbackTitle="This view stopped working">
             {activeResource === "pods" ? (
               <div className="h-full flex flex-col min-w-0">
                 <PodTable
@@ -1023,7 +1019,8 @@ function MainWindow() {
                   loadFailed={podsLoadFailed}
                   onRefresh={activeContext ? () => refreshPods() : retryStartup}
                   activeNamespace={activeNamespace}
-                  onSelectNamespace={handleSelectNamespace}
+                  statusFilter={podStatusFilter}
+                  onStatusFilterChange={setPodStatusFilter}
                   isPodPinned={isPodCurrentlyPinned}
                   onTogglePin={handleTogglePodPin}
                   searchTerm={podSearchTerm}
@@ -1034,12 +1031,8 @@ function MainWindow() {
                   onInspectPod={(pod, tab) => {
                     setDetailsPod(pod);
                     setDetailsInitialTab(tab || "containers");
-                    setIsDetailsOpen(true);
                   }}
-                  onToast={(msg) => {
-                    setToastMessage(msg);
-                    setTimeout(() => setToastMessage(null), 3500);
-                  }}
+                  onToast={showToast}
                   onViewCombinedLogs={handleViewCombinedLogs}
                   onCopyFiles={(pod) =>
                     setFileTransferTarget({
@@ -1057,11 +1050,7 @@ function MainWindow() {
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
                   mutationsDisabled={loadingContext}
-                  onToast={(msg) => {
-                    setToastMessage(msg);
-                    setTimeout(() => setToastMessage(null), 3500);
-                  }}
-                  onSwitchToPods={() => setActiveResource("pods")}
+                  onToast={showToast}
                   onShowPods={handleShowWorkloadPods}
                   onViewLogs={(dep) => handleViewWorkloadLogs("Deployment", dep.name, dep.namespace)}
                 />
@@ -1073,11 +1062,7 @@ function MainWindow() {
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
                   mutationsDisabled={loadingContext}
-                  onToast={(msg) => {
-                    setToastMessage(msg);
-                    setTimeout(() => setToastMessage(null), 3500);
-                  }}
-                  onSwitchToPods={() => setActiveResource("pods")}
+                  onToast={showToast}
                   onShowPods={handleShowWorkloadPods}
                   onViewLogs={(sts) => handleViewWorkloadLogs("StatefulSet", sts.name, sts.namespace)}
                 />
@@ -1086,10 +1071,7 @@ function MainWindow() {
               <div className="h-full flex flex-col min-w-0">
                 <NodesView
                   key={activeContext}
-                  onToast={(msg) => {
-                    setToastMessage(msg);
-                    setTimeout(() => setToastMessage(null), 3500);
-                  }}
+                  onToast={showToast}
                 />
               </div>
             ) : activeResource === "services" ? (
@@ -1097,10 +1079,7 @@ function MainWindow() {
                 <ServicesIngressView
                   key={`${activeContext}-${activeNamespace}`}
                   activeNamespace={activeNamespace}
-                  onToast={(msg) => {
-                    setToastMessage(msg);
-                    setTimeout(() => setToastMessage(null), 3500);
-                  }}
+                  onToast={showToast}
                 />
               </div>
             ) : activeResource === "configmaps" ? (
@@ -1110,10 +1089,7 @@ function MainWindow() {
                   mutationsDisabled={loadingContext}
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
-                  onToast={(msg) => {
-                    setToastMessage(msg);
-                    setTimeout(() => setToastMessage(null), 3500);
-                  }}
+                  onToast={showToast}
                   onCountsChange={refreshClusterConfigCounts}
                 />
               </div>
@@ -1125,11 +1101,7 @@ function MainWindow() {
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}
                   mutationsDisabled={loadingContext}
-                  onToast={(msg) => {
-                    setToastMessage(msg);
-                    setTimeout(() => setToastMessage(null), 3500);
-                  }}
-                  onSwitchToPods={() => setActiveResource("pods")}
+                  onToast={showToast}
                   onViewJobLogs={handleViewJobLogs}
                 />
               </div>
@@ -1151,11 +1123,8 @@ function MainWindow() {
               initialPrevious={selectedPodIsPrevious}
               onClose={handleCloseDrawer}
               isPinned={selectedPod ? isPodCurrentlyPinned(selectedPod) : false}
-              onTogglePin={() => selectedPod && handleTogglePodPin(selectedPod)}
-              onToast={(msg) => {
-                setToastMessage(msg);
-                setTimeout(() => setToastMessage(null), 3500);
-              }}
+              onTogglePin={selectedPod ? () => handleTogglePodPin(selectedPod) : undefined}
+              onToast={showToast}
               onCopyFiles={(target) => setFileTransferTarget(target)}
             />
           </div>
@@ -1166,12 +1135,8 @@ function MainWindow() {
       {editingPin && (
         <PinCustomizeModal
           pin={editingPin}
-          isOpen={isPinModalOpen}
-          onClose={() => {
-            setIsPinModalOpen(false);
-            setEditingPin(null);
-          }}
-          onSave={updatePin}
+          onClose={() => setEditingPin(null)}
+          onSave={(id, updates) => (id ? updatePin(id, updates) : addPin({ ...editingPin, ...updates }))}
           onDelete={deletePin}
         />
       )}
@@ -1180,44 +1145,23 @@ function MainWindow() {
       <ErrorAlert />
 
       {/* Settings Modal (Appearance & Quick Tools tabs) */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-      />
+      {isSettingsOpen && <SettingsModal onClose={() => setIsSettingsOpen(false)} />}
 
       {/* Application Logs Modal */}
-      <AppLogsModal
-        isOpen={isAppLogsOpen}
-        onClose={() => setIsAppLogsOpen(false)}
-      />
+      {isAppLogsOpen && <AppLogsModal onClose={() => setIsAppLogsOpen(false)} />}
 
       {/* About Kermitt Modal */}
-      <AboutModal
-        isOpen={isAboutOpen}
-        onClose={() => setIsAboutOpen(false)}
-      />
+      {isAboutOpen && <AboutModal onClose={() => setIsAboutOpen(false)} />}
 
       {/* Pod File Transfer Modal (kubectl cp upload / download) */}
-      <PodFileTransferModal
-        isOpen={Boolean(fileTransferTarget)}
-        target={fileTransferTarget}
-        onClose={() => setFileTransferTarget(null)}
-        onToast={(msg) => {
-          setToastMessage(msg);
-          setTimeout(() => setToastMessage(null), 4000);
-        }}
-      />
+      {fileTransferTarget && (
+        <PodFileTransferModal target={fileTransferTarget} onClose={() => setFileTransferTarget(null)} onToast={showToast} />
+      )}
 
       {/* Pod / Container Details Inspect Modal */}
-      <PodDetailsModal
-        pod={detailsPod}
-        isOpen={isDetailsOpen}
-        initialTab={detailsInitialTab}
-        onClose={() => {
-          setIsDetailsOpen(false);
-          setDetailsPod(null);
-        }}
-      />
+      {detailsPod && (
+        <PodDetailsModal pod={detailsPod} initialTab={detailsInitialTab} onClose={() => setDetailsPod(null)} />
+      )}
 
       {/* Destructive Action Safety Guard Confirmation Modal */}
       {confirmAction && (
@@ -1225,40 +1169,16 @@ function MainWindow() {
           isOpen={!!confirmAction}
           onClose={() => setConfirmAction(null)}
           onConfirm={handleConfirmDestructiveAction}
-          actionType={confirmAction.type}
-          title={confirmAction.type === "kill" ? "Delete Pod" : "Restart Pod"}
-          confirmLabel={confirmAction.type === "kill" ? "Delete Pod" : "Restart Pod"}
+          danger={confirmAction.type === "kill"}
+          title={confirmAction.type === "kill" ? "Delete pod" : "Restart pod"}
           description={
-            confirmAction.type === "kill" ? (
-              <>
-                Are you sure you want to terminate pod{" "}
-                <strong className="font-mono text-cyan-300">
-                  {confirmAction.pod.name}
-                </strong>{" "}
-                in namespace{" "}
-                <strong className="font-mono text-cyan-300">
-                  {confirmAction.pod.namespace}
-                </strong>
-                ?
-              </>
-            ) : (
-              <>
-                Are you sure you want to restart{" "}
-                <strong className="font-mono text-cyan-300">
-                  {confirmAction.pod.name}
-                </strong>{" "}
-                in namespace{" "}
-                <strong className="font-mono text-cyan-300">
-                  {confirmAction.pod.namespace}
-                </strong>
-                ? It will shut down gracefully and its controller will start a replacement. Pods
-                without a controller can&apos;t be restarted.
-              </>
-            )
+            confirmAction.type === "kill"
+              ? "This cannot be undone. If a controller manages the pod, it starts a new one."
+              : "The pod shuts down and its controller starts a replacement. A pod without a controller cannot be restarted."
           }
           context={activeContext}
           namespace={confirmAction.pod.namespace}
-          podName={confirmAction.pod.name}
+          itemName={confirmAction.pod.name}
           showForceCheckbox={confirmAction.type === "kill"}
           isForce={isForceTermination}
           onToggleForce={setIsForceTermination}

@@ -1,7 +1,6 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
-import './index.css'
 import App from './App'
 import { ErrorBoundary } from './components/Common/ErrorBoundary'
 import { TableDensityProvider } from './context/TableDensityContext'
@@ -50,7 +49,7 @@ async function startApp() {
 
   root.render(
     <React.StrictMode>
-      <ErrorBoundary fallbackTitle="Application Crash Isolated">
+      <ErrorBoundary fallbackTitle="Kermitt stopped working">
         <TableDensityProvider>
           <App />
         </TableDensityProvider>

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from "react";
+import React, { useState, useMemo } from "react";
 import {
   ArrowDownCircle,
   ChevronDown,
@@ -10,9 +10,6 @@ import {
   MoreHorizontal,
   SlidersHorizontal,
   Trash2,
-  Box,
-  Layers,
-  Globe,
 } from "lucide-react";
 import {
   LogFilterPreset,
@@ -26,22 +23,29 @@ import {
   getTimeRangeOption,
   LogExportFormat,
 } from "../../utils/logExportAndTime";
+import { useDismissableMenu } from "../../hooks/useDismissableMenu";
 import { HistoryInput } from "../Common/HistoryInput";
 
 /** Borderless when idle; colour only when something is on. Shared by both log toolbars. */
 export const logToolbarButtonClass = (active = false) =>
-  `px-1.5 py-1 rounded text-[11px] flex items-center space-x-1 whitespace-nowrap transition-colors cursor-pointer ${
-    active
-      ? "bg-cyan-950/80 text-cyan-300 font-medium"
-      : "text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-  }`;
+  `btn btn-sm btn-quiet ${active ? "!bg-cyan-950 !text-cyan-300" : ""}`;
 
 const MENU_CLASS =
-  "absolute right-0 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl z-50 py-1 text-xs text-slate-200";
-const MENU_HEADING_CLASS =
-  "px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400";
+  "absolute right-0 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl z-50 p-1 text-xs text-slate-200";
+const MENU_HEADING_CLASS = "px-2 py-1.5 text-[11px] text-slate-400";
 const MENU_ITEM_CLASS =
-  "w-full text-left px-2.5 py-1.5 flex items-center space-x-2 hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none";
+  "w-full min-h-7 text-left px-2 py-1 rounded-md flex items-center gap-2.5 hover:bg-slate-800 cursor-pointer disabled:opacity-50 disabled:pointer-events-none focus-visible:-outline-offset-2 [&>svg]:w-4 [&>svg]:h-4 [&>svg]:flex-shrink-0 [&>svg]:text-slate-400";
+
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** What is in a preset, for example "3 filters, 1 highlight" */
+export const presetSummary = (preset: Pick<LogFilterPreset, "filterRules" | "highlightRules">) =>
+  [
+    preset.filterRules.length > 0 && count(preset.filterRules.length, "filter"),
+    preset.highlightRules.length > 0 && count(preset.highlightRules.length, "highlight"),
+  ]
+    .filter(Boolean)
+    .join(", ") || "Empty";
 
 interface LogToolbarExtrasProps {
   // Filter rules & presets
@@ -118,24 +122,7 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
   const [openMenu, setOpenMenu] = useState<"filter" | "time" | "more" | null>(null);
   const [openUp, setOpenUp] = useState(false);
   const [jumpInput, setJumpInput] = useState("");
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpenMenu(null);
-      }
-    };
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenu(null);
-    };
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("keydown", handleEscape);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("keydown", handleEscape);
-    };
-  }, []);
+  const containerRef = useDismissableMenu(openMenu !== null, () => setOpenMenu(null));
 
   const workloadKey = useMemo(
     () => deriveWorkloadKey(workloadName || "", workloadKind),
@@ -167,7 +154,7 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
   const displayOptions = [
     { label: "Timestamps", checked: showTimestamps, onToggle: onToggleTimestamps },
     { label: "Wrap lines", checked: wrapLines, onToggle: onToggleWrapLines },
-    { label: "Pod prefixes", checked: showPrefixes, onToggle: onTogglePrefixes },
+    { label: "Pod names", checked: showPrefixes, onToggle: onTogglePrefixes },
   ];
 
   const handleJumpSubmit = (e: React.FormEvent) => {
@@ -178,75 +165,49 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="flex items-center space-x-1 flex-shrink-0">
+    <div ref={containerRef} className="flex items-center gap-0.5 flex-shrink-0">
       {/* 1. Filter rules & saved presets */}
       <div className="relative">
         <button
           type="button"
           onClick={(e) => (hasPresets ? toggleMenu(e, "filter") : runAndClose(onOpenFilterModal))}
-          aria-haspopup={hasPresets ? "true" : "dialog"}
+          aria-haspopup={hasPresets ? undefined : "dialog"}
           aria-expanded={hasPresets ? openMenu === "filter" : undefined}
-          title="Filter rules, highlights & saved presets"
+          title="Filters and highlights"
           className={logToolbarButtonClass(ruleCount > 0)}
         >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span className="max-w-[90px] truncate">{activePresetName || "Filter"}</span>
-          {ruleCount > 0 && (
-            <span className="px-1 min-w-[14px] h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
-              {ruleCount}
-            </span>
-          )}
-          {hasPresets && <ChevronDown className="w-2.5 h-2.5 opacity-70" />}
+          <SlidersHorizontal />
+          <span className="max-w-32 truncate">{activePresetName || "Filter"}</span>
+          {ruleCount > 0 && <span className="tabular-nums">({ruleCount})</span>}
+          {hasPresets && <ChevronDown aria-hidden />}
         </button>
 
         {openMenu === "filter" && hasPresets && (
-          <div className={`${menuClass} w-64`}>
-            <div className={MENU_HEADING_CLASS}>Saved Presets ({sortedPresets.length})</div>
-            <div className="max-h-56 overflow-y-auto py-0.5">
+          <div role="group" aria-label="Presets" className={`${menuClass} w-64`}>
+            <div className={MENU_HEADING_CLASS}>Presets</div>
+            <div className="max-h-56 overflow-y-auto">
               {sortedPresets.map((preset) => {
                 const isCurrent = activePresetName === preset.name;
                 return (
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => {
-                      onApplyPreset(preset);
-                      setOpenMenu(null);
-                    }}
-                    className={`w-full text-left px-2.5 py-1.5 hover:bg-slate-800 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                      isCurrent ? "bg-emerald-950/40 text-emerald-200" : "text-slate-200"
-                    }`}
+                    aria-pressed={isCurrent}
+                    onClick={() => runAndClose(() => onApplyPreset(preset))}
+                    className={`${MENU_ITEM_CLASS} justify-between`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="font-medium truncate">{preset.name}</div>
-                      <div className="text-[10px] text-slate-400 flex items-center space-x-1.5 mt-0.5">
-                        <span className="inline-flex items-center space-x-0.5">
-                          {preset.scope === "workload" ? (
-                            <Box className="w-2.5 h-2.5 text-cyan-400" />
-                          ) : preset.scope === "workspace" ? (
-                            <Layers className="w-2.5 h-2.5 text-violet-400" />
-                          ) : (
-                            <Globe className="w-2.5 h-2.5 text-slate-400" />
-                          )}
-                          <span>{preset.scope}</span>
-                        </span>
-                        <span>•</span>
-                        <span>
-                          {preset.filterRules.length}F / {preset.highlightRules.length}H
-                        </span>
-                      </div>
-                    </div>
-                    {isCurrent && <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />}
+                    <span className="min-w-0">
+                      <span className="block truncate">{preset.name}</span>
+                      <span className="block text-[11px] text-slate-400">{presetSummary(preset)}</span>
+                    </span>
+                    {isCurrent && <Check aria-hidden />}
                   </button>
                 );
               })}
             </div>
-            <button
-              type="button"
-              onClick={() => runAndClose(onOpenFilterModal)}
-              className={`${MENU_ITEM_CLASS} border-t border-slate-800 mt-1`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+            <div className="border-t border-slate-800 my-1" />
+            <button type="button" onClick={() => runAndClose(onOpenFilterModal)} className={MENU_ITEM_CLASS}>
+              <SlidersHorizontal />
               <span>Edit rules…</span>
             </button>
           </div>
@@ -258,21 +219,20 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
         <button
           type="button"
           onClick={(e) => toggleMenu(e, "time")}
-          aria-haspopup="true"
           aria-expanded={openMenu === "time"}
-          title="Time range & jump to time"
+          title="Time range"
           className={logToolbarButtonClass(!disableTimeRange && timeRange !== "default")}
         >
-          <History className="w-3.5 h-3.5" />
+          <History />
           <span>{disableTimeRange ? "Jump" : getTimeRangeOption(timeRange).shortLabel}</span>
-          <ChevronDown className="w-2.5 h-2.5 opacity-70" />
+          <ChevronDown aria-hidden />
         </button>
 
         {openMenu === "time" && (
-          <div className={`${menuClass} w-72`}>
+          <div role="group" aria-label="Time" className={`${menuClass} w-72`}>
             {!disableTimeRange && (
               <>
-                <div className={MENU_HEADING_CLASS}>Time Range</div>
+                <div className={MENU_HEADING_CLASS}>Time range</div>
                 {LOG_TIME_RANGE_OPTIONS.map((opt) => {
                   const isSelected = timeRange === opt.id;
                   return (
@@ -281,61 +241,48 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
                       type="button"
                       title={opt.description}
                       onClick={() => runAndClose(() => onSelectTimeRange(opt.id))}
-                      className={`${MENU_ITEM_CLASS} justify-between ${
-                        isSelected ? "bg-cyan-950/50 text-cyan-300 font-medium" : ""
-                      }`}
+                      aria-pressed={isSelected}
+                      className={`${MENU_ITEM_CLASS} justify-between`}
                     >
                       <span>{opt.label}</span>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />}
+                      {isSelected && <Check aria-hidden />}
                     </button>
                   );
                 })}
                 <div className="border-t border-slate-800 my-1" />
               </>
             )}
-            <div className={MENU_HEADING_CLASS}>Jump to Time</div>
-            <div className="px-2.5 pt-1 pb-1.5 space-y-2">
-              <form onSubmit={handleJumpSubmit} className="flex items-center space-x-1.5">
-                <div className="flex-1 min-w-0">
-                  <HistoryInput
-                    historyKey="log-jump-timestamp"
-                    value={jumpInput}
-                    onChange={setJumpInput}
-                    onCommit={(val) => {
-                      onJumpToTimestamp(val);
-                      setOpenMenu(null);
-                    }}
-                    aria-label="Jump to time"
-                    placeholder="14:32:05, -5m, or ISO..."
-                    className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded px-2.5 py-1 text-xs font-mono text-slate-100 placeholder-slate-500 focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={!jumpInput.trim()}
-                  className="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer flex-shrink-0"
-                >
-                  Go
+            <div className={MENU_HEADING_CLASS}>Jump to time</div>
+            <div className="px-2 pb-2 space-y-2">
+              <form onSubmit={handleJumpSubmit} className="flex items-center gap-2">
+                <HistoryInput
+                  historyKey="log-jump-timestamp"
+                  value={jumpInput}
+                  onChange={setJumpInput}
+                  onCommit={(val) => {
+                    onJumpToTimestamp(val);
+                    setOpenMenu(null);
+                  }}
+                  aria-label="Jump to time"
+                  placeholder="14:32:05 or -5m"
+                  containerClassName="flex-1 min-w-0"
+                  className="field"
+                />
+                <button type="submit" disabled={!jumpInput.trim()} className="btn">
+                  Jump
                 </button>
               </form>
-              <div className="flex items-center justify-between text-[10px] text-slate-500">
-                <span>Quick jump:</span>
-                <div className="flex items-center space-x-1">
-                  {["-1m", "-5m", "-15m", "-1h"].map((rel) => (
-                    <button
-                      key={rel}
-                      type="button"
-                      onClick={() => {
-                        setJumpInput(rel);
-                        onJumpToTimestamp(rel);
-                        setOpenMenu(null);
-                      }}
-                      className="px-1.5 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-mono cursor-pointer"
-                    >
-                      {rel}
-                    </button>
-                  ))}
-                </div>
+              <div className="flex gap-1">
+                {["-1m", "-5m", "-15m", "-1h"].map((rel) => (
+                  <button
+                    key={rel}
+                    type="button"
+                    onClick={() => runAndClose(() => onJumpToTimestamp(rel))}
+                    className="btn btn-sm flex-1"
+                  >
+                    {rel}
+                  </button>
+                ))}
               </div>
             </div>
           </div>
@@ -356,7 +303,7 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
         }
         className={logToolbarButtonClass(isFollowing)}
       >
-        <ArrowDownCircle className="w-3.5 h-3.5" />
+        <ArrowDownCircle />
         <span>{ended ? "Bottom" : "Follow"}</span>
       </button>
 
@@ -365,17 +312,16 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
         <button
           type="button"
           onClick={(e) => toggleMenu(e, "more")}
-          aria-haspopup="true"
           aria-expanded={openMenu === "more"}
           aria-label="More log options"
-          title="Display options, copy, export & clear"
-          className={logToolbarButtonClass()}
+          title="Display options, copy, export and clear"
+          className="icon-btn icon-btn-sm"
         >
-          <MoreHorizontal className="w-3.5 h-3.5" />
+          <MoreHorizontal />
         </button>
 
         {openMenu === "more" && (
-          <div className={`${menuClass} w-52`}>
+          <div role="group" aria-label="More log options" className={`${menuClass} w-56`}>
             <div className={MENU_HEADING_CLASS}>Display</div>
             {displayOptions.map(({ label, checked, onToggle }) => (
               <label key={label} className={MENU_ITEM_CLASS}>
@@ -383,7 +329,7 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
                   type="checkbox"
                   checked={checked}
                   onChange={onToggle}
-                  className="accent-cyan-500 cursor-pointer"
+                  className="w-4 h-4"
                 />
                 <span>{label}</span>
               </label>
@@ -395,11 +341,11 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
               onClick={() => runAndClose(onCopyLogs)}
               className={MENU_ITEM_CLASS}
             >
-              <Copy className="w-3.5 h-3.5 text-slate-400" />
+              <Copy />
               <span>Copy {visibleLineCount.toLocaleString()} lines</span>
             </button>
-            <div className="px-2.5 py-1 flex items-center space-x-2">
-              <Download className="w-3.5 h-3.5 text-slate-400" />
+            <div className="pl-2 h-7 flex items-center gap-2.5 [&>svg]:w-4 [&>svg]:h-4 [&>svg]:text-slate-400">
+              <Download />
               <span className="flex-1">Export</span>
               {(["log", "json", "txt"] as LogExportFormat[]).map((fmt) => (
                 <button
@@ -407,8 +353,8 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
                   type="button"
                   disabled={visibleLineCount === 0}
                   onClick={() => runAndClose(() => onExportLogs(fmt))}
-                  title={`Export visible lines as .${fmt}`}
-                  className="px-1 py-0.5 rounded font-mono text-[10px] text-slate-300 hover:bg-slate-800 hover:text-cyan-300 disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+                  title={`Export the visible lines as .${fmt}`}
+                  className="btn btn-sm btn-quiet !px-1.5"
                 >
                   .{fmt}
                 </button>
@@ -420,7 +366,7 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
                 onClick={() => runAndClose(onPopout)}
                 className={MENU_ITEM_CLASS}
               >
-                <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                <ExternalLink />
                 <span>Open in new window</span>
               </button>
             )}
@@ -428,9 +374,9 @@ export const LogToolbarExtras: React.FC<LogToolbarExtrasProps> = ({
             <button
               type="button"
               onClick={() => runAndClose(onClearLogs)}
-              className={`${MENU_ITEM_CLASS} hover:text-rose-400`}
+              className={MENU_ITEM_CLASS}
             >
-              <Trash2 className="w-3.5 h-3.5 text-slate-400" />
+              <Trash2 />
               <span>Clear logs</span>
             </button>
           </div>

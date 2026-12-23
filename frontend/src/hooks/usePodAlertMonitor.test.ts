@@ -36,9 +36,9 @@ describe("usePodAlertMonitor", () => {
   });
 
   it.each([
-    ["Pod Restarted", [pod("api", "Running", 1)]],
-    ["Pod Status Alert", [pod("api", "CrashLoopBackOff")]],
-    ["Pod Recreated / Added", [pod("api"), pod("web")]],
+    ["Pod restarted", [pod("api", "Running", 1)]],
+    ["Pod failed", [pod("api", "CrashLoopBackOff")]],
+    ["Pod created", [pod("api"), pod("web")]],
   ])("raises %j", (title, next) => {
     monitor([pod("api")])(next);
     expect(titles()).toEqual([title]);
@@ -52,7 +52,7 @@ describe("usePodAlertMonitor", () => {
   it("combines a burst into one notification, failures first", () => {
     const update = monitor([pod("a"), pod("b")]);
     update([pod("new"), pod("a", "Running", 1), pod("b", "CrashLoopBackOff")]);
-    expect(titles()).toEqual(["3 Pod Alerts"]);
+    expect(titles()).toEqual(["3 pod alerts"]);
     expect(notify.mock.calls[0][1].split("\n").map((line) => line.split(" ")[1])).toEqual(["b", "a", "new"]);
   });
 
@@ -60,7 +60,7 @@ describe("usePodAlertMonitor", () => {
     const update = monitor([pod("a")]);
     update([pod("a"), pod("b")]);
     update([pod("a", "CrashLoopBackOff"), pod("b")]);
-    expect(titles()).toEqual(["Pod Recreated / Added", "Pod Status Alert"]);
+    expect(titles()).toEqual(["Pod created", "Pod failed"]);
   });
 
   it("starts over after a namespace switch, whose first render still has the old pods", () => {
@@ -71,7 +71,7 @@ describe("usePodAlertMonitor", () => {
     update([pod("web")], "other");
     expect(notify).not.toHaveBeenCalled();
     update([pod("web", "Running", 1)], "other");
-    expect(titles()).toEqual(["Pod Restarted"]);
+    expect(titles()).toEqual(["Pod restarted"]);
   });
 
   it("starts over after an empty list", () => {

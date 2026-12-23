@@ -12,7 +12,7 @@ it("shows the error, not the previous pod's containers, when loading fails", asy
     return [{ name: "first-container", image: "img", ready: true, restartCount: 0 } as ipc.ContainerDetail];
   });
   const modal = (name: string) => (
-    <PodDetailsModal pod={{ name, namespace: "shop" } as ipc.PodSummary} isOpen onClose={() => {}} />
+    <PodDetailsModal pod={{ name, namespace: "shop" } as ipc.PodSummary} onClose={() => {}} />
   );
 
   const { rerender } = render(modal("first"));

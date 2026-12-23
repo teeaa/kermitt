@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Box, History } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
 import { LogRules, logRuleHandlers, presetRules } from "../../hooks/useLogFilters";
 import { LogTimeRange, getTimeRangeOption } from "../../utils/logExportAndTime";
 import { playLogContainerGoneBeep } from "../../utils/sound";
 import { ProcessedLogLine } from "../../utils/logParser";
-import { AddStreamButton, ContainerSelect, LogCounts, LogSearch, LogToast } from "./LogControls";
+import { AddStreamButton, ContainerSelect, LogCounts, LogSearch, LogStatus } from "./LogControls";
 import { LogFilterModal } from "./LogFilterModal";
 import { STREAM_COLORS, getDeterministicColor } from "./LogLineItem";
 import { LogOutput } from "./LogOutput";
@@ -14,7 +13,6 @@ import { LogToolbarExtras } from "./LogToolbarExtras";
 import { LogSource, isPodGone, podGoneLine, startLogStream } from "./logStreams";
 import { StreamChipBar } from "./StreamChipBar";
 import { useLogView } from "./useLogView";
-import appIcon from "../../assets/images/appicon.png";
 
 interface WindowStream extends LogSource {
   streamId: string;
@@ -57,7 +55,6 @@ export function DedicatedLogWindow() {
   // Container switcher & multiplexing state
   const [containers, setContainers] = useState<ipc.ContainerDetail[]>([]);
   const [selectedContainer, setSelectedContainer] = useState(sources[0]?.containerName || "");
-  const [allPods, setAllPods] = useState<ipc.PodSummary[]>([]);
   const [hiddenPods, setHiddenPods] = useState<string[]>([]);
 
   // Display & viewer toggles
@@ -91,22 +88,16 @@ export function DedicatedLogWindow() {
   });
   const { showToast } = view;
 
-  // Containers and pods to choose from
+  // Containers to choose from
   useEffect(() => {
-    if (isSinglePodWindow) {
-      kubeApi
-        .getContainerDetails(namespace, sources[0].podName)
-        .then((details) => {
-          const list = details || [];
-          setContainers(list);
-          setSelectedContainer((prev) => prev || list[0]?.name || "");
-        })
-        .catch(() => {});
-    }
-
+    if (!isSinglePodWindow) return;
     kubeApi
-      .getPods(namespace)
-      .then((pods) => setAllPods(pods || []))
+      .getContainerDetails(namespace, sources[0].podName)
+      .then((details) => {
+        const list = details || [];
+        setContainers(list);
+        setSelectedContainer((prev) => prev || list[0]?.name || "");
+      })
       .catch(() => {});
   }, [isSinglePodWindow, namespace, sources]);
 
@@ -171,7 +162,7 @@ export function DedicatedLogWindow() {
         return stream;
       } catch (err: any) {
         if (!isStale()) {
-          setErrorMessage(err?.message || String(err) || `Failed to start log stream for ${source.podName}`);
+          setErrorMessage(err?.message || String(err) || `Could not open the logs of ${source.podName}`);
         }
         return null;
       }
@@ -220,7 +211,7 @@ export function DedicatedLogWindow() {
   useEffect(() => {
     if (sources.length === 0) {
       setConnecting(false);
-      setErrorMessage("No pod specified for dedicated log window.");
+      setErrorMessage("This window was opened without a pod. Close it and open the logs again.");
       return;
     }
     restart(sources, "default");
@@ -302,7 +293,6 @@ export function DedicatedLogWindow() {
     showToast(`Time range set to ${getTimeRangeOption(nextRange).label}`);
   };
 
-  const isAnyStreamLive = activeStreams.some((s) => s.status === "live");
   const isSinglePod = isSinglePodWindow && activeStreams.length <= 1;
   const presetTarget = {
     activeNamespace: namespace,
@@ -315,43 +305,33 @@ export function DedicatedLogWindow() {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 font-sans select-none overflow-hidden relative">
-      <LogToast message={view.toast} />
+    <div className="h-screen w-screen flex flex-col bg-slate-950 text-slate-100 text-xs overflow-hidden relative">
+      <div role="status" className="fixed bottom-10 left-1/2 -translate-x-1/2 z-[60] max-w-[80vw] pointer-events-none">
+        {view.toast && (
+          <div className="bg-slate-800 border border-slate-600 rounded-lg shadow-2xl px-4 py-2 break-words">
+            {view.toast}
+          </div>
+        )}
+      </div>
 
-      {/* Header Toolbar */}
-      <header className="px-3 py-1.5 bg-slate-900/95 border-b border-slate-800 flex items-center justify-between gap-2 flex-shrink-0 flex-wrap">
-        {/* Left: Brand, Status, Container Selector, Stream Chips & + Stream */}
-        <div className="flex items-center space-x-2 min-w-0 flex-1 py-0.5">
-          <img src={appIcon} alt="Kermitt" className="w-4 h-4 flex-shrink-0" />
-
-          {/* Status Badge */}
-          {errorMessage ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80 flex-shrink-0 whitespace-nowrap">
-              <AlertTriangle className="w-3 h-3 text-rose-400" />
-              <span>ERROR</span>
-            </span>
-          ) : previous ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/80 text-amber-300 border border-amber-600/80 flex-shrink-0 whitespace-nowrap">
-              <History className="w-3 h-3 text-amber-400" />
-              <span>PREVIOUS</span>
-            </span>
-          ) : isAnyStreamLive ? (
-            <span
-              role="img"
-              aria-label="Live"
-              title="Live"
-              className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse flex-shrink-0"
-            />
-          ) : connecting ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 flex-shrink-0 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-              <span>CONNECTING</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
-              <span>ENDED</span>
-            </span>
-          )}
+      <header className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 flex-shrink-0 flex-wrap select-none">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <h1 className="font-semibold truncate max-w-80 flex-shrink-0" title={title}>
+            {title}
+          </h1>
+          <LogStatus
+            state={
+              errorMessage
+                ? "error"
+                : previous
+                ? "previous"
+                : activeStreams.some((s) => s.status === "live")
+                ? "live"
+                : connecting
+                ? "connecting"
+                : "ended"
+            }
+          />
 
           {isSinglePod && containers.length > 0 ? (
             <ContainerSelect
@@ -360,15 +340,9 @@ export function DedicatedLogWindow() {
               onSelect={handleSelectContainer}
             />
           ) : isSinglePodWindow && selectedContainer ? (
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/80 font-mono flex items-center space-x-1 flex-shrink-0 whitespace-nowrap">
-              <Box className="w-2.5 h-2.5" />
-              <span>{selectedContainer}</span>
-            </span>
+            <span className="font-mono text-slate-400">{selectedContainer}</span>
           ) : null}
 
-          {activeStreams.length === 0 && (
-            <span className="font-semibold text-xs text-white truncate font-mono">{title}</span>
-          )}
           <StreamChipBar
             streams={activeStreams}
             hiddenPods={hiddenPods}
@@ -377,18 +351,12 @@ export function DedicatedLogWindow() {
             canRemove={activeStreams.length > 1}
             namedElsewhere={title}
             trailing={
-              <AddStreamButton
-                allPods={allPods}
-                activeStreams={activeStreams}
-                activeNamespace={namespace}
-                onSelectPod={handleAddStream}
-              />
+              <AddStreamButton activeStreams={activeStreams} onSelectPod={handleAddStream} />
             }
           />
         </div>
 
-        {/* Right: Search, Filters, Display & Utility Controls */}
-        <div className="flex items-center space-x-1 flex-shrink-0">
+        <div className="flex items-center gap-0.5 flex-shrink-0">
           <LogSearch view={view} />
           <LogToolbarExtras
             {...presetTarget}
@@ -424,41 +392,24 @@ export function DedicatedLogWindow() {
         view={view}
         errorMessage={errorMessage}
         target={sources.length > 1 ? title : `${namespace}/${title}`}
-        waitingText={
-          connecting
-            ? `Connecting to log stream session for ${title}...`
-            : "Waiting for incoming log entries..."
-        }
+        waitingText={connecting ? `Connecting to ${title}…` : "Waiting for new lines…"}
         onAdjustFilters={() => setFilterModalOpen(true)}
       />
 
-      {/* Footer Status Bar */}
-      <footer className="px-4 py-1.5 bg-slate-900 border-t border-slate-800 text-[10px] text-slate-400 flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center space-x-3">
-          <LogCounts view={view} />
-        </div>
-
-        <div className="flex items-center space-x-3">
-          <span>
-            Target: <span className="text-slate-300 font-mono">{title}</span>
-          </span>
-          <span>
-            Namespace: <span className="text-cyan-400 font-mono">{namespace}</span>
-          </span>
-          <span className="text-slate-500">
-            Streams: <span className="text-slate-300 font-mono">{activeStreams.length}</span>
-          </span>
-        </div>
+      <footer className="px-3 h-7 bg-slate-900 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between flex-shrink-0">
+        <LogCounts view={view} />
+        <span>Namespace: {namespace}</span>
       </footer>
 
-      <LogFilterModal
-        {...presetTarget}
-        {...logRuleHandlers((change) => setRules((prev) => ({ ...prev, ...change(prev) })))}
-        isOpen={filterModalOpen}
-        onClose={() => setFilterModalOpen(false)}
-        rules={rules.filterRules}
-        highlightRules={rules.highlightRules}
-      />
+      {filterModalOpen && (
+        <LogFilterModal
+          {...presetTarget}
+          {...logRuleHandlers((change) => setRules((prev) => ({ ...prev, ...change(prev) })))}
+          onClose={() => setFilterModalOpen(false)}
+          rules={rules.filterRules}
+          highlightRules={rules.highlightRules}
+        />
+      )}
     </div>
   );
 }

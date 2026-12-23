@@ -12,58 +12,46 @@ export type ThemePreset =
 export interface ThemeOption {
   id: ThemePreset;
   name: string;
-  description: string;
   previewBg: string;
   previewAccent: string;
   previewCard: string;
-  accentName: string;
 }
 
 export const THEME_PRESETS: ThemeOption[] = [
   {
     id: "kermitt",
-    name: "Kermitt Slate / Emerald",
-    description: "Default high-contrast deep slate with vibrant emerald and cyan accents",
-    previewBg: "#080c14",
-    previewAccent: "#10b981",
-    previewCard: "#0f172a",
-    accentName: "Emerald & Cyan",
+    name: "Kermitt",
+    previewBg: "#0e1715",
+    previewAccent: "#62c9d8",
+    previewCard: "#14201d",
   },
   {
     id: "catppuccin",
     name: "Catppuccin Mocha",
-    description: "Soothing pastel palette with deep blue-violet undertones",
     previewBg: "#11111b",
-    previewAccent: "#89b4fa",
+    previewAccent: "#cba6f7",
     previewCard: "#181825",
-    accentName: "Sapphire & Lavender",
   },
   {
     id: "tokyo-night",
     name: "Tokyo Night",
-    description: "Vibrant neon-infused cyberpunk dark palette from downtown Tokyo",
     previewBg: "#16161e",
-    previewAccent: "#7aa2f7",
+    previewAccent: "#7dcfff",
     previewCard: "#1a1b26",
-    accentName: "Neon Blue & Cyan",
   },
   {
     id: "nord",
     name: "Nord",
-    description: "Arctic, north-bluish clean aesthetic inspired by polar frost",
     previewBg: "#242933",
     previewAccent: "#88c0d0",
     previewCard: "#2e3440",
-    accentName: "Frost & Polar Night",
   },
   {
     id: "dracula",
     name: "Dracula",
-    description: "Classic gothic dark theme with electric purple, pink, and green highlights",
     previewBg: "#1e1f29",
-    previewAccent: "#bd93f9",
+    previewAccent: "#ff92d0",
     previewCard: "#282a36",
-    accentName: "Purple & Neon Green",
   },
 ];
 

@@ -1,4 +1,4 @@
-import { ArrowUpDown, ChevronDown, ChevronUp } from "lucide-react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { UseTableColumnsReturn } from "../../hooks/useTableColumns";
 
@@ -30,10 +30,12 @@ export function ResizableTableHead<TKey extends string>({ table, onAutoFit }: Re
             }}
           />
         ))}
+        {/* The button that opens a row's menu */}
+        <col style={{ width: "44px" }} />
       </colgroup>
       <thead
         onContextMenu={table.handleHeaderContextMenu}
-        className="bg-slate-900/95 text-[11px] font-semibold text-slate-400 uppercase tracking-wider sticky top-0 z-10 border-b border-slate-800 shadow-xs"
+        className="bg-slate-900 text-[11px] text-slate-400 sticky top-0 z-10 select-none"
       >
         <tr>
           {visibleColumns.map((col) => {
@@ -44,29 +46,26 @@ export function ResizableTableHead<TKey extends string>({ table, onAutoFit }: Re
             return (
               <th
                 key={col.key}
-                onClick={() => table.handleSortClick(col)}
-                className={`${densityClasses.headerPadding} relative group/th select-none ${
-                  col.sortable ? "cursor-pointer hover:text-slate-200 hover:bg-slate-800/60" : ""
-                } ${textAlign} ${
-                  isBeingResized ? "bg-slate-800 text-cyan-300" : ""
-                } transition-colors`}
+                scope="col"
+                aria-sort={isSorted ? (sortConfig.direction === "asc" ? "ascending" : "descending") : undefined}
+                className={`relative p-0 font-medium ${textAlign}`}
               >
-                <div
-                  className={`flex items-center space-x-1.5 min-w-0 ${justify}`}
+                <button
+                  type="button"
+                  disabled={!col.sortable}
+                  onClick={() => table.handleSortClick(col)}
+                  className={`w-full flex items-center gap-1 ${densityClasses.headerPadding} ${justify} enabled:cursor-pointer enabled:hover:text-slate-100 focus-visible:-outline-offset-2 ${
+                    isSorted || isBeingResized ? "text-slate-100" : ""
+                  }`}
                 >
                   <span className="truncate">{col.label}</span>
-                  {col.sortable && (
-                    <span className="inline-flex items-center flex-shrink-0">
-                      {!isSorted ? (
-                        <ArrowUpDown className="w-3 h-3 text-slate-500 opacity-0 group-hover/th:opacity-60 transition-opacity" />
-                      ) : sortConfig.direction === "asc" ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
-                      )}
-                    </span>
-                  )}
-                </div>
+                  {isSorted &&
+                    (sortConfig.direction === "asc" ? (
+                      <ChevronUp className="w-3.5 h-3.5 flex-shrink-0 text-cyan-400" aria-hidden />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 flex-shrink-0 text-cyan-400" aria-hidden />
+                    ))}
+                </button>
 
                 {col.resizable && (
                   <div
@@ -76,14 +75,12 @@ export function ResizableTableHead<TKey extends string>({ table, onAutoFit }: Re
                       onAutoFit(col.key);
                     }}
                     onClick={(e) => e.stopPropagation()}
-                    title="Drag to resize column (Double-click to auto-fit)"
+                    title="Drag to resize. Double-click to fit the content."
                     className="absolute right-0 top-0 bottom-0 w-3 -mr-1.5 flex items-center justify-center cursor-col-resize z-20 group/divider"
                   >
                     <div
-                      className={`h-4/5 w-[1px] transition-colors ${
-                        isBeingResized
-                          ? "bg-cyan-400 w-[2px]"
-                          : "bg-slate-700/70 group-hover/divider:bg-sky-400 group-hover/divider:w-[2px]"
+                      className={`h-3.5 group-hover/divider:h-full group-hover/divider:bg-cyan-400 ${
+                        isBeingResized ? "!h-full w-0.5 bg-cyan-400" : "w-px bg-slate-700"
                       }`}
                     />
                   </div>
@@ -91,6 +88,9 @@ export function ResizableTableHead<TKey extends string>({ table, onAutoFit }: Re
               </th>
             );
           })}
+          <th scope="col" className="sticky right-0 p-0 bg-slate-900">
+            <span className="sr-only">Actions</span>
+          </th>
         </tr>
       </thead>
     </>

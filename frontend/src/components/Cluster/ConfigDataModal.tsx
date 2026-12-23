@@ -1,399 +1,146 @@
-import React, { useState, useEffect, useMemo } from "react";
-import {
-  X,
-  Copy,
-  Check,
-  FileCode,
-  KeyRound,
-  Eye,
-  EyeOff,
-  Search,
-  Loader2,
-  AlertCircle,
-  Database,
-  Lock,
-} from "lucide-react";
+import React, { useCallback, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { kubeApi } from "../../services/kubeApi";
-import { useCopy } from "../../hooks/useCopy";
 import { ipc } from "../../../wailsjs/go/models";
-
-const NO_ENTRIES: ipc.ConfigData["values"] = {};
+import { CopyButton } from "../Common/CopyButton";
+import { Modal } from "../Common/Modal";
+import { LiveContent, Manifest, useLiveResource, useResourceYaml } from "../Common/ResourceInspector";
+import { TabPanel, Tabs } from "../Common/Tabs";
 
 interface ConfigDataModalProps {
-  isOpen: boolean;
   onClose: () => void;
   kind: "configmap" | "secret";
   namespace: string;
   name: string;
-  onToast?: (message: string, type?: "info" | "success" | "warning" | "error") => void;
 }
 
-export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({
-  isOpen,
-  onClose,
-  kind,
-  namespace,
-  name,
-  onToast,
-}) => {
-  const [activeTab, setActiveTab] = useState<"data" | "yaml">("data");
-  const [data, setData] = useState<ipc.ConfigData | null>(null);
-  const [yamlContent, setYamlContent] = useState<string>("");
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [revealedAll, setRevealedAll] = useState<boolean>(false);
-  const [individuallyRevealed, setIndividuallyRevealed] = useState<Record<string, boolean>>({});
-  const { copiedItem, copy } = useCopy(onToast);
-  const [searchQuery, setSearchQuery] = useState<string>("");
-
-  useEffect(() => {
-    if (!isOpen || !name) return;
-
-    let active = true;
-    setLoading(true);
-    setError(null);
-    setRevealedAll(false);
-    setIndividuallyRevealed({});
-    setSearchQuery("");
-    setActiveTab("data");
-
-    const fetchData = async () => {
-      try {
-        const res = await (kind === "configmap"
-          ? kubeApi.getConfigMapData(namespace, name)
-          : kubeApi.getSecretData(namespace, name));
-        if (active) setData(res);
-
-        const yaml = await kubeApi.getResourceYAML(kind, namespace, name);
-        if (active) setYamlContent(yaml || "# No manifest available");
-      } catch (err: any) {
-        if (active) {
-          console.error(`Failed to load ${kind} data:`, err);
-          setError(err?.message || `Failed to fetch ${kind} data`);
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-
-    fetchData();
-
-    return () => {
-      active = false;
-    };
-  }, [isOpen, kind, namespace, name]);
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
-  const dataEntries = data?.values ?? NO_ENTRIES;
-
-  const filteredEntries = useMemo(() => {
-    const keys = Object.keys(dataEntries);
-    if (!searchQuery.trim()) return keys;
-    const q = searchQuery.toLowerCase();
-    return keys.filter(
-      (k) =>
-        k.toLowerCase().includes(q) ||
-        (kind === "configmap" && dataEntries[k]?.toLowerCase().includes(q))
-    );
-  }, [dataEntries, searchQuery, kind]);
-
-  if (!isOpen) return null;
-
-  const toggleRevealKey = (key: string) => {
-    setIndividuallyRevealed((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
-  };
-
-  const isValueRevealed = (key: string) => {
-    if (kind === "configmap") return true;
-    if (revealedAll) return true;
-    return !!individuallyRevealed[key];
-  };
-
+export const ConfigDataModal: React.FC<ConfigDataModalProps> = ({ onClose, kind, namespace, name }) => {
   const isSecret = kind === "secret";
-  const entryCount = Object.keys(dataEntries).length;
+  const [activeTab, setActiveTab] = useState<"data" | "yaml">("data");
+  const [revealAll, setRevealAll] = useState(false);
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const loadData = useCallback(
+    async () => {
+      const loaded = await (isSecret ? kubeApi.getSecretData(namespace, name) : kubeApi.getConfigMapData(namespace, name));
+      if (!loaded) throw new Error("The cluster returned no data");
+      return loaded;
+    },
+    [isSecret, namespace, name]
+  );
+  const data = useLiveResource<ipc.ConfigData>(true, loadData);
+  const yaml = useResourceYaml(activeTab === "yaml", kind, namespace, name);
+  const entries = Object.entries(data.data?.values ?? {}).map(([key, value]) => [key, value ?? ""] as const);
+
+  const q = searchQuery.trim().toLowerCase();
+  const shown = entries.filter(
+    // A secret's values are not searched: a match would tell what is in a hidden one
+    ([key, value]) => key.toLowerCase().includes(q) || (!isSecret && value.toLowerCase().includes(q))
+  );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden">
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/50 flex-shrink-0">
-          <div className="flex items-center space-x-2.5">
-            <div
-              className={`w-8 h-8 rounded-lg border flex items-center justify-center ${
-                isSecret
-                  ? "bg-amber-500/10 border-amber-500/30 text-amber-400"
-                  : "bg-blue-500/10 border-blue-500/30 text-blue-400"
-              }`}
-            >
-              {isSecret ? <Lock className="w-4 h-4" /> : <Database className="w-4 h-4" />}
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="font-semibold text-slate-100 text-sm">{name}</span>
-                <span
-                  className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                    isSecret
-                      ? "bg-amber-950/60 text-amber-300 border-amber-800/60"
-                      : "bg-blue-950/60 text-blue-300 border-blue-800/60"
-                  }`}
-                >
-                  {isSecret ? "Secret" : "ConfigMap"}
-                </span>
-                {namespace && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700/60">
-                    {namespace}
-                  </span>
-                )}
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-400">
-                  {entryCount} {entryCount === 1 ? "entry" : "entries"}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                {isSecret ? "Decoded Kubernetes Secret Data" : "Kubernetes ConfigMap Key-Value Pairs"}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center space-x-2">
-            {/* View tabs */}
-            <div className="flex bg-slate-800/80 p-0.5 rounded-lg border border-slate-700/60">
-              <button
-                onClick={() => setActiveTab("data")}
-                className={`px-3 py-1 rounded text-xs font-medium transition-colors flex items-center space-x-1.5 ${
-                  activeTab === "data"
-                    ? "bg-slate-700 text-slate-100 shadow-xs"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Data</span>
-              </button>
-              <button
-                onClick={() => setActiveTab("yaml")}
-                className={`px-3 py-1 rounded text-xs font-medium transition-colors flex items-center space-x-1.5 ${
-                  activeTab === "yaml"
-                    ? "bg-slate-700 text-slate-100 shadow-xs"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <FileCode className="w-3.5 h-3.5" />
-                <span>YAML</span>
-              </button>
-            </div>
-
-            <button
-              onClick={onClose}
-              className="text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 p-1.5 rounded-lg transition-colors ml-1"
-              title="Close (Esc)"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Action / Filter Bar */}
-        {activeTab === "data" && !loading && !error && entryCount > 0 && (
-          <div className="px-5 py-2.5 border-b border-slate-800 bg-slate-900/60 flex items-center justify-between gap-3 flex-shrink-0">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
-              <input
-                type="text"
-                placeholder="Filter keys..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-950/60 border border-slate-800 rounded-md pl-8 pr-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-hidden focus:border-slate-600 font-mono"
-              />
-            </div>
-
-            {isSecret && (
-              <button
-                onClick={() => setRevealedAll(!revealedAll)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium flex items-center space-x-1.5 border transition-colors ${
-                  revealedAll
-                    ? "bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30"
-                    : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700 hover:text-slate-100"
-                }`}
-              >
-                {revealedAll ? (
-                  <>
-                    <EyeOff className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Hide Secret Values</span>
-                  </>
-                ) : (
-                  <>
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Reveal Secret Values</span>
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Content Body */}
-        <div className="flex-1 overflow-auto bg-slate-950 p-5">
-          {loading ? (
-            <div className="h-64 flex flex-col items-center justify-center text-slate-400 space-y-3">
-              <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
-              <span className="text-xs">Loading {kind} details from cluster...</span>
-            </div>
-          ) : error ? (
-            <div className="h-64 flex flex-col items-center justify-center text-rose-400 space-y-3">
-              <AlertCircle className="w-8 h-8 opacity-80" />
-              <span className="text-sm font-medium">Failed to load {kind} data</span>
-              <span className="text-xs text-rose-400/80 max-w-md text-center">{error}</span>
-            </div>
-          ) : activeTab === "data" ? (
-            filteredEntries.length === 0 ? (
-              <div className="h-48 flex flex-col items-center justify-center text-slate-500 space-y-2">
-                <Database className="w-7 h-7 opacity-40" />
-                <span className="text-xs">
-                  {searchQuery
-                    ? `No keys matching "${searchQuery}"`
-                    : "This resource does not contain any data entries."}
-                </span>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {filteredEntries.map((key) => {
-                  const val = dataEntries[key] ?? "";
-                  const revealed = isValueRevealed(key);
-                  const isMultiline = val.includes("\n");
-                  const isCopied = copiedItem === `value:${key}`;
-
-                  return (
-                    <div
-                      key={key}
-                      className="border border-slate-800 rounded-lg bg-slate-900/60 overflow-hidden shadow-xs"
-                    >
-                      {/* Entry Header */}
-                      <div className="px-3.5 py-2 bg-slate-850/80 border-b border-slate-800 flex items-center justify-between gap-2">
-                        <div className="flex items-center space-x-2 min-w-0">
-                          <span className="font-mono text-xs font-semibold text-cyan-300 truncate">
-                            {key}
-                          </span>
-                          <span className="text-[10px] text-slate-500 font-mono">
-                            {data?.binaryKeys?.includes(key)
-                              ? "(binary, shown as base64)"
-                              : `(${new TextEncoder().encode(val).length} bytes)`}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center space-x-1.5 flex-shrink-0">
-                          {isSecret && !revealedAll && (
-                            <button
-                              onClick={() => toggleRevealKey(key)}
-                              className="px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800 border border-slate-700/50 flex items-center space-x-1"
-                              title={revealed ? "Hide value" : "Reveal value"}
-                            >
-                              {revealed ? (
-                                <>
-                                  <EyeOff className="w-3 h-3" />
-                                  <span>Hide</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Eye className="w-3 h-3" />
-                                  <span>Reveal</span>
-                                </>
-                              )}
-                            </button>
-                          )}
-
-                          <button
-                            onClick={() => copy(val, `Copied value for "${key}" to clipboard`, `value:${key}`)}
-                            className="px-2 py-0.5 rounded text-[11px] font-medium text-slate-300 hover:text-slate-100 hover:bg-slate-800 border border-slate-700/60 flex items-center space-x-1 transition-colors"
-                            title="Copy value"
-                          >
-                            {isCopied ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-400" />
-                                <span className="text-emerald-400">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Entry Content */}
-                      <div className="p-3 bg-slate-950/40">
-                        {revealed ? (
-                          <pre
-                            className={`font-mono text-xs text-slate-200 leading-relaxed whitespace-pre-wrap break-all ${
-                              isMultiline ? "max-h-60 overflow-y-auto pr-1" : ""
-                            }`}
-                          >
-                            {val || <span className="text-slate-600 italic">&lt;empty&gt;</span>}
-                          </pre>
-                        ) : (
-                          <div className="font-mono text-xs text-slate-600 select-none py-0.5 tracking-widest">
-                            ••••••••••••••••••••••••••••••••
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )
-          ) : (
-            /* YAML tab */
-            <div className="relative">
-              <div className="absolute top-2 right-2 z-10">
-                <button
-                  onClick={() => copy(yamlContent, "YAML manifest copied to clipboard", "yaml")}
-                  className="px-2.5 py-1 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-slate-100 border border-slate-700 text-xs font-medium flex items-center space-x-1.5 backdrop-blur-xs transition-colors shadow-sm"
-                >
-                  {copiedItem === "yaml" ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-emerald-400">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy YAML</span>
-                    </>
+    <Modal
+      title={name}
+      subtitle={`${isSecret ? "Secret" : "ConfigMap"} in ${namespace}`}
+      size="lg"
+      onClose={onClose}
+      className="h-[80vh]"
+      actions={activeTab === "yaml" && <CopyButton text={yaml.data ?? ""} label="Copy YAML" />}
+      toolbar={
+        <Tabs
+          label={isSecret ? "Secret" : "ConfigMap"}
+          className="px-5"
+          tabs={[
+            { value: "data", label: data.data ? `Data (${entries.length})` : "Data" },
+            { value: "yaml", label: "YAML" },
+          ]}
+          value={activeTab}
+          onChange={setActiveTab}
+        />
+      }
+      bodyClassName="overflow-auto p-5"
+    >
+      {activeTab === "yaml" ? (
+        <TabPanel label="YAML">
+          <LiveContent state={yaml} label="YAML">
+            {(content) => <Manifest>{content}</Manifest>}
+          </LiveContent>
+        </TabPanel>
+      ) : (
+        <TabPanel label="Data">
+          <LiveContent state={data} label={isSecret ? "secret" : "ConfigMap"}>
+            {({ binaryKeys }) =>
+              entries.length === 0 ? (
+                <p className="py-8 text-center text-slate-400">It has no data.</p>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 mb-4">
+                    <input
+                      type="search"
+                      aria-label={isSecret ? "Search keys" : "Search keys and values"}
+                      placeholder={isSecret ? "Search keys" : "Search keys and values"}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="field max-w-xs"
+                    />
+                    {isSecret && (
+                      <button type="button" aria-pressed={revealAll} onClick={() => setRevealAll(!revealAll)} className="btn ml-auto">
+                        {revealAll ? <EyeOff /> : <Eye />}
+                        {revealAll ? "Hide all values" : "Show all values"}
+                      </button>
+                    )}
+                  </div>
+                  {shown.length === 0 && (
+                    <p className="py-8 text-center text-slate-400">Nothing matches "{searchQuery.trim()}"</p>
                   )}
-                </button>
-              </div>
-              <pre className="font-mono text-xs text-slate-200 leading-relaxed overflow-x-auto whitespace-pre p-4 bg-slate-900/50 rounded-lg border border-slate-800/80">
-                {yamlContent}
-              </pre>
-            </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 py-2.5 border-t border-slate-800 bg-slate-950/70 flex items-center justify-between text-xs text-slate-500 flex-shrink-0">
-          <div>
-            Press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">Esc</kbd> to close
-          </div>
-          <button
-            onClick={onClose}
-            className="px-3 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium text-xs transition-colors"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
+                  <div className="space-y-4">
+                    {shown.map(([key, value]) => {
+                      const visible = !isSecret || revealAll || revealed[key];
+                      return (
+                        <section key={key}>
+                          <div className="flex items-center gap-2 mb-1">
+                            <h3 className="font-mono font-medium text-slate-100 break-all">{key}</h3>
+                            <span className="text-slate-400 whitespace-nowrap">
+                              {binaryKeys?.includes(key)
+                                ? "Binary, shown as base64"
+                                : `${new TextEncoder().encode(value).length} bytes`}
+                            </span>
+                            <div className="flex items-center gap-1 ml-auto">
+                              {isSecret && !revealAll && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRevealed((prev) => ({ ...prev, [key]: !prev[key] }))}
+                                  aria-label={`${visible ? "Hide" : "Show"} ${key}`}
+                                  title={visible ? "Hide value" : "Show value"}
+                                  className="icon-btn icon-btn-sm"
+                                >
+                                  {visible ? <EyeOff /> : <Eye />}
+                                </button>
+                              )}
+                              <CopyButton text={value} label={`Copy ${key}`} iconOnly />
+                            </div>
+                          </div>
+                          {visible ? (
+                            <pre
+                              tabIndex={0}
+                              className="p-3 rounded-lg bg-slate-950 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all max-h-60 overflow-y-auto select-text"
+                            >
+                              {value || <span className="text-slate-400 font-sans">Empty</span>}
+                            </pre>
+                          ) : (
+                            <p className="p-3 rounded-lg bg-slate-950 text-slate-400">Hidden</p>
+                          )}
+                        </section>
+                      );
+                    })}
+                  </div>
+                </>
+              )
+            }
+          </LiveContent>
+        </TabPanel>
+      )}
+    </Modal>
   );
 };

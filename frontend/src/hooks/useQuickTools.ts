@@ -16,55 +16,43 @@ export interface QuickToolItem {
   description: string;
   icon: LucideIcon;
   isDestructive: boolean;
-  colorClass: string;
-  hoverColorClass: string;
 }
 
 export const ALL_QUICK_TOOLS: QuickToolItem[] = [
   {
     id: "logs",
-    label: "View Logs",
-    description: "Open the live streaming container log viewer.",
+    label: "View logs",
+    description: "Follow the logs of its containers.",
     icon: FileText,
     isDestructive: false,
-    colorClass: "text-slate-400 hover:text-cyan-300 hover:bg-slate-800",
-    hoverColorClass: "hover:text-cyan-300",
   },
   {
     id: "details",
-    label: "Details",
-    description: "Inspect container specs, env vars, mounts, and limits.",
+    label: "View details",
+    description: "Containers, limits, labels, events and YAML.",
     icon: Info,
     isDestructive: false,
-    colorClass: "text-slate-400 hover:text-sky-300 hover:bg-slate-800",
-    hoverColorClass: "hover:text-sky-300",
   },
   {
     id: "exec",
-    label: "Open Shell / Exec",
-    description: "Launch interactive terminal shell into the container.",
+    label: "Open shell",
+    description: "A terminal inside the container.",
     icon: SquareTerminal,
     isDestructive: false,
-    colorClass: "text-slate-400 hover:text-emerald-300 hover:bg-slate-800",
-    hoverColorClass: "hover:text-emerald-300",
   },
   {
     id: "restart",
-    label: "Restart",
-    description: "Trigger rollout restart for this workload (Destructive).",
+    label: "Restart pod",
+    description: "Stops the pod so that its controller starts a new one. Asks first.",
     icon: RotateCw,
     isDestructive: true,
-    colorClass: "text-slate-400 hover:text-amber-400 hover:bg-amber-950/40",
-    hoverColorClass: "hover:text-amber-400",
   },
   {
     id: "kill",
-    label: "Kill / Delete",
-    description: "Terminate and delete this pod instance (Destructive).",
+    label: "Delete pod",
+    description: "Asks first.",
     icon: Trash2,
     isDestructive: true,
-    colorClass: "text-slate-400 hover:text-rose-400 hover:bg-rose-950/40",
-    hoverColorClass: "hover:text-rose-400",
   },
 ];
 

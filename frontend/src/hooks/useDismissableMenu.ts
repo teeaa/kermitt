@@ -4,7 +4,8 @@ const LOG_AREA = '[data-log-drawer="true"], .log-container';
 
 /**
  * Closes a menu on a press outside it, on Escape, or when something behind it scrolls. Attach the
- * returned ref to the menu's root element.
+ * returned ref to the menu's root element. If that also holds the button that opened the menu,
+ * marked with aria-expanded, Escape puts the focus back on it.
  */
 export function useDismissableMenu(isOpen: boolean, onClose: () => void) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -21,7 +22,11 @@ export function useDismissableMenu(isOpen: boolean, onClose: () => void) {
       if (!isInside(e.target)) onCloseRef.current();
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCloseRef.current();
+      if (e.key !== "Escape") return;
+      // So that a dialog around the menu knows this Escape is used up
+      e.preventDefault();
+      menuRef.current?.querySelector<HTMLElement>('button[aria-expanded="true"]')?.focus();
+      onCloseRef.current();
     };
     const handleScroll = (e: Event) => {
       // A live log scrolls by itself, and must not close menus elsewhere

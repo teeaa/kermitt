@@ -1,22 +1,5 @@
-import React, { useState, useMemo } from "react";
-import {
-  X,
-  Plus,
-  Trash2,
-  Edit2,
-  Check,
-  ShieldCheck,
-  ShieldAlert,
-  SlidersHorizontal,
-  Highlighter,
-  Bookmark,
-  Save,
-  Sparkles,
-  Globe,
-  Layers,
-  Box,
-  AlertCircle,
-} from "lucide-react";
+import React, { useState, useMemo, useId } from "react";
+import { Check, Pencil, Plus, Trash2, X } from "lucide-react";
 import {
   LogFilterRule,
   LogHighlightRule,
@@ -33,9 +16,12 @@ import {
   deriveWorkloadKey,
 } from "../../hooks/useLogFilters";
 import { HistoryInput } from "../Common/HistoryInput";
+import { Modal } from "../Common/Modal";
+import { TabPanel, Tabs } from "../Common/Tabs";
+import { SegmentedFilter } from "../Common/ViewToolbar";
+import { presetSummary } from "./LogToolbarExtras";
 
 interface LogFilterModalProps {
-  isOpen: boolean;
   onClose: () => void;
   rules: LogFilterRule[];
   onAddRule: (type: "include" | "exclude", pattern: string, isRegex?: boolean) => void;
@@ -56,8 +42,57 @@ interface LogFilterModalProps {
   workloadKind?: string;
 }
 
+type RuleType = LogFilterRule["type"];
+
+const TYPE_LABELS: Record<RuleType, string> = { exclude: "Hide", include: "Show only" };
+
+const QUICK_FILTERS: [RuleType, string][] = [
+  ["exclude", "GET /healthz"],
+  ["exclude", "kube-probe"],
+  ["include", "ERROR"],
+  ["include", "WARN"],
+];
+
+const RegexToggle: React.FC<{ checked: boolean; onChange: (checked: boolean) => void }> = ({ checked, onChange }) => (
+  <label className="flex items-center gap-2 whitespace-nowrap cursor-pointer">
+    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="w-4 h-4" />
+    Regex
+  </label>
+);
+
+const RuleError: React.FC<{ message: string | null }> = ({ message }) =>
+  message && (
+    <p role="alert" className="text-rose-400">
+      {message}
+    </p>
+  );
+
+/** The rules in use, or what to do when there are none */
+const RuleList: React.FC<{ title: string; empty: string; count: number; onClear?: () => void; children: React.ReactNode }> = ({
+  title,
+  empty,
+  count,
+  onClear,
+  children,
+}) => (
+  <section aria-label={title}>
+    <div className="flex items-center justify-between min-h-[26px] mb-1">
+      <h3 className="font-semibold text-slate-100">{title}</h3>
+      {onClear && count > 0 && (
+        <button type="button" onClick={onClear} className="btn btn-sm btn-quiet">
+          Delete all
+        </button>
+      )}
+    </div>
+    {count === 0 ? (
+      <p className="text-slate-400">{empty}</p>
+    ) : (
+      <ul className="divide-y divide-slate-800 border-y border-slate-800">{children}</ul>
+    )}
+  </section>
+);
+
 export const LogFilterModal: React.FC<LogFilterModalProps> = ({
-  isOpen,
   onClose,
   rules,
   onAddRule,
@@ -98,6 +133,7 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
   const { presets, savePreset, deletePreset } = useLogFilterPresets();
   const [presetName, setPresetName] = useState("");
   const [presetScope, setPresetScope] = useState<PresetScope>("workload");
+  const colorGroup = useId();
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const workloadKey = useMemo(
@@ -123,8 +159,6 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
     () => (hlIsRegex ? validateRegexPattern(hlPattern) : null),
     [hlIsRegex, hlPattern]
   );
-
-  if (!isOpen) return null;
 
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,750 +225,392 @@ export const LogFilterModal: React.FC<LogFilterModalProps> = ({
     });
   };
 
+  const canSavePreset = rules.length > 0 || highlightRules.length > 0;
+
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-      onClick={onClose}
+    <Modal
+      title="Filters and highlights"
+      onClose={onClose}
+      className="h-[80vh]"
+      toolbar={
+        <Tabs
+          label="Filters and highlights"
+          className="px-5"
+          tabs={[
+            { value: "filters", label: `Filters (${rules.length})` },
+            { value: "highlights", label: `Highlights (${highlightRules.length})` },
+            { value: "presets", label: `Presets (${presets.length})` },
+          ]}
+          value={activeTab}
+          onChange={setActiveTab}
+        />
+      }
+      footer={
+        <>
+          {activeTab !== "presets" && canSavePreset && (
+            <button type="button" onClick={() => setActiveTab("presets")} className="btn btn-quiet mr-auto">
+              Save as preset…
+            </button>
+          )}
+          <button type="button" onClick={onClose} className="btn">
+            Close
+          </button>
+        </>
+      }
     >
-      <div
-        className="bg-slate-900 border border-slate-700 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[85vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
-          <div className="flex items-center space-x-2">
-            <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-slate-100">
-              Log Filters, Highlights & Presets
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-200 p-1 rounded-md transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Navigation Tabs */}
-        <div className="flex items-center px-5 border-b border-slate-800 bg-slate-950/50 text-xs flex-shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab("filters")}
-            className={`py-2.5 px-3 border-b-2 font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
-              activeTab === "filters"
-                ? "border-cyan-400 text-cyan-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Filter Rules ({rules.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("highlights")}
-            className={`py-2.5 px-3 border-b-2 font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
-              activeTab === "highlights"
-                ? "border-amber-400 text-amber-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Highlighter className="w-3.5 h-3.5" />
-            <span>Capture Highlights ({highlightRules.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("presets")}
-            className={`py-2.5 px-3 border-b-2 font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
-              activeTab === "presets"
-                ? "border-emerald-400 text-emerald-300"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Bookmark className="w-3.5 h-3.5" />
-            <span>Saved Presets ({presets.length})</span>
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="p-5 space-y-4 overflow-y-auto flex-1">
-          {activeTab === "filters" && (
-            <>
-              {/* Add Rule Form */}
-              <form
-                onSubmit={handleAddSubmit}
-                className="space-y-3 bg-slate-950 p-3.5 rounded-lg border border-slate-800"
-              >
-                <div className="text-xs font-medium text-slate-300 flex items-center justify-between">
-                  <span>Add Filter Rule</span>
-                  <span className="text-[10px] text-slate-500 font-normal">
-                    Excludes drop lines • Includes retain lines • Supports regex
-                  </span>
-                </div>
-
-                <div className="flex items-center space-x-2">
-                  {/* Type Switcher */}
-                  <div className="flex rounded-md p-0.5 bg-slate-900 border border-slate-700 text-xs flex-shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setNewType("exclude")}
-                      className={`px-2 py-1 rounded font-medium transition-colors flex items-center space-x-1 cursor-pointer ${
-                        newType === "exclude"
-                          ? "bg-rose-950 text-rose-300 border border-rose-800 shadow-xs"
-                          : "text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      <ShieldAlert className="w-3 h-3" />
-                      <span>Exclude</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNewType("include")}
-                      className={`px-2 py-1 rounded font-medium transition-colors flex items-center space-x-1 cursor-pointer ${
-                        newType === "include"
-                          ? "bg-emerald-950 text-emerald-300 border border-emerald-800 shadow-xs"
-                          : "text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      <ShieldCheck className="w-3 h-3" />
-                      <span>Include</span>
-                    </button>
-                  </div>
-
-                  {/* Pattern Input */}
-                  <div className="flex-1 min-w-0">
-                    <HistoryInput
-                      historyKey="log-filter-pattern"
-                      placeholder={
-                        newIsRegex
-                          ? "e.g. /(?:healthz|readyz)|grpc.*keepalive"
-                          : newType === "exclude"
-                          ? "e.g. GET /healthz or kube-probe"
-                          : "e.g. ERROR or exception"
-                      }
-                      value={newPattern}
-                      onChange={setNewPattern}
-                      className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded px-3 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none font-mono transition-colors"
-                    />
-                  </div>
-
-                  {/* Regex Toggle */}
-                  <button
-                    type="button"
-                    onClick={() => setNewIsRegex((p) => !p)}
-                    title="Toggle regular expression matching"
-                    className={`px-2 py-1 rounded border font-mono text-[11px] flex-shrink-0 transition-colors cursor-pointer ${
-                      newIsRegex
-                        ? "bg-violet-950 border-violet-600 text-violet-300 font-semibold"
-                        : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    .*
-                  </button>
-
-                  <button
-                    type="submit"
-                    disabled={!newPattern.trim() || Boolean(filterRegexError)}
-                    className="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:pointer-events-none text-white rounded text-xs font-medium flex items-center space-x-1 transition-colors flex-shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add</span>
-                  </button>
-                </div>
-
-                {filterRegexError && (
-                  <div className="text-[11px] text-rose-400 flex items-center space-x-1">
-                    <AlertCircle className="w-3 h-3 flex-shrink-0" />
-                    <span>{filterRegexError}</span>
-                  </div>
-                )}
-              </form>
-
-              {/* Quick Rule Presets */}
-              <div>
-                <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                  Quick Filter Starters
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {STARTER_FILTER_BUNDLES.map((bundle) => (
-                    <button
-                      key={bundle.name}
-                      type="button"
-                      onClick={() => handleApplyStarterBundle(bundle)}
-                      title={bundle.description}
-                      className="px-2.5 py-1 rounded bg-cyan-950/40 hover:bg-cyan-900/60 text-[11px] text-cyan-200 border border-cyan-800/70 transition-colors flex items-center space-x-1 cursor-pointer"
-                    >
-                      <Sparkles className="w-3 h-3 text-cyan-400" />
-                      <span>{bundle.name}</span>
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => onAddRule("exclude", "GET /healthz", false)}
-                    className="px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 text-[11px] text-slate-300 border border-slate-800 hover:border-slate-700 transition-colors cursor-pointer"
-                  >
-                    Exclude <code className="text-rose-400 font-mono">/healthz</code>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onAddRule("exclude", "kube-probe", false)}
-                    className="px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 text-[11px] text-slate-300 border border-slate-800 hover:border-slate-700 transition-colors cursor-pointer"
-                  >
-                    Exclude <code className="text-rose-400 font-mono">kube-probe</code>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onAddRule("include", "ERROR", false)}
-                    className="px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 text-[11px] text-slate-300 border border-slate-800 hover:border-slate-700 transition-colors cursor-pointer"
-                  >
-                    Only <code className="text-emerald-400 font-mono">ERROR</code>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onAddRule("include", "WARN", false)}
-                    className="px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 text-[11px] text-slate-300 border border-slate-800 hover:border-slate-700 transition-colors cursor-pointer"
-                  >
-                    Only <code className="text-emerald-400 font-mono">WARN</code>
-                  </button>
-                </div>
-              </div>
-
-              {/* Active Rules List */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                    Active Filter Rules ({rules.length})
-                  </div>
-                  {rules.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={onClearRules}
-                      className="text-[11px] text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
-                    >
-                      Clear all rules
-                    </button>
-                  )}
-                </div>
-
-                {rules.length === 0 ? (
-                  <div className="p-5 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-lg">
-                    No active filter rules. Add an include or exclude rule above to filter the log stream.
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {rules.map((rule) => {
-                      const isEditing = editingId === rule.id;
-
-                      if (isEditing) {
-                        return (
-                          <div
-                            key={rule.id}
-                            className="p-2 bg-slate-950 border border-cyan-500 rounded-lg flex items-center space-x-2"
-                          >
-                            <select
-                              value={editType}
-                              onChange={(e) =>
-                                setEditType(e.target.value as "include" | "exclude")
-                              }
-                              className="bg-slate-900 border border-slate-700 text-xs text-slate-200 rounded px-2 py-1 focus:outline-none"
-                            >
-                              <option value="exclude">Exclude</option>
-                              <option value="include">Include</option>
-                            </select>
-                            <input
-                              type="text"
-                              value={editPattern}
-                              onChange={(e) => setEditPattern(e.target.value)}
-                              autoCorrect="off"
-                              autoCapitalize="off"
-                              spellCheck={false}
-                              className="flex-1 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-slate-100 focus:outline-none"
-                              autoFocus
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setEditIsRegex((p) => !p)}
-                              title="Toggle regex"
-                              className={`px-1.5 py-1 rounded border font-mono text-[10px] ${
-                                editIsRegex
-                                  ? "bg-violet-950 border-violet-600 text-violet-300"
-                                  : "bg-slate-900 border-slate-700 text-slate-400"
-                              }`}
-                            >
-                              .*
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSaveEdit(rule.id)}
-                              className="p-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(null)}
-                              className="p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div
-                          key={rule.id}
-                          className={`p-2 rounded-lg border flex items-center justify-between transition-colors ${
-                            rule.active
-                              ? "bg-slate-950 border-slate-800"
-                              : "bg-slate-950/40 border-slate-900 opacity-60"
-                          }`}
-                        >
-                          <div className="flex items-center space-x-2 min-w-0 pr-2">
-                            <input
-                              type="checkbox"
-                              checked={rule.active}
-                              onChange={() => onToggleRule(rule.id)}
-                              className="rounded border-slate-700 text-cyan-500 focus:ring-0 focus:ring-offset-0 bg-slate-900 cursor-pointer"
-                            />
-
-                            <span
-                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border uppercase tracking-wider flex-shrink-0 ${
-                                rule.type === "include"
-                                  ? "bg-emerald-950/80 text-emerald-400 border-emerald-800/80"
-                                  : "bg-rose-950/80 text-rose-400 border-rose-800/80"
-                              }`}
-                            >
-                              {rule.type}
-                            </span>
-
-                            {rule.isRegex && (
-                              <span className="text-[10px] font-mono px-1 py-0.2 rounded bg-violet-950/80 text-violet-300 border border-violet-800/80 flex-shrink-0">
-                                regex
-                              </span>
-                            )}
-
-                            <span className="text-xs font-mono text-slate-200 truncate" title={rule.pattern}>
-                              {rule.isRegex ? `/${rule.pattern}/i` : `"${rule.pattern}"`}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center space-x-1 flex-shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleStartEdit(rule)}
-                              title="Edit rule"
-                              className="p-1 text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteRule(rule.id)}
-                              title="Delete rule"
-                              className="p-1 text-slate-400 hover:text-rose-400 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          {activeTab === "highlights" && (
-            <>
-              {/* Add Capture Highlight Form */}
-              <form
-                onSubmit={handleAddHighlightSubmit}
-                className="space-y-3 bg-slate-950 p-3.5 rounded-lg border border-slate-800"
-              >
-                <div className="text-xs font-medium text-slate-300 flex items-center justify-between">
-                  <span>Add Color-Coded Capture Highlight</span>
-                  <span className="text-[10px] text-slate-500 font-normal">
-                    Highlights matches in-place without hiding surrounding lines • Supports (capture groups)
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <HistoryInput
-                    historyKey="log-highlight-label"
-                    placeholder="Label (e.g. Request ID)"
-                    value={hlName}
-                    onChange={setHlName}
-                    className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded px-2.5 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
-                  />
-                  <div className="sm:col-span-2 flex items-center space-x-1.5">
-                    <div className="flex-1 min-w-0">
-                      <HistoryInput
-                        historyKey="log-highlight-pattern"
-                        placeholder={
-                          hlIsRegex
-                            ? String.raw`Regex e.g. req_id=([a-z0-9-]+) or \d+ms`
-                            : "Literal text to highlight..."
-                        }
-                        value={hlPattern}
-                        onChange={setHlPattern}
-                        className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded px-2.5 py-1 text-xs text-slate-200 placeholder-slate-500 focus:outline-none font-mono"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setHlIsRegex((p) => !p)}
-                      title="Toggle regular expression capture matching"
-                      className={`px-2 py-1 rounded border font-mono text-[11px] flex-shrink-0 cursor-pointer ${
-                        hlIsRegex
-                          ? "bg-violet-950 border-violet-600 text-violet-300 font-semibold"
-                          : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      .*
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  {/* Color Swatch Selector */}
-                  <div className="flex items-center space-x-1.5">
-                    <span className="text-[11px] text-slate-400 mr-1">Color:</span>
-                    {HIGHLIGHT_COLORS.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setHlColor(c.id)}
-                        title={c.label}
-                        className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform cursor-pointer ${
-                          c.swatchClass
-                        } ${
-                          hlColor === c.id
-                            ? "ring-2 ring-white scale-110"
-                            : "opacity-60 hover:opacity-100"
-                        }`}
-                      >
-                        {hlColor === c.id && <Check className="w-3 h-3 text-slate-950 stroke-[3]" />}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={!hlPattern.trim() || Boolean(highlightRegexError)}
-                    className="px-3 py-1 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:pointer-events-none text-white rounded text-xs font-medium flex items-center space-x-1 transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Highlight</span>
-                  </button>
-                </div>
-
-                {highlightRegexError && (
-                  <div className="text-[11px] text-rose-400 flex items-center space-x-1">
-                    <AlertCircle className="w-3 h-3 flex-shrink-0" />
-                    <span>{highlightRegexError}</span>
-                  </div>
-                )}
-              </form>
-
-              {/* Quick Highlight Templates */}
-              <div>
-                <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1.5">
-                  Quick Capture Templates
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {QUICK_HIGHLIGHT_TEMPLATES.map((tpl) => {
-                    const colorCfg = getHighlightColorConfig(tpl.color);
-                    return (
-                      <button
-                        key={tpl.name}
-                        type="button"
-                        onClick={() =>
-                          onAddHighlightRule({
-                            name: tpl.name,
-                            pattern: tpl.pattern,
-                            isRegex: tpl.isRegex,
-                            color: tpl.color,
-                            active: true,
-                          })
-                        }
-                        className={`px-2 py-1 rounded text-[11px] border transition-colors flex items-center space-x-1.5 cursor-pointer hover:brightness-125 ${colorCfg.badgeClass}`}
-                      >
-                        <span className={`w-2 h-2 rounded-full ${colorCfg.swatchClass}`} />
-                        <span>+ {tpl.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Active Highlight Rules */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                    Configured Highlights ({highlightRules.length})
-                  </div>
-                  {highlightRules.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={onClearHighlightRules}
-                      className="text-[11px] text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
-                    >
-                      Clear all highlights
-                    </button>
-                  )}
-                </div>
-
-                {highlightRules.length === 0 ? (
-                  <div className="p-5 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-lg">
-                    No highlight rules active. Add a quick template above (UUID, Request ID, Latency) or create a custom regex capture rule.
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {highlightRules.map((rule) => {
-                      const cfg = getHighlightColorConfig(rule.color);
-                      return (
-                        <div
-                          key={rule.id}
-                          className={`p-2 rounded-lg border flex items-center justify-between transition-colors ${
-                            rule.active
-                              ? "bg-slate-950 border-slate-800"
-                              : "bg-slate-950/40 border-slate-900 opacity-60"
-                          }`}
-                        >
-                          <div className="flex items-center space-x-2 min-w-0 pr-2">
-                            <input
-                              type="checkbox"
-                              checked={rule.active}
-                              onChange={() => onToggleHighlightRule(rule.id)}
-                              className="rounded border-slate-700 text-amber-500 focus:ring-0 bg-slate-900 cursor-pointer"
-                            />
-                            <span
-                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border flex items-center space-x-1 flex-shrink-0 ${cfg.badgeClass}`}
-                            >
-                              <span className={`w-1.5 h-1.5 rounded-full ${cfg.swatchClass}`} />
-                              <span>{rule.name || cfg.label}</span>
-                            </span>
-                            <span
-                              className="text-xs font-mono text-slate-300 truncate"
-                              title={rule.pattern}
-                            >
-                              {rule.isRegex ? `/${rule.pattern}/` : `"${rule.pattern}"`}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center space-x-1 flex-shrink-0">
-                            {/* Quick color cycle */}
-                            <select
-                              value={rule.color}
-                              onChange={(e) =>
-                                onUpdateHighlightRule(rule.id, {
-                                  color: e.target.value as HighlightColor,
-                                })
-                              }
-                              className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[10px] text-slate-300 focus:outline-none cursor-pointer"
-                            >
-                              {HIGHLIGHT_COLORS.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.label}
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteHighlightRule(rule.id)}
-                              title="Delete highlight rule"
-                              className="p-1 text-slate-400 hover:text-rose-400 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          {activeTab === "presets" && (
-            <>
-              {/* Save Current Rules as Named Preset */}
-              <form
-                onSubmit={handleSaveCurrentAsPreset}
-                className="space-y-3 bg-slate-950 p-3.5 rounded-lg border border-slate-800"
-              >
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-200">
-                    Save Current Rules as Preset
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    {rules.length} filter{rules.length === 1 ? "" : "s"} • {highlightRules.length} highlight{highlightRules.length === 1 ? "" : "s"}
-                  </span>
-                </div>
-
-                <div className="flex items-center space-x-2">
-                  <div className="flex-1 min-w-0">
-                    <HistoryInput
-                      historyKey="log-preset-name"
-                      placeholder='e.g. "Hide healthchecks + gRPC keepalives"'
-                      value={presetName}
-                      onChange={setPresetName}
-                      className="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
-                    />
-                  </div>
-                  <select
-                    value={presetScope}
-                    onChange={(e) => setPresetScope(e.target.value as PresetScope)}
-                    className="bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer"
-                  >
-                    <option value="workload">This Workload ({workloadKey || "current"})</option>
-                    <option value="workspace">
-                      This Workspace ({activeNamespace || "all"})
-                    </option>
-                    <option value="global">All Workspaces (Global)</option>
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={!presetName.trim() || (rules.length === 0 && highlightRules.length === 0)}
-                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:pointer-events-none text-white rounded text-xs font-medium flex items-center space-x-1 transition-colors flex-shrink-0 cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>Save</span>
-                  </button>
-                </div>
-
-                {savedNotice && (
-                  <div className="text-[11px] text-emerald-400 flex items-center space-x-1">
-                    <Check className="w-3 h-3" />
-                    <span>{savedNotice}</span>
-                  </div>
-                )}
-              </form>
-
-              {/* Saved Presets List */}
-              <div>
-                <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                  Saved Presets ({sortedPresets.length})
-                </div>
-
-                {sortedPresets.length === 0 ? (
-                  <div className="p-6 text-center text-slate-500 text-xs border border-dashed border-slate-800 rounded-lg">
-                    No saved presets yet. Configure filter or highlight rules in the other tabs, then save them above for one-click reuse per workspace or workload.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {sortedPresets.map((preset) => {
-                      const relevance = scorePresetRelevance(
-                        preset,
-                        activeContext,
-                        activeNamespace,
-                        workloadKey
-                      );
-                      return (
-                        <div
-                          key={preset.id}
-                          className={`p-3 rounded-lg border flex items-center justify-between gap-3 transition-colors ${
-                            relevance >= 2
-                              ? "bg-slate-950 border-emerald-800/50"
-                              : "bg-slate-950/70 border-slate-800"
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center space-x-2">
-                              <span className="text-xs font-semibold text-slate-100 truncate">
-                                {preset.name}
-                              </span>
-                              <span
-                                className={`inline-flex items-center space-x-1 text-[10px] px-1.5 py-0.2 rounded border ${
-                                  preset.scope === "workload"
-                                    ? "bg-cyan-950/70 text-cyan-300 border-cyan-800/70"
-                                    : preset.scope === "workspace"
-                                    ? "bg-violet-950/70 text-violet-300 border-violet-800/70"
-                                    : "bg-slate-800 text-slate-300 border-slate-700"
-                                }`}
-                              >
-                                {preset.scope === "workload" ? (
-                                  <Box className="w-2.5 h-2.5" />
-                                ) : preset.scope === "workspace" ? (
-                                  <Layers className="w-2.5 h-2.5" />
-                                ) : (
-                                  <Globe className="w-2.5 h-2.5" />
-                                )}
-                                <span>
-                                  {preset.scope === "workload"
-                                    ? preset.workloadKey || "workload"
-                                    : preset.scope === "workspace"
-                                    ? `${preset.context ? preset.context + "/" : ""}${preset.namespace || "all"}`
-                                    : "Global"}
-                                </span>
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-slate-400 mt-1 font-mono truncate">
-                              {preset.filterRules.length} filter{preset.filterRules.length === 1 ? "" : "s"}
-                              {" • "}
-                              {preset.highlightRules.length} highlight{preset.highlightRules.length === 1 ? "" : "s"}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center space-x-1.5 flex-shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onApplyPreset(preset);
-                                onClose();
-                              }}
-                              className="px-2.5 py-1 rounded bg-cyan-950 hover:bg-cyan-900 border border-cyan-700 text-cyan-200 text-[11px] font-medium transition-colors cursor-pointer"
-                            >
-                              Apply
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => deletePreset(preset.id)}
-                              title="Delete preset"
-                              className="p-1.5 text-slate-400 hover:text-rose-400 rounded hover:bg-slate-800 transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Quick Save Bar + Footer */}
-        <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/60 flex items-center justify-between gap-3 flex-shrink-0">
-          <div className="text-[11px] text-slate-500">
-            {activeTab !== "presets" && (rules.length > 0 || highlightRules.length > 0) ? (
-              <button
-                type="button"
-                onClick={() => setActiveTab("presets")}
-                className="text-emerald-400 hover:text-emerald-300 flex items-center space-x-1 cursor-pointer"
-              >
-                <Bookmark className="w-3 h-3" />
-                <span>Save current {rules.length} filter(s) & {highlightRules.length} highlight(s) as preset →</span>
+      {activeTab === "filters" && (
+        <TabPanel label="Filters" className="space-y-6">
+          <form onSubmit={handleAddSubmit} className="space-y-2">
+            <label htmlFor="filter-pattern" className="block font-medium">
+              Lines with this text
+            </label>
+            <div className="flex items-center gap-3">
+              <SegmentedFilter
+                label="What to do with the lines"
+                options={[
+                  { value: "exclude", label: TYPE_LABELS.exclude },
+                  { value: "include", label: TYPE_LABELS.include },
+                ]}
+                value={newType}
+                onChange={setNewType}
+              />
+              <HistoryInput
+                id="filter-pattern"
+                historyKey="log-filter-pattern"
+                placeholder={newIsRegex ? "/(?:healthz|readyz)" : newType === "exclude" ? "GET /healthz" : "ERROR"}
+                value={newPattern}
+                onChange={setNewPattern}
+                containerClassName="flex-1 min-w-0"
+                className="field font-mono"
+              />
+              <RegexToggle checked={newIsRegex} onChange={setNewIsRegex} />
+              <button type="submit" disabled={!newPattern.trim() || Boolean(filterRegexError)} className="btn btn-primary">
+                Add filter
               </button>
-            ) : (
-              <span>Filters drop/retain lines; highlights emphasize matches in context.</span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
+            </div>
+            <RuleError message={filterRegexError} />
+            <div role="group" aria-label="Common filters" className="flex flex-wrap gap-1 pt-1">
+              {STARTER_FILTER_BUNDLES.map((bundle) => (
+                <button
+                  key={bundle.name}
+                  type="button"
+                  onClick={() => handleApplyStarterBundle(bundle)}
+                  title={bundle.description}
+                  className="btn btn-sm !font-normal"
+                >
+                  <Plus />
+                  {bundle.name}
+                </button>
+              ))}
+              {QUICK_FILTERS.map(([type, pattern]) => (
+                <button
+                  key={pattern}
+                  type="button"
+                  onClick={() => onAddRule(type, pattern, false)}
+                  className="btn btn-sm !font-normal"
+                >
+                  <Plus />
+                  {TYPE_LABELS[type]} <span className="font-mono">{pattern}</span>
+                </button>
+              ))}
+            </div>
+          </form>
+
+          <RuleList
+            title="Filters in use"
+            empty="Every line is shown. Add a filter to hide the ones you don't need."
+            count={rules.length}
+            onClear={onClearRules}
           >
-            Done
-          </button>
-        </div>
-      </div>
-    </div>
+            {rules.map((rule) =>
+              editingId === rule.id ? (
+                <li key={rule.id}>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleSaveEdit(rule.id);
+                    }}
+                    className="py-1.5 space-y-1"
+                  >
+                    <div className="flex items-center gap-2">
+                      <select
+                        aria-label="What to do with the lines"
+                        value={editType}
+                        onChange={(e) => setEditType(e.target.value as RuleType)}
+                        className="field !w-28"
+                      >
+                        <option value="exclude">{TYPE_LABELS.exclude}</option>
+                        <option value="include">{TYPE_LABELS.include}</option>
+                      </select>
+                      <input
+                        type="text"
+                        aria-label="Text"
+                        value={editPattern}
+                        onChange={(e) => setEditPattern(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Escape") return;
+                          // Leaves the dialog open
+                          e.preventDefault();
+                          setEditingId(null);
+                        }}
+                        autoCorrect="off"
+                        autoCapitalize="off"
+                        spellCheck={false}
+                        className="field font-mono flex-1 min-w-0"
+                        autoFocus
+                      />
+                      <RegexToggle checked={editIsRegex} onChange={setEditIsRegex} />
+                      <button type="submit" aria-label="Save filter" title="Save filter" className="icon-btn">
+                        <Check />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        aria-label="Cancel"
+                        title="Cancel"
+                        className="icon-btn"
+                      >
+                        <X />
+                      </button>
+                    </div>
+                    <RuleError message={editIsRegex ? validateRegexPattern(editPattern) : null} />
+                  </form>
+                </li>
+              ) : (
+                <li key={rule.id} className="py-1 flex items-center gap-2">
+                  <label className="flex items-center gap-3 flex-1 min-w-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rule.active}
+                      onChange={() => onToggleRule(rule.id)}
+                      className="w-4 h-4 flex-shrink-0"
+                    />
+                    <span className="w-16 flex-shrink-0 text-slate-400">{TYPE_LABELS[rule.type]}</span>
+                    <span className="font-mono truncate" title={rule.pattern}>
+                      {rule.pattern}
+                    </span>
+                    {rule.isRegex && <span className="text-slate-400">regex</span>}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => handleStartEdit(rule)}
+                    aria-label={`Edit filter ${rule.pattern}`}
+                    title="Edit filter"
+                    className="icon-btn icon-btn-sm"
+                  >
+                    <Pencil />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteRule(rule.id)}
+                    aria-label={`Delete filter ${rule.pattern}`}
+                    title="Delete filter"
+                    className="icon-btn icon-btn-sm"
+                  >
+                    <Trash2 />
+                  </button>
+                </li>
+              )
+            )}
+          </RuleList>
+        </TabPanel>
+      )}
+
+      {activeTab === "highlights" && (
+        <TabPanel label="Highlights" className="space-y-6">
+          <form onSubmit={handleAddHighlightSubmit} className="space-y-3">
+            <div className="flex items-end gap-3">
+              <label className="w-44">
+                <span className="block mb-1 font-medium">Name (optional)</span>
+                <HistoryInput historyKey="log-highlight-label" value={hlName} onChange={setHlName} className="field" />
+              </label>
+              <label className="flex-1 min-w-0">
+                <span className="block mb-1 font-medium">Text to colour</span>
+                <HistoryInput
+                  historyKey="log-highlight-pattern"
+                  placeholder={hlIsRegex ? String.raw`req_id=([a-z0-9-]+)` : "timeout"}
+                  value={hlPattern}
+                  onChange={setHlPattern}
+                  className="field font-mono"
+                />
+              </label>
+              <span className="h-8 flex items-center">
+                <RegexToggle checked={hlIsRegex} onChange={setHlIsRegex} />
+              </span>
+            </div>
+            {hlIsRegex && <p className="text-slate-400">With a group in parentheses, only the group is coloured.</p>}
+            <RuleError message={highlightRegexError} />
+            <div className="flex items-center justify-between gap-3">
+              {/* On the console's background, where the colours keep their look in light mode too */}
+              <fieldset className="flex items-center gap-1.5 p-1.5 rounded-full bg-terminal">
+                <legend className="sr-only">Colour</legend>
+                {HIGHLIGHT_COLORS.map((c) => (
+                  <label key={c.id} title={c.label} className="relative w-6 h-6 cursor-pointer">
+                    <input
+                      type="radio"
+                      name={colorGroup}
+                      aria-label={c.label}
+                      checked={hlColor === c.id}
+                      onChange={() => setHlColor(c.id)}
+                      className="peer absolute inset-0 opacity-0 cursor-pointer"
+                    />
+                    <span
+                      className={`w-6 h-6 rounded-full flex items-center justify-center peer-focus-visible:ring-2 peer-focus-visible:ring-offset-2 ring-cyan-400 ring-offset-slate-950 ${c.swatchClass}`}
+                    >
+                      {hlColor === c.id && <Check className="w-4 h-4 text-slate-950" strokeWidth={3} />}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              <button
+                type="submit"
+                disabled={!hlPattern.trim() || Boolean(highlightRegexError)}
+                className="btn btn-primary"
+              >
+                Add highlight
+              </button>
+            </div>
+            <div role="group" aria-label="Common highlights" className="flex flex-wrap gap-1 pt-1">
+              {QUICK_HIGHLIGHT_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.name}
+                  type="button"
+                  onClick={() => onAddHighlightRule({ ...tpl, active: true })}
+                  className="btn btn-sm !font-normal"
+                >
+                  <Plus />
+                  {tpl.name}
+                </button>
+              ))}
+            </div>
+          </form>
+
+          <RuleList
+            title="Highlights in use"
+            empty="Nothing is highlighted. Add a highlight to colour text in the lines."
+            count={highlightRules.length}
+            onClear={onClearHighlightRules}
+          >
+            {highlightRules.map((rule) => (
+              <li key={rule.id} className="py-1 flex items-center gap-2">
+                <label className="flex items-center gap-3 flex-1 min-w-0 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rule.active}
+                    onChange={() => onToggleHighlightRule(rule.id)}
+                    className="w-4 h-4 flex-shrink-0"
+                  />
+                  <span className="p-1 rounded bg-terminal flex-shrink-0" aria-hidden>
+                    <span className={`block w-3 h-3 rounded-full ${getHighlightColorConfig(rule.color).swatchClass}`} />
+                  </span>
+                  {rule.name && <span className="flex-shrink-0">{rule.name}</span>}
+                  <span className="font-mono text-slate-400 truncate" title={rule.pattern}>
+                    {rule.pattern}
+                  </span>
+                  {rule.isRegex && <span className="text-slate-400">regex</span>}
+                </label>
+                <select
+                  aria-label={`Colour of ${rule.name || rule.pattern}`}
+                  value={rule.color}
+                  onChange={(e) => onUpdateHighlightRule(rule.id, { color: e.target.value as HighlightColor })}
+                  className="field !h-[26px] !w-24"
+                >
+                  {HIGHLIGHT_COLORS.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onDeleteHighlightRule(rule.id)}
+                  aria-label={`Delete highlight ${rule.name || rule.pattern}`}
+                  title="Delete highlight"
+                  className="icon-btn icon-btn-sm"
+                >
+                  <Trash2 />
+                </button>
+              </li>
+            ))}
+          </RuleList>
+        </TabPanel>
+      )}
+
+      {activeTab === "presets" && (
+        <TabPanel label="Presets" className="space-y-6">
+          <form onSubmit={handleSaveCurrentAsPreset} className="space-y-2">
+            <div className="flex items-end gap-3">
+              <label className="flex-1 min-w-0">
+                <span className="block mb-1 font-medium">Preset name</span>
+                <HistoryInput
+                  historyKey="log-preset-name"
+                  value={presetName}
+                  onChange={setPresetName}
+                  className="field"
+                />
+              </label>
+              <label className="w-56">
+                <span className="block mb-1 font-medium">Suggest it for</span>
+                <select
+                  value={presetScope}
+                  onChange={(e) => setPresetScope(e.target.value as PresetScope)}
+                  className="field"
+                >
+                  <option value="workload">This workload ({workloadKey || "current"})</option>
+                  <option value="workspace">This namespace ({activeNamespace || "all"})</option>
+                  <option value="global">All logs</option>
+                </select>
+              </label>
+              <button type="submit" disabled={!presetName.trim() || !canSavePreset} className="btn btn-primary">
+                Save preset
+              </button>
+            </div>
+            <p role="status" className="text-slate-400">
+              {savedNotice ||
+                (canSavePreset
+                  ? `Saves ${presetSummary({ filterRules: rules, highlightRules })}.`
+                  : "Add a filter or a highlight first, then save it here.")}
+            </p>
+          </form>
+
+          <RuleList title="Saved presets" empty="There are no presets yet." count={sortedPresets.length}>
+            {sortedPresets.map((preset) => (
+              <li key={preset.id} className="py-2 flex items-center gap-2">
+                <span className="flex-1 min-w-0">
+                  <span className="block truncate text-slate-100">{preset.name}</span>
+                  <span className="block truncate text-slate-400">
+                    {presetSummary(preset)}, for{" "}
+                    {preset.scope === "workload"
+                      ? preset.workloadKey || "one workload"
+                      : preset.scope === "workspace"
+                      ? `namespace ${preset.namespace || "all"}${preset.context ? ` in ${preset.context}` : ""}`
+                      : "all logs"}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onApplyPreset(preset);
+                    onClose();
+                  }}
+                  className="btn btn-sm"
+                >
+                  Apply
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deletePreset(preset.id)}
+                  aria-label={`Delete preset ${preset.name}`}
+                  title="Delete preset"
+                  className="icon-btn icon-btn-sm"
+                >
+                  <Trash2 />
+                </button>
+              </li>
+            ))}
+          </RuleList>
+        </TabPanel>
+      )}
+    </Modal>
   );
 };

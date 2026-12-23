@@ -24,7 +24,6 @@ export interface HighlightColorConfig {
   label: string;
   swatchClass: string;
   markClass: string;
-  badgeClass: string;
 }
 
 export const HIGHLIGHT_COLORS: HighlightColorConfig[] = [
@@ -33,56 +32,48 @@ export const HIGHLIGHT_COLORS: HighlightColorConfig[] = [
     label: "Cyan",
     swatchClass: "bg-cyan-400",
     markClass: "bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-cyan-950/80 text-cyan-300 border-cyan-700/80",
   },
   {
     id: "amber",
     label: "Amber",
     swatchClass: "bg-amber-400",
     markClass: "bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-amber-950/80 text-amber-300 border-amber-700/80",
   },
   {
     id: "violet",
     label: "Violet",
     swatchClass: "bg-violet-400",
     markClass: "bg-violet-500/30 text-violet-200 ring-1 ring-violet-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-violet-950/80 text-violet-300 border-violet-700/80",
   },
   {
     id: "emerald",
     label: "Emerald",
     swatchClass: "bg-emerald-400",
     markClass: "bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-emerald-950/80 text-emerald-300 border-emerald-700/80",
   },
   {
     id: "rose",
     label: "Rose",
     swatchClass: "bg-rose-400",
     markClass: "bg-rose-500/30 text-rose-200 ring-1 ring-rose-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-rose-950/80 text-rose-300 border-rose-700/80",
   },
   {
     id: "orange",
     label: "Orange",
     swatchClass: "bg-orange-400",
     markClass: "bg-orange-500/25 text-orange-200 ring-1 ring-orange-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-orange-950/80 text-orange-300 border-orange-700/80",
   },
   {
     id: "pink",
     label: "Pink",
     swatchClass: "bg-pink-400",
     markClass: "bg-pink-500/25 text-pink-200 ring-1 ring-pink-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-pink-950/80 text-pink-300 border-pink-700/80",
   },
   {
     id: "sky",
     label: "Sky",
     swatchClass: "bg-sky-400",
     markClass: "bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/40 px-0.5 rounded-xs font-semibold",
-    badgeClass: "bg-sky-950/80 text-sky-300 border-sky-700/80",
   },
 ];
 
@@ -181,7 +172,7 @@ export const QUICK_HIGHLIGHT_TEMPLATES: Array<{
   color: HighlightColor;
 }> = [
   {
-    name: "Request / Trace ID",
+    name: "Request or trace ID",
     pattern: String.raw`(?:req(?:uest)?[_-]?id|trace[_-]?id|correlation[_-]?id|x-request-id)[=:\s]+"?([A-Za-z0-9._-]{4,})"?`,
     isRegex: true,
     color: "violet",
@@ -193,19 +184,19 @@ export const QUICK_HIGHLIGHT_TEMPLATES: Array<{
     color: "cyan",
   },
   {
-    name: "Latency (ms/s)",
+    name: "Latency",
     pattern: String.raw`\b\d+(?:\.\d+)?\s?(?:ms|µs|us|ns|s)\b`,
     isRegex: true,
     color: "amber",
   },
   {
-    name: "HTTP 4xx/5xx",
+    name: "HTTP 4xx and 5xx",
     pattern: String.raw`\b(?:status[=:\s]+|HTTP/\d\.\d"\s+)([45]\d{2})\b`,
     isRegex: true,
     color: "rose",
   },
   {
-    name: "IPv4 Address",
+    name: "IPv4 address",
     pattern: String.raw`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`,
     isRegex: true,
     color: "emerald",
@@ -218,8 +209,8 @@ export const STARTER_FILTER_BUNDLES: Array<{
   filterRules: Omit<LogFilterRule, "id">[];
 }> = [
   {
-    name: "Hide healthchecks + gRPC keepalives",
-    description: "Drops /healthz, /readyz, kube-probe, and gRPC keepalive noise",
+    name: "Hide health checks and gRPC keepalives",
+    description: "Hides lines with /healthz, /readyz, /livez, /metrics, kube-probe, gRPC keepalives and HTTP/2 pings",
     filterRules: [
       { type: "exclude", pattern: String.raw`/(?:healthz|readyz|livez|metrics)\b`, isRegex: true, active: true },
       { type: "exclude", pattern: "kube-probe", isRegex: false, active: true },

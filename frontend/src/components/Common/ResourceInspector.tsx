@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Clock, Loader2 } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
+import { StatusBadge } from "./StatusBadge";
 
 export interface Loadable<T> {
   data: T | null;
@@ -80,20 +81,20 @@ export function LiveContent<T>({
 }) {
   if (state.error) {
     return (
-      <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-800/80 text-rose-300 text-xs flex items-start space-x-2.5 font-sans">
-        <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+      <div role="alert" className="p-3 rounded-lg bg-rose-950 text-rose-300 text-xs flex items-start gap-2 font-sans">
+        <AlertCircle className="w-4 h-4 flex-shrink-0 mt-px" aria-hidden />
         <div className="min-w-0">
-          <p className="font-semibold">Could not load {label}</p>
-          <p className="text-rose-400 mt-0.5 break-words">{state.error}</p>
+          <p className="font-medium">Could not load {label}</p>
+          <p className="break-words select-text">{state.error}</p>
         </div>
       </div>
     );
   }
   if (state.loading || state.data === null) {
     return (
-      <div className="py-8 flex items-center justify-center space-x-2 text-slate-500 text-xs font-sans">
-        <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
-        <span>Loading {label} from cluster...</span>
+      <div role="status" className="py-8 flex items-center justify-center gap-2 text-slate-400 text-xs font-sans">
+        <Loader2 className="w-4 h-4 animate-spin text-cyan-400" aria-hidden />
+        <span>Loading {label}…</span>
       </div>
     );
   }
@@ -104,51 +105,70 @@ export const ResourceEventList: React.FC<{ state: Loadable<ipc.ResourceEvent[]> 
   <LiveContent state={state} label="events">
     {(events) =>
       events.length === 0 ? (
-        <div className="py-8 text-center text-slate-500 text-xs font-sans">
+        <div className="py-8 text-center text-slate-400 text-xs font-sans">
           No recent events. Clusters usually keep events for about an hour.
         </div>
       ) : (
-        <div className="space-y-2">
-          {events.map((evt, idx) => {
-            const isWarning = evt.type === "Warning";
-            return (
-              <div
-                key={`${evt.lastSeen}-${evt.reason}-${idx}`}
-                className={`p-3 rounded-lg border flex items-start space-x-3 ${
-                  isWarning ? "bg-rose-950/20 border-rose-900/40" : "bg-slate-950/60 border-slate-800"
-                }`}
-              >
-                {isWarning ? (
-                  <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+        <ul className="divide-y divide-slate-800 -my-3">
+          {events.map((evt, idx) => (
+            <li key={`${evt.lastSeen}-${evt.reason}-${idx}`} className="py-3 select-text">
+              <div className="flex items-baseline justify-between gap-4">
+                {evt.type === "Warning" ? (
+                  <StatusBadge tone="bad">{evt.reason}</StatusBadge>
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+                  <span className="font-medium text-slate-200">{evt.reason}</span>
                 )}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between mb-1 font-sans">
-                    <span className="font-semibold text-slate-200 text-xs">{evt.reason}</span>
-                    <span className="text-[10px] text-slate-500 flex items-center space-x-1 flex-shrink-0 ml-2">
-                      <Clock className="w-3 h-3" />
-                      <span>
-                        {evt.age} ago{evt.count > 1 ? ` (x${evt.count})` : ""}
-                      </span>
-                    </span>
-                  </div>
-                  <p
-                    className={`text-[11px] leading-relaxed break-words ${
-                      isWarning ? "text-rose-300" : "text-slate-400"
-                    }`}
-                  >
-                    {evt.message}
-                  </p>
-                  {evt.source && (
-                    <p className="text-[10px] text-slate-600 mt-1 font-sans">{evt.source}</p>
-                  )}
-                </div>
+                <span className="text-slate-400 tabular-nums whitespace-nowrap">
+                  {evt.age} ago{evt.count > 1 ? `, ${evt.count} times` : ""}
+                </span>
               </div>
-            );
-          })}
-        </div>
+              <p className="mt-1 text-slate-300 break-words">{evt.message}</p>
+              {evt.source && <p className="text-slate-500">{evt.source}</p>}
+            </li>
+          ))}
+        </ul>
       )
     }
   </LiveContent>
+);
+
+/** Names with their values, as in a details tab. Values that are missing show a dash. */
+export const Facts: React.FC<{ items: [label: string, value: React.ReactNode][] }> = ({ items }) => (
+  <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5">
+    {items.map(([label, value]) => (
+      <React.Fragment key={label}>
+        <dt className="text-slate-400">{label}</dt>
+        <dd className="text-slate-100 break-words min-w-0 tabular-nums select-text">{value || "–"}</dd>
+      </React.Fragment>
+    ))}
+  </dl>
+);
+
+/** Labels or annotations */
+export const KeyValues: React.FC<{ title: string; values: Record<string, string | undefined> | null | undefined }> = ({ title, values }) => {
+  const entries = Object.entries(values || {});
+  return (
+    <section className="space-y-1.5">
+      <h3 className="font-medium text-slate-100">{title}</h3>
+      {entries.length === 0 ? (
+        <p className="text-slate-400">None</p>
+      ) : (
+        <dl className="font-mono text-[12px] divide-y divide-slate-800 border-y border-slate-800 select-text">
+          {entries.map(([key, value]) => (
+            <div key={key} className="py-1.5 grid grid-cols-2 gap-4">
+              <dt className="text-slate-400 break-all">{key}</dt>
+              <dd className="text-slate-100 break-all">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </section>
+  );
+};
+
+/** A manifest that can be selected, and scrolled with the keyboard */
+export const Manifest: React.FC<{ children: string }> = ({ children }) => (
+  <pre tabIndex={0} className="font-mono text-[12px] leading-relaxed text-slate-300 select-text w-max min-w-full">
+    {children}
+  </pre>
 );

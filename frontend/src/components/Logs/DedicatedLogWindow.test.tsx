@@ -9,7 +9,6 @@ vi.mock("../../services/kubeApi", () => ({
     stopLogStream: vi.fn(),
     subscribeToResourceChanges: vi.fn(() => () => {}),
     getContainerDetails: vi.fn(),
-    getPods: vi.fn(),
   },
 }));
 
@@ -17,7 +16,6 @@ const streams = ["web-1", "web-2"].map((podName) => ({ namespace: "shop", podNam
 
 beforeEach(() => {
   vi.mocked(kubeApi.stopLogStream).mockResolvedValue(undefined as any);
-  vi.mocked(kubeApi.getPods).mockResolvedValue([]);
   const params = new URLSearchParams({
     window: "log",
     title: "Combined (2 pods)",
@@ -39,6 +37,6 @@ it("shows the previous logs of every pod it was opened for", async () => {
 
   const requests = vi.mocked(kubeApi.startAndSubscribeLogStream).mock.calls.map(([request]) => request);
   expect(requests).toMatchObject(streams.map((s) => ({ ...s, previous: true, follow: false })));
-  expect(screen.getByText("PREVIOUS")).toBeTruthy();
-  expect(screen.queryByTitle("Live")).toBeNull();
+  expect(screen.getByText("Previous logs")).toBeTruthy();
+  expect(screen.queryByText("Live")).toBeNull();
 });

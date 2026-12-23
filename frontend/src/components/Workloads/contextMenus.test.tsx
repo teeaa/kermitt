@@ -14,7 +14,7 @@ const shared = { position: { x: 0, y: 0 }, onClose: noop, onInspectDetails: noop
 const menus: [string, string[], (mutationsDisabled: boolean) => React.ReactElement][] = [
   ...(["Deployment", "StatefulSet"] as const).map((kind): (typeof menus)[number] => [
     kind,
-    ["Restart Rollout", "Scale Replicas...", `Delete ${kind}`],
+    ["Restart rollout", "Scale…", `Delete ${kind === "Deployment" ? "deployment" : kind}`],
     (mutationsDisabled) => (
       <WorkloadContextMenu
         {...shared}
@@ -22,7 +22,7 @@ const menus: [string, string[], (mutationsDisabled: boolean) => React.ReactEleme
         item={target as WorkloadItem}
         onShowPods={noop}
         onCopyName={noop}
-        copyDetailLabel="Service Name"
+        copyDetailLabel="service name"
         onCopyDetail={noop}
         onRestartRollout={mutate}
         onScaleReplicas={mutate}
@@ -33,7 +33,7 @@ const menus: [string, string[], (mutationsDisabled: boolean) => React.ReactEleme
   ]),
   [
     "job",
-    ["Rerun Job", "Delete Job"],
+    ["Rerun job", "Delete job"],
     (mutationsDisabled) => (
       <JobContextMenu
         {...shared}
@@ -48,7 +48,7 @@ const menus: [string, string[], (mutationsDisabled: boolean) => React.ReactEleme
   ],
   [
     "cronjob",
-    ["Trigger Run Now", "Suspend Schedule", "Delete CronJob"],
+    ["Run now", "Suspend schedule", "Delete CronJob"],
     (mutationsDisabled) => (
       <CronJobContextMenu
         {...shared}
@@ -64,7 +64,7 @@ const menus: [string, string[], (mutationsDisabled: boolean) => React.ReactEleme
   ],
   [
     "pod",
-    ["Restart Pod", "Delete / Kill Pod"],
+    ["Restart pod", "Delete pod"],
     (mutationsDisabled) => (
       <PodContextMenu
         {...shared}

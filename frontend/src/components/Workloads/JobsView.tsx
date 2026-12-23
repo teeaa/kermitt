@@ -1,34 +1,15 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { HistoryInput } from "../Common/HistoryInput";
-import {
-  Briefcase,
-  CalendarClock,
-  Search,
-  CheckCircle2,
-  AlertCircle,
-  RotateCw,
-  Copy,
-  Check,
-  XCircle,
-  Layers,
-  Sliders,
-} from "lucide-react";
 import { JobContextMenu, CronJobContextMenu } from "./JobContextMenu";
 import { JobDetailsModal } from "./JobDetailsModal";
-import { ConfirmDialog, ConfirmActionType } from "../Common/ConfirmDialog";
-import {
-  useTableColumns,
-  ColumnDefinition,
-  parseAgeToSeconds,
-} from "../../hooks/useTableColumns";
-import { ColumnVisibilityMenu } from "../Common/ColumnVisibilityMenu";
+import { ConfirmDialog } from "../Common/ConfirmDialog";
+import { useTableColumns, ColumnDefinition, parseAgeToSeconds, sortRows } from "../../hooks/useTableColumns";
 import { kubeApi } from "../../services/kubeApi";
 import { clearApiError, reportApiError } from "../../hooks/useNotificationStore";
 import { useWorkloadRefresh } from "../../hooks/useWorkloadRefresh";
-import { ResizableTableHead } from "../Common/ResizableTableHead";
-import { useTableDensity } from "../../context/TableDensityContext";
 import { useCopy } from "../../hooks/useCopy";
-import { menuPositionAt } from "../../hooks/useDismissableMenu";
+import { EmptyList, NameCell, ResourceTable, TableMessage } from "../Common/ResourceTable";
+import { StatusBadge, StatusTone } from "../Common/StatusBadge";
+import { SegmentedFilter, ViewToolbar } from "../Common/ViewToolbar";
 
 export interface JobItem {
   name: string;
@@ -72,7 +53,7 @@ export const JOB_COLUMNS: ColumnDefinition<JobColumnKey>[] = [
   },
   {
     key: "name",
-    label: "Job Name",
+    label: "Name",
     defaultWidth: 260,
     minWidth: 160,
     align: "left",
@@ -139,7 +120,7 @@ export type CronJobColumnKey =
 export const CRONJOB_COLUMNS: ColumnDefinition<CronJobColumnKey>[] = [
   {
     key: "name",
-    label: "CronJob Name",
+    label: "Name",
     defaultWidth: 260,
     minWidth: 160,
     align: "left",
@@ -159,7 +140,7 @@ export const CRONJOB_COLUMNS: ColumnDefinition<CronJobColumnKey>[] = [
   {
     key: "schedule",
     label: "Schedule",
-    defaultWidth: 220,
+    defaultWidth: 280,
     minWidth: 140,
     align: "left",
     resizable: true,
@@ -167,16 +148,16 @@ export const CRONJOB_COLUMNS: ColumnDefinition<CronJobColumnKey>[] = [
   },
   {
     key: "suspend",
-    label: "Suspend",
-    defaultWidth: 100,
-    minWidth: 80,
-    align: "center",
+    label: "Status",
+    defaultWidth: 120,
+    minWidth: 95,
+    align: "left",
     resizable: true,
     sortable: true,
   },
   {
     key: "active",
-    label: "Active",
+    label: "Running",
     defaultWidth: 90,
     minWidth: 70,
     align: "center",
@@ -185,7 +166,7 @@ export const CRONJOB_COLUMNS: ColumnDefinition<CronJobColumnKey>[] = [
   },
   {
     key: "lastSchedule",
-    label: "Last Schedule",
+    label: "Last run",
     defaultWidth: 130,
     minWidth: 90,
     align: "left",
@@ -203,36 +184,39 @@ export const CRONJOB_COLUMNS: ColumnDefinition<CronJobColumnKey>[] = [
   },
 ];
 
+const JOB_TONES: Record<JobItem["status"], StatusTone> = { Completed: "ok", Running: "busy", Failed: "bad" };
+
+// Text of the cells that show something else than the field with the column's name
+const cronJobCellText = (cron: CronJobItem, key: CronJobColumnKey) => {
+  if (key === "schedule") return `${cron.schedule} ${cron.scheduleDescription}`;
+  if (key === "suspend") return cron.suspend ? "Suspended" : "Active";
+  if (key === "active") return String(cron.activeJobs);
+  return cron[key];
+};
+
 interface JobsViewProps {
   resourceType: "jobs" | "cronjobs";
   activeNamespace: string;
   activeContext?: string;
   onToast: (msg: string) => void;
-  onSwitchToPods: () => void;
   mutationsDisabled?: boolean;
-  onViewJobLogs?: (
-    kind: "Job" | "CronJob",
-    name: string,
-    namespace: string,
-    previous?: boolean
-  ) => void;
+  onViewJobLogs: (kind: "Job" | "CronJob", name: string, namespace: string, previous?: boolean) => void;
 }
 
+/** Jobs or CronJobs. Give it `resourceType` as its key too, so that a filter for one is not kept for the other. */
 export const JobsView: React.FC<JobsViewProps> = ({
   resourceType,
   activeNamespace,
   activeContext = "",
   onToast,
-  onSwitchToPods,
   mutationsDisabled = false,
   onViewJobLogs,
 }) => {
   const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const { copiedItem, copy } = useCopy(onToast);
-  const { densityClasses } = useTableDensity();
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const { copy } = useCopy(onToast);
 
-  // Dynamic workload item collections
   const [jobsList, setJobsList] = useState<JobItem[]>([]);
   const [cronJobsList, setCronJobsList] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -302,864 +286,325 @@ export const JobsView: React.FC<JobsViewProps> = ({
     fetchWorkloads();
   }, [fetchWorkloads]);
 
-  // Synchronous Position Right-Click Context Menu States
-  const [jobContextMenu, setJobContextMenu] = useState<{
-    isOpen: boolean;
-    position: { x: number; y: number };
-    job: JobItem;
-  } | null>(null);
-
-  const [cronJobContextMenu, setCronJobContextMenu] = useState<{
-    isOpen: boolean;
-    position: { x: number; y: number };
-    cronJob: CronJobItem;
-  } | null>(null);
-
-  // Inspector Details Modal State
-  const [detailsModal, setDetailsModal] = useState<{
-    isOpen: boolean;
+  type Position = { x: number; y: number };
+  const [jobMenu, setJobMenu] = useState<{ position: Position; job: JobItem } | null>(null);
+  const [cronJobMenu, setCronJobMenu] = useState<{ position: Position; cronJob: CronJobItem } | null>(null);
+  const [details, setDetails] = useState<{
     item: JobItem | CronJobItem;
-    type: "jobs" | "cronjobs";
-    tab: "yaml" | "events";
+    kind: "Job" | "CronJob";
+    tab?: "yaml" | "events";
   } | null>(null);
-
-  // Guarded Confirm Dialog State
   const [confirmDialog, setConfirmDialog] = useState<{
-    isOpen: boolean;
     title: string;
-    actionType: ConfirmActionType;
-    itemName: string;
-    namespace: string;
-    context?: string;
-    description?: React.ReactNode;
-    onConfirm: () => Promise<void> | void;
+    danger?: boolean;
+    item: JobItem | CronJobItem;
+    description: string;
+    /** Does the work and returns what to tell the user */
+    run: () => Promise<string>;
   } | null>(null);
   const [isConfirmSubmitting, setIsConfirmSubmitting] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
+
+  const closeConfirmDialog = () => {
+    setConfirmDialog(null);
+    setConfirmError(null);
+  };
 
   const handleConfirmAction = async () => {
     if (!confirmDialog) return;
     setIsConfirmSubmitting(true);
     setConfirmError(null);
     try {
-      await confirmDialog.onConfirm();
+      onToast(await confirmDialog.run());
+      closeConfirmDialog();
+      await refreshWorkloads();
     } catch (err: any) {
       console.error("[JOBS] Confirmation action failed:", err);
-      const errMsg = err?.message || (typeof err === "string" ? err : "Failed to execute action");
-      setConfirmError(errMsg);
+      setConfirmError(err?.message || String(err));
     } finally {
       setIsConfirmSubmitting(false);
     }
   };
 
   const isJobs = resourceType === "jobs";
+  const what = isJobs ? "jobs" : "CronJobs";
 
-  const handleCopy = (text: string, label: string) =>
-    copy(text, `Copied ${label} "${text}" to clipboard.`);
+  const jobsCols = useTableColumns<JobColumnKey>({ resourceKey: "jobs", columns: JOB_COLUMNS });
+  const cronJobsCols = useTableColumns<CronJobColumnKey>({ resourceKey: "cronjobs", columns: CRONJOB_COLUMNS });
 
-  // Table columns & resizing hooks for Jobs & CronJobs
-  const jobsCols = useTableColumns<JobColumnKey>({
-    resourceKey: "jobs",
-    columns: JOB_COLUMNS,
-  });
+  // Before the status filter, whose buttons show how many there are of each
+  const foundJobs = useMemo(() => {
+    const q = searchTerm.toLowerCase().trim();
+    return jobsList.filter(
+      (job) =>
+        (activeNamespace === "all" || job.namespace === activeNamespace) &&
+        [job.name, job.namespace].some((value) => value.toLowerCase().includes(q))
+    );
+  }, [jobsList, activeNamespace, searchTerm]);
 
-  const cronJobsCols = useTableColumns<CronJobColumnKey>({
-    resourceKey: "cronjobs",
-    columns: CRONJOB_COLUMNS,
-  });
+  const jobs = useMemo(
+    () =>
+      sortRows(
+        foundJobs.filter((job) => statusFilter === "ALL" || job.status === statusFilter),
+        jobsCols.sortConfig,
+        (column, a, b) =>
+          column === "duration" ? parseAgeToSeconds(a.duration) - parseAgeToSeconds(b.duration) : undefined
+      ),
+    [foundJobs, statusFilter, jobsCols.sortConfig]
+  );
 
-  // Text of the cells that show something else than the field with the column's name
-  const cronJobCellText = (cron: CronJobItem, key: CronJobColumnKey) => {
-    if (key === "schedule") return `${cron.schedule} (${cron.scheduleDescription})`;
-    if (key === "suspend") return cron.suspend ? "True" : "False";
-    if (key === "active") return String(cron.activeJobs);
-    return cron[key];
+  const foundCronJobs = useMemo(() => {
+    const q = searchTerm.toLowerCase().trim();
+    return cronJobsList.filter(
+      (cron) =>
+        (activeNamespace === "all" || cron.namespace === activeNamespace) &&
+        [cron.name, cron.namespace, cron.schedule].some((value) => value.toLowerCase().includes(q))
+    );
+  }, [cronJobsList, activeNamespace, searchTerm]);
+
+  const cronJobs = useMemo(
+    () =>
+      sortRows(
+        foundCronJobs.filter((cron) => statusFilter === "ALL" || cron.suspend === (statusFilter === "Suspended")),
+        cronJobsCols.sortConfig,
+        (column, a, b) => {
+          if (column === "active") return a.activeJobs - b.activeJobs;
+          if (column === "suspend") return Number(a.suspend) - Number(b.suspend);
+          if (column === "lastSchedule") return parseAgeToSeconds(a.lastSchedule) - parseAgeToSeconds(b.lastSchedule);
+          return undefined;
+        }
+      ),
+    [foundCronJobs, statusFilter, cronJobsCols.sortConfig]
+  );
+
+  const renderJobCell = (key: JobColumnKey, job: JobItem) => {
+    switch (key) {
+      case "status":
+        return <StatusBadge tone={JOB_TONES[job.status] ?? "bad"}>{job.status}</StatusBadge>;
+      case "name":
+        return <NameCell name={job.name} onOpen={() => setDetails({ item: job, kind: "Job" })} onToast={onToast} />;
+      case "image":
+        return (
+          <span className="font-mono" title={job.image}>
+            {job.image}
+          </span>
+        );
+      default:
+        return <span title={job[key]}>{job[key]}</span>;
+    }
   };
 
-  // Filter Jobs
-  const filteredJobs = useMemo(() => {
-    return jobsList.filter((job) => {
-      if (activeNamespace !== "all" && job.namespace !== activeNamespace) {
-        return false;
-      }
-      const q = searchTerm.toLowerCase().trim();
-      if (
-        q &&
-        !job.name.toLowerCase().includes(q) &&
-        !job.namespace.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      if (statusFilter !== "ALL" && job.status.toUpperCase() !== statusFilter) {
-        return false;
-      }
-      return true;
-    });
-  }, [jobsList, activeNamespace, searchTerm, statusFilter]);
+  const renderCronJobCell = (key: CronJobColumnKey, cron: CronJobItem) => {
+    switch (key) {
+      case "name":
+        return <NameCell name={cron.name} onOpen={() => setDetails({ item: cron, kind: "CronJob" })} onToast={onToast} />;
+      case "schedule":
+        return (
+          <span title={cronJobCellText(cron, "schedule")}>
+            <span className="font-mono text-slate-100 mr-3">{cron.schedule}</span>
+            {cron.scheduleDescription}
+          </span>
+        );
+      case "suspend":
+        return <StatusBadge tone={cron.suspend ? "idle" : "ok"}>{cronJobCellText(cron, "suspend")}</StatusBadge>;
+      default:
+        return cronJobCellText(cron, key);
+    }
+  };
 
-  // Sort Jobs
-  const sortedJobs = useMemo(() => {
-    if (!jobsCols.sortConfig) return filteredJobs;
-    const { column, direction } = jobsCols.sortConfig;
-    const factor = direction === "asc" ? 1 : -1;
-    return [...filteredJobs].sort((a, b) => {
-      switch (column) {
-        case "status":
-          return a.status.localeCompare(b.status) * factor;
-        case "name":
-          return a.name.localeCompare(b.name) * factor;
-        case "namespace":
-          return a.namespace.localeCompare(b.namespace) * factor;
-        case "completions":
-          return a.completions.localeCompare(b.completions) * factor;
-        case "duration":
-          return (parseAgeToSeconds(a.duration) - parseAgeToSeconds(b.duration)) * factor;
-        case "age":
-          return (parseAgeToSeconds(a.age) - parseAgeToSeconds(b.age)) * factor;
-        case "image":
-          return a.image.localeCompare(b.image) * factor;
-        default:
-          return 0;
-      }
-    });
-  }, [filteredJobs, jobsCols.sortConfig]);
-
-  // Filter CronJobs
-  const filteredCronJobs = useMemo(() => {
-    return cronJobsList.filter((cron) => {
-      if (activeNamespace !== "all" && cron.namespace !== activeNamespace) {
-        return false;
-      }
-      const q = searchTerm.toLowerCase().trim();
-      if (
-        q &&
-        !cron.name.toLowerCase().includes(q) &&
-        !cron.namespace.toLowerCase().includes(q) &&
-        !cron.schedule.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-      if (statusFilter === "ACTIVE" && cron.suspend) return false;
-      if (statusFilter === "SUSPENDED" && !cron.suspend) return false;
-      return true;
-    });
-  }, [cronJobsList, activeNamespace, searchTerm, statusFilter]);
-
-  // Sort CronJobs
-  const sortedCronJobs = useMemo(() => {
-    if (!cronJobsCols.sortConfig) return filteredCronJobs;
-    const { column, direction } = cronJobsCols.sortConfig;
-    const factor = direction === "asc" ? 1 : -1;
-    return [...filteredCronJobs].sort((a, b) => {
-      switch (column) {
-        case "name":
-          return a.name.localeCompare(b.name) * factor;
-        case "namespace":
-          return a.namespace.localeCompare(b.namespace) * factor;
-        case "schedule":
-          return a.schedule.localeCompare(b.schedule) * factor;
-        case "suspend":
-          return ((a.suspend ? 1 : 0) - (b.suspend ? 1 : 0)) * factor;
-        case "active":
-          return (a.activeJobs - b.activeJobs) * factor;
-        case "lastSchedule":
-          return (parseAgeToSeconds(a.lastSchedule) - parseAgeToSeconds(b.lastSchedule)) * factor;
-        case "age":
-          return (parseAgeToSeconds(a.age) - parseAgeToSeconds(b.age)) * factor;
-        default:
-          return 0;
-      }
-    });
-  }, [filteredCronJobs, cronJobsCols.sortConfig]);
+  const toolbar = {
+    title: isJobs ? "Jobs" : "CronJobs",
+    search: searchTerm,
+    onSearch: setSearchTerm,
+    searchLabel: `Search ${what}`,
+    searchRef,
+    historyKey: `${resourceType}-search`,
+    onRefresh: fetchWorkloads,
+    refreshing: loading,
+  };
+  const shared = {
+    label: toolbar.title,
+    getKey: (item: JobItem | CronJobItem) => `${item.namespace}/${item.name}`,
+    getName: (item: JobItem | CronJobItem) => item.name,
+    searchRef,
+    empty:
+      (isJobs ? foundJobs : foundCronJobs).length > 0 ? (
+        <TableMessage title={`No ${isJobs ? "job" : "CronJob"} is ${statusFilter.toLowerCase()}`}>
+          <button type="button" onClick={() => setStatusFilter("ALL")} className="btn">
+            Show all
+          </button>
+        </TableMessage>
+      ) : (
+        <EmptyList
+          what={what}
+          failed={loadFailed}
+          search={searchTerm}
+          onClearSearch={() => setSearchTerm("")}
+          onRetry={fetchWorkloads}
+          namespace={activeNamespace}
+        />
+      ),
+  };
 
   return (
-    <div className="flex flex-col h-full bg-slate-950 text-slate-200 overflow-hidden font-sans">
-      {/* Top Header Controls */}
-      <div className="p-4 border-b border-slate-800 bg-slate-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 flex-shrink-0">
-        <div className="flex items-center space-x-3">
-          <div className="flex items-center space-x-2">
-            <div className="w-8 h-8 rounded-lg bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 flex items-center justify-center flex-shrink-0">
-              {isJobs ? (
-                <Briefcase className="w-4 h-4" />
-              ) : (
-                <CalendarClock className="w-4 h-4" />
-              )}
-            </div>
-            <div>
-              <h1 className="text-base font-semibold text-slate-100 flex items-center space-x-2">
-                <span>{isJobs ? "Jobs" : "CronJobs"}</span>
-                <span className="text-xs px-2.5 py-0.5 bg-slate-800 text-slate-300 rounded-full font-mono font-normal border border-slate-700/60">
-                  {activeNamespace === "all" ? "All Namespaces" : activeNamespace}
-                </span>
-              </h1>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {isJobs
-                  ? `Showing ${filteredJobs.length} batch job runs`
-                  : `Showing ${filteredCronJobs.length} recurring schedules`}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Search & Quick Status Filters */}
-        <div className="flex items-center space-x-2.5">
-          {isJobs ? (
-            <div className="hidden md:flex items-center p-0.5 bg-slate-950 border border-slate-800 rounded-lg text-xs">
-              <button
-                type="button"
-                onClick={() => setStatusFilter("ALL")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  statusFilter === "ALL"
-                    ? "bg-slate-800 text-slate-100 font-medium"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("COMPLETED")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  statusFilter === "COMPLETED"
-                    ? "bg-emerald-950 text-emerald-300 font-medium border border-emerald-800"
-                    : "text-slate-400 hover:text-emerald-400"
-                }`}
-              >
-                Completed
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("RUNNING")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  statusFilter === "RUNNING"
-                    ? "bg-blue-950 text-blue-300 font-medium border border-blue-800"
-                    : "text-slate-400 hover:text-blue-400"
-                }`}
-              >
-                Running
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("FAILED")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  statusFilter === "FAILED"
-                    ? "bg-rose-950 text-rose-300 font-medium border border-rose-800"
-                    : "text-slate-400 hover:text-rose-400"
-                }`}
-              >
-                Failed
-              </button>
-            </div>
-          ) : (
-            <div className="hidden md:flex items-center p-0.5 bg-slate-950 border border-slate-800 rounded-lg text-xs">
-              <button
-                type="button"
-                onClick={() => setStatusFilter("ALL")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  statusFilter === "ALL"
-                    ? "bg-slate-800 text-slate-100 font-medium"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("ACTIVE")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  statusFilter === "ACTIVE"
-                    ? "bg-emerald-950 text-emerald-300 font-medium border border-emerald-800"
-                    : "text-slate-400 hover:text-emerald-400"
-                }`}
-              >
-                Active
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("SUSPENDED")}
-                className={`px-2.5 py-1 rounded-md transition-colors ${
-                  statusFilter === "SUSPENDED"
-                    ? "bg-amber-950 text-amber-300 font-medium border border-amber-800"
-                    : "text-slate-400 hover:text-amber-400"
-                }`}
-              >
-                Suspended
-              </button>
-            </div>
-          )}
-
-          <div className="relative min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 z-10 pointer-events-none" />
-            <HistoryInput
-              historyKey={isJobs ? "jobs-search" : "cronjobs-search"}
-              placeholder={`Search ${isJobs ? "jobs" : "cronjobs"}...`}
-              value={searchTerm}
-              onChange={setSearchTerm}
-              className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-md pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none transition-colors"
+    <div className="flex flex-col h-full overflow-hidden">
+      {isJobs ? (
+        <>
+          <ViewToolbar {...toolbar} shown={jobs.length} total={jobsList.length} table={jobsCols}>
+            <SegmentedFilter
+              label="Status"
+              options={[
+                { value: "ALL", label: "All" },
+                ...["Completed", "Running", "Failed"].map((status) => ({
+                  value: status,
+                  label: status,
+                  count: foundJobs.filter((job) => job.status === status).length,
+                  alert: status === "Failed",
+                })),
+              ]}
+              value={statusFilter}
+              onChange={setStatusFilter}
             />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
-              >
-                <XCircle className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Quick Column Settings Trigger */}
-          <button
-            type="button"
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              if (isJobs) {
-                jobsCols.setContextMenu({ x: rect.left, y: rect.bottom + 5 });
-              } else {
-                cronJobsCols.setContextMenu({ x: rect.left, y: rect.bottom + 5 });
-              }
-            }}
-            title="Customize columns"
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors border border-slate-700/60"
-          >
-            <Sliders className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Main Table Area with Horizontal Scroll & Right Margin Padding */}
-      <div className="flex-1 overflow-auto select-text pr-4 sm:pr-6">
-        {isJobs ? (
-          /* Jobs Table */
-          <table className="w-full text-left border-collapse table-fixed select-none">
-            <ResizableTableHead table={jobsCols} onAutoFit={(key) => jobsCols.handleAutoFitColumn(key, filteredJobs)} />
-            <tbody className="divide-y divide-slate-800/60 text-xs">
-              {loading ? (
-                <tr>
-                  <td
-                    colSpan={jobsCols.visibleColumns.length}
-                    className="py-16 text-center text-slate-500"
-                  >
-                    <div className="table-message space-y-2">
-                      <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
-                      <span className="text-slate-300 font-medium">
-                        Loading jobs...
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-              ) : sortedJobs.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={jobsCols.visibleColumns.length}
-                    className="py-16 text-center text-slate-500"
-                  >
-                    <div className="table-message space-y-2">
-                      <Briefcase className="w-8 h-8 text-slate-600" />
-                      <span className="text-slate-300 font-medium">
-                        {loadFailed
-                          ? "Couldn't load jobs"
-                          : activeNamespace === "all"
-                          ? "No jobs found in cluster"
-                          : `No jobs found in namespace "${activeNamespace}"`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={onSwitchToPods}
-                        className="text-cyan-400 hover:underline text-xs"
-                      >
-                        Return to Pods view
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                sortedJobs.map((job) => (
-                  <tr
-                    key={`${job.namespace}/${job.name}`}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setJobContextMenu({
-                        isOpen: true,
-                        position: menuPositionAt(e, 240, 320),
-                        job,
-                      });
-                    }}
-                    className={`cursor-pointer transition-colors group ${
-                      jobContextMenu?.isOpen &&
-                      jobContextMenu.job.name === job.name &&
-                      jobContextMenu.job.namespace === job.namespace
-                        ? "bg-slate-800/90 ring-1 ring-cyan-500/50"
-                        : "hover:bg-slate-900/70"
-                    }`}
-                  >
-                    {jobsCols.columnVisibility.status && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap`}>
-                        {job.status === "Completed" ? (
-                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                            <CheckCircle2 className="w-3 h-3 flex-shrink-0" />
-                            <span>Completed</span>
-                          </span>
-                        ) : job.status === "Running" ? (
-                          <span className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-500/10 text-blue-400 border border-blue-500/30">
-                            <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-ping" />
-                            <span>Running</span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-500/10 text-rose-400 border border-rose-500/30">
-                            <AlertCircle className="w-3 h-3 flex-shrink-0" />
-                            <span>Failed</span>
-                          </span>
-                        )}
-                      </td>
-                    )}
-
-                    {jobsCols.columnVisibility.name && (
-                      <td className={`${densityClasses.cellPadding} font-mono font-medium text-slate-200 truncate`}>
-                        <div className="flex items-center space-x-1.5">
-                          <span className="truncate" title={job.name}>
-                            {job.name}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(job.name, "job name")}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-slate-300 rounded transition-opacity"
-                          >
-                            {copiedItem === job.name ? (
-                              <Check className="w-3 h-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    )}
-
-                    {jobsCols.columnVisibility.namespace && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap`}>
-                        <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800/80 text-slate-300 font-mono border border-slate-700/50">
-                          {job.namespace}
-                        </span>
-                      </td>
-                    )}
-
-                    {jobsCols.columnVisibility.completions && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-center font-mono`}>
-                        <span
-                          className={
-                            job.completions.startsWith("1")
-                              ? "text-emerald-400 font-semibold"
-                              : "text-slate-400"
-                          }
-                        >
-                          {job.completions}
-                        </span>
-                      </td>
-                    )}
-
-                    {jobsCols.columnVisibility.duration && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-300 font-mono`}>
-                        {job.duration}
-                      </td>
-                    )}
-
-                    {jobsCols.columnVisibility.age && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-400 font-mono`}>
-                        {job.age}
-                      </td>
-                    )}
-
-                    {jobsCols.columnVisibility.image && (
-                      <td
-                        className={`${densityClasses.cellPadding} font-mono text-[11px] text-slate-400 truncate`}
-                        title={job.image}
-                      >
-                        {job.image}
-                      </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        ) : (
-          /* CronJobs Table */
-          <table className="w-full text-left border-collapse table-fixed select-none">
-            <ResizableTableHead
-              table={cronJobsCols}
-              onAutoFit={(key) => cronJobsCols.handleAutoFitColumn(key, filteredCronJobs, cronJobCellText)}
+          </ViewToolbar>
+          <ResourceTable
+            {...shared}
+            table={jobsCols}
+            items={jobs}
+            loading={loading && jobsList.length === 0}
+            renderCell={renderJobCell}
+            onOpen={(item) => setDetails({ item, kind: "Job" })}
+            onMenu={(job, position) => setJobMenu({ job, position })}
+          />
+        </>
+      ) : (
+        <>
+          <ViewToolbar {...toolbar} shown={cronJobs.length} total={cronJobsList.length} table={cronJobsCols}>
+            <SegmentedFilter
+              label="Status"
+              options={[
+                { value: "ALL", label: "All" },
+                { value: "Active", label: "Active", count: foundCronJobs.filter((cron) => !cron.suspend).length },
+                { value: "Suspended", label: "Suspended", count: foundCronJobs.filter((cron) => cron.suspend).length },
+              ]}
+              value={statusFilter}
+              onChange={setStatusFilter}
             />
-            <tbody className="divide-y divide-slate-800/60 text-xs">
-              {loading ? (
-                <tr>
-                  <td
-                    colSpan={cronJobsCols.visibleColumns.length}
-                    className="py-16 text-center text-slate-500"
-                  >
-                    <div className="table-message space-y-2">
-                      <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
-                      <span className="text-slate-300 font-medium">
-                        Loading cronjobs...
-                      </span>
-                    </div>
-                  </td>
-                </tr>
-              ) : sortedCronJobs.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={cronJobsCols.visibleColumns.length}
-                    className="py-16 text-center text-slate-500"
-                  >
-                    <div className="table-message space-y-2">
-                      <CalendarClock className="w-8 h-8 text-slate-600" />
-                      <span className="text-slate-300 font-medium">
-                        {loadFailed
-                          ? "Couldn't load cronjobs"
-                          : activeNamespace === "all"
-                          ? "No cronjobs found in cluster"
-                          : `No cronjobs found in namespace "${activeNamespace}"`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={onSwitchToPods}
-                        className="text-cyan-400 hover:underline text-xs"
-                      >
-                        Return to Pods view
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                sortedCronJobs.map((cron) => (
-                  <tr
-                    key={`${cron.namespace}/${cron.name}`}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setCronJobContextMenu({
-                        isOpen: true,
-                        position: menuPositionAt(e, 256, 350),
-                        cronJob: cron,
-                      });
-                    }}
-                    className={`cursor-pointer transition-colors group ${
-                      cronJobContextMenu?.isOpen &&
-                      cronJobContextMenu.cronJob.name === cron.name &&
-                      cronJobContextMenu.cronJob.namespace === cron.namespace
-                        ? "bg-slate-800/90 ring-1 ring-cyan-500/50"
-                        : "hover:bg-slate-900/70"
-                    }`}
-                  >
-                    {cronJobsCols.columnVisibility.name && (
-                      <td className={`${densityClasses.cellPadding} font-mono font-medium text-slate-200 truncate`}>
-                        <div className="flex items-center space-x-1.5">
-                          <span className="truncate" title={cron.name}>
-                            {cron.name}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(cron.name, "cronjob name")}
-                            className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-slate-300 rounded transition-opacity"
-                          >
-                            {copiedItem === cron.name ? (
-                              <Check className="w-3 h-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    )}
+          </ViewToolbar>
+          <ResourceTable
+            {...shared}
+            table={cronJobsCols}
+            items={cronJobs}
+            cellText={cronJobCellText}
+            loading={loading && cronJobsList.length === 0}
+            renderCell={renderCronJobCell}
+            onOpen={(item) => setDetails({ item, kind: "CronJob" })}
+            onMenu={(cronJob, position) => setCronJobMenu({ cronJob, position })}
+          />
+        </>
+      )}
 
-                    {cronJobsCols.columnVisibility.namespace && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap`}>
-                        <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800/80 text-slate-300 font-mono border border-slate-700/50">
-                          {cron.namespace}
-                        </span>
-                      </td>
-                    )}
-
-                    {cronJobsCols.columnVisibility.schedule && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap font-mono`}>
-                        <div className="flex items-center space-x-1.5">
-                          <span className="text-cyan-300 bg-cyan-950/60 border border-cyan-800/80 px-1.5 py-0.5 rounded text-[11px]">
-                            {cron.schedule}
-                          </span>
-                          <span className="text-slate-500 text-[10px] hidden xl:inline">
-                            ({cron.scheduleDescription})
-                          </span>
-                        </div>
-                      </td>
-                    )}
-
-                    {cronJobsCols.columnVisibility.suspend && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-center font-mono`}>
-                        {cron.suspend ? (
-                          <span className="text-amber-400 bg-amber-950/50 px-2 py-0.5 rounded border border-amber-900/50 text-[10px]">
-                            True
-                          </span>
-                        ) : (
-                          <span className="text-emerald-400 bg-emerald-950/50 px-2 py-0.5 rounded border border-emerald-900/50 text-[10px]">
-                            False
-                          </span>
-                        )}
-                      </td>
-                    )}
-
-                    {cronJobsCols.columnVisibility.active && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-center font-mono text-slate-400`}>
-                        {cron.activeJobs}
-                      </td>
-                    )}
-
-                    {cronJobsCols.columnVisibility.lastSchedule && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-300 font-mono`}>
-                        {cron.lastSchedule}
-                      </td>
-                    )}
-
-                    {cronJobsCols.columnVisibility.age && (
-                      <td className={`${densityClasses.cellPadding} whitespace-nowrap text-slate-400 font-mono`}>
-                        {cron.age}
-                      </td>
-                    )}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        )}
-      </div>
-
-      {/* Footer Banner */}
-      <div className="px-4 py-2 bg-slate-900/80 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center space-x-2">
-          <Layers className="w-3.5 h-3.5 text-cyan-400" />
-          <span>
-            Batch Workload Engine • Viewing {isJobs ? "Job Runs" : "CronJobs"}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onSwitchToPods}
-          className="text-xs text-cyan-400 hover:text-cyan-300 hover:underline flex items-center space-x-1"
-        >
-          <span>Switch back to Workload Pods →</span>
-        </button>
-      </div>
-
-      {/* Job Right-Click Context Menu */}
-      {jobContextMenu && jobContextMenu.isOpen && jobContextMenu.position && (
+      {jobMenu && (
         <JobContextMenu
-          job={jobContextMenu.job}
-          position={jobContextMenu.position}
-          onClose={() => setJobContextMenu(null)}
-          onViewLogs={(job, previous) => {
-            if (onViewJobLogs) {
-              onViewJobLogs("Job", job.name, job.namespace, previous);
-            } else {
-              onToast(`Streaming logs for job "${job.name}"...`);
-            }
-          }}
-          onInspectDetails={(job, tab) => {
-            setDetailsModal({
-              isOpen: true,
+          {...jobMenu}
+          onClose={() => setJobMenu(null)}
+          onViewLogs={(job, previous) => onViewJobLogs("Job", job.name, job.namespace, previous)}
+          onInspectDetails={(item, tab) => setDetails({ item, kind: "Job", tab })}
+          onCopyName={(job) => copy(job.name, `Copied "${job.name}"`)}
+          onCopyImage={(job) => copy(job.image, `Copied "${job.image}"`)}
+          onRerunJob={(job) =>
+            setConfirmDialog({
+              title: "Rerun job",
               item: job,
-              type: "jobs",
-              tab: tab || "yaml",
-            });
-          }}
-          onCopyName={(job) => handleCopy(job.name, "job name")}
-          onCopyImage={(job) => handleCopy(job.image, "container image")}
-          onRerunJob={(job) => {
-            setConfirmError(null);
-            setConfirmDialog({
-              isOpen: true,
-              title: "Rerun Job?",
-              actionType: "rerun",
-              itemName: job.name,
-              namespace: job.namespace,
-              description: (
-                <>
-                  Are you sure you want to rerun Job{" "}
-                  <strong className="font-mono text-cyan-300">&quot;{job.name}&quot;</strong>? A
-                  new Job execution instance will be cloned and scheduled in namespace{" "}
-                  <strong className="font-mono text-cyan-300">&quot;{job.namespace}&quot;</strong>.
-                </>
-              ),
-              onConfirm: async () => {
+              description: "This starts a new job with the same settings. The old one stays.",
+              run: async () => {
                 const created = await kubeApi.rerunJob(activeContext, job.namespace, job.name);
-                const newName = created?.name || `${job.name}-rerun`;
-                onToast(`Job "${newName}" has been triggered for re-execution.`);
-                setConfirmDialog(null);
-                await refreshWorkloads();
+                return `Job "${created?.name || `${job.name}-rerun`}" started`;
               },
-            });
-          }}
-          onDeleteJob={(job) => {
-            setConfirmError(null);
+            })
+          }
+          onDeleteJob={(job) =>
             setConfirmDialog({
-              isOpen: true,
-              title: "Delete Job?",
-              actionType: "delete",
-              itemName: job.name,
-              namespace: job.namespace,
-              onConfirm: async () => {
+              title: "Delete job",
+              danger: true,
+              item: job,
+              description: "This cannot be undone. Its pods and their logs are deleted too.",
+              run: async () => {
                 await kubeApi.deleteWorkload(activeContext, job.namespace, "Job", job.name);
-                onToast(`Job "${job.name}" deleted. Its pods are being cleaned up.`);
-                setConfirmDialog(null);
-                await refreshWorkloads();
+                return `Job "${job.name}" deleted`;
               },
-            });
-          }}
+            })
+          }
           mutationsDisabled={mutationsDisabled}
         />
       )}
 
-      {/* CronJob Right-Click Context Menu */}
-      {cronJobContextMenu && cronJobContextMenu.isOpen && cronJobContextMenu.position && (
+      {cronJobMenu && (
         <CronJobContextMenu
-          cronJob={cronJobContextMenu.cronJob}
-          position={cronJobContextMenu.position}
-          onClose={() => setCronJobContextMenu(null)}
-          onTriggerRun={(cron) => {
-            setConfirmError(null);
+          {...cronJobMenu}
+          onClose={() => setCronJobMenu(null)}
+          onTriggerRun={(cron) =>
             setConfirmDialog({
-              isOpen: true,
-              title: "Trigger Run Now?",
-              actionType: "trigger",
-              itemName: cron.name,
-              namespace: cron.namespace,
-              description: (
-                <>
-                  Are you sure you want to trigger an immediate run for CronJob{" "}
-                  <strong className="font-mono text-cyan-300">&quot;{cron.name}&quot;</strong>? A
-                  new Job pod instance will be scheduled in namespace{" "}
-                  <strong className="font-mono text-cyan-300">&quot;{cron.namespace}&quot;</strong>.
-                </>
-              ),
-              onConfirm: async () => {
-                const created = await kubeApi.triggerCronJob(activeContext, cron.namespace, cron.name);
-                const newName = created?.name || `${cron.name}-manual`;
-                onToast(`Triggered immediate job run for CronJob "${cron.name}" (Job: ${newName}).`);
-                setConfirmDialog(null);
-                await refreshWorkloads();
-              },
-            });
-          }}
-          onToggleSuspend={(cron) => {
-            const willSuspend = !cron.suspend;
-            setConfirmError(null);
-            setConfirmDialog({
-              isOpen: true,
-              title: willSuspend ? "Suspend Schedule?" : "Resume Schedule?",
-              actionType: willSuspend ? "suspend" : "resume",
-              itemName: cron.name,
-              namespace: cron.namespace,
-              onConfirm: async () => {
-                await kubeApi.setCronJobSuspend(activeContext, cron.namespace, cron.name, willSuspend);
-                onToast(
-                  willSuspend
-                    ? `Suspended CronJob schedule "${cron.name}".`
-                    : `Resumed CronJob schedule "${cron.name}".`
-                );
-                setConfirmDialog(null);
-                await refreshWorkloads();
-              },
-            });
-          }}
-          onViewLogs={(cron) => {
-            if (onViewJobLogs) {
-              onViewJobLogs("CronJob", cron.name, cron.namespace);
-            } else {
-              onToast(`Viewing logs for latest run of cronjob "${cron.name}"...`);
-            }
-          }}
-          onInspectDetails={(cron, tab) => {
-            setDetailsModal({
-              isOpen: true,
+              title: "Run now",
               item: cron,
-              type: "cronjobs",
-              tab: tab || "yaml",
-            });
-          }}
-          onCopyName={(cron) => handleCopy(cron.name, "CronJob name")}
-          onCopySchedule={(cron) => handleCopy(cron.schedule, "cron expression")}
-          onDeleteCronJob={(cron) => {
-            setConfirmError(null);
+              description: "This starts a job right away. The schedule stays the same.",
+              run: async () => {
+                const created = await kubeApi.triggerCronJob(activeContext, cron.namespace, cron.name);
+                return `Job "${created?.name || `${cron.name}-manual`}" started`;
+              },
+            })
+          }
+          onToggleSuspend={(cron) => {
+            const suspend = !cron.suspend;
             setConfirmDialog({
-              isOpen: true,
-              title: "Delete CronJob?",
-              actionType: "delete",
-              itemName: cron.name,
-              namespace: cron.namespace,
-              onConfirm: async () => {
-                await kubeApi.deleteWorkload(activeContext, cron.namespace, "CronJob", cron.name);
-                onToast(`CronJob "${cron.name}" was deleted.`);
-                setConfirmDialog(null);
-                await refreshWorkloads();
+              title: suspend ? "Suspend schedule" : "Resume schedule",
+              item: cron,
+              description: suspend
+                ? "No new jobs start until you resume the schedule. Jobs that are running continue."
+                : "New jobs start again at the scheduled times.",
+              run: async () => {
+                await kubeApi.setCronJobSuspend(activeContext, cron.namespace, cron.name, suspend);
+                return `Schedule of "${cron.name}" ${suspend ? "suspended" : "resumed"}`;
               },
             });
           }}
+          onViewLogs={(cron) => onViewJobLogs("CronJob", cron.name, cron.namespace)}
+          onInspectDetails={(item, tab) => setDetails({ item, kind: "CronJob", tab })}
+          onCopyName={(cron) => copy(cron.name, `Copied "${cron.name}"`)}
+          onCopySchedule={(cron) => copy(cron.schedule, `Copied "${cron.schedule}"`)}
+          onDeleteCronJob={(cron) =>
+            setConfirmDialog({
+              title: "Delete CronJob",
+              danger: true,
+              item: cron,
+              description: "This cannot be undone. The jobs it started are deleted too.",
+              run: async () => {
+                await kubeApi.deleteWorkload(activeContext, cron.namespace, "CronJob", cron.name);
+                return `CronJob "${cron.name}" deleted`;
+              },
+            })
+          }
           mutationsDisabled={mutationsDisabled}
         />
       )}
 
-      {/* Details / YAML / Events Inspector Modal */}
-      {detailsModal && detailsModal.isOpen && (
-        <JobDetailsModal
-          item={detailsModal.item}
-          itemType={detailsModal.type}
-          isOpen={detailsModal.isOpen}
-          initialTab={detailsModal.tab}
-          onClose={() => setDetailsModal(null)}
-        />
+      {details && (
+        <JobDetailsModal item={details.item} kind={details.kind} initialTab={details.tab} onClose={() => setDetails(null)} />
       )}
 
-      {/* Destructive / Mutating Confirmation Dialog */}
-      {confirmDialog && confirmDialog.isOpen && (
+      {confirmDialog && (
         <ConfirmDialog
-          isOpen={confirmDialog.isOpen}
-          onClose={() => {
-            if (!isConfirmSubmitting) {
-              setConfirmDialog(null);
-              setConfirmError(null);
-            }
-          }}
+          isOpen
+          onClose={closeConfirmDialog}
           onConfirm={handleConfirmAction}
           title={confirmDialog.title}
-          actionType={confirmDialog.actionType}
-          context={confirmDialog.context || activeContext}
-          namespace={confirmDialog.namespace}
-          itemName={confirmDialog.itemName}
+          danger={confirmDialog.danger}
+          context={activeContext}
+          namespace={confirmDialog.item.namespace}
+          itemName={confirmDialog.item.name}
           description={confirmDialog.description}
           isSubmitting={isConfirmSubmitting}
           mutationsDisabled={mutationsDisabled}
           errorMessage={confirmError}
-        />
-      )}
-
-      {/* Header Context Menu Popovers (Column Visibility) */}
-      {isJobs ? (
-        <ColumnVisibilityMenu
-          columns={jobsCols.columns}
-          columnVisibility={jobsCols.columnVisibility}
-          onToggleVisibility={jobsCols.toggleColumnVisibility}
-          onResetToDefaults={jobsCols.resetToDefaults}
-          onClose={jobsCols.closeContextMenu}
-          position={jobsCols.contextMenu}
-          menuRef={jobsCols.contextMenuRef}
-        />
-      ) : (
-        <ColumnVisibilityMenu
-          columns={cronJobsCols.columns}
-          columnVisibility={cronJobsCols.columnVisibility}
-          onToggleVisibility={cronJobsCols.toggleColumnVisibility}
-          onResetToDefaults={cronJobsCols.resetToDefaults}
-          onClose={cronJobsCols.closeContextMenu}
-          position={cronJobsCols.contextMenu}
-          menuRef={cronJobsCols.contextMenuRef}
         />
       )}
     </div>

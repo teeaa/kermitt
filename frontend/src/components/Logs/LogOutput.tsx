@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef } from "react";
-import { AlertTriangle, SlidersHorizontal } from "lucide-react";
+import { Loader2, TriangleAlert } from "lucide-react";
 import { useVirtualRows } from "../../hooks/useVirtualRows";
 import { LogLineItem, formatErrorMessage } from "./LogLineItem";
 import { LogView } from "./useLogView";
@@ -60,8 +60,13 @@ export const LogOutput: React.FC<LogOutputProps> = ({
     <div
       ref={containerRef}
       onScroll={handleScroll}
+      role="log"
+      // Reading out every new line would drown everything else
+      aria-live="off"
+      aria-label={`Logs of ${target}`}
+      tabIndex={0}
       style={LOG_FONT}
-      className="log-container flex-1 min-h-0 bg-terminal text-slate-100 overflow-y-auto p-3 leading-5 select-text relative"
+      className="log-container flex-1 min-h-0 bg-terminal text-slate-100 overflow-y-auto p-3 leading-5 select-text relative focus-visible:-outline-offset-2"
     >
       {visibleLines.length > 0 ? (
         <div style={{ paddingTop: rows.padTop, paddingBottom: rows.padBottom }}>
@@ -89,49 +94,40 @@ export const LogOutput: React.FC<LogOutputProps> = ({
           })}
         </div>
       ) : (
-        <div className="h-full flex items-center justify-center text-slate-500 text-xs p-4 select-none">
+        <div className="h-full flex items-center justify-center p-4 font-sans text-xs text-slate-400">
           {view.lines.length > 0 ? (
-            <div className="flex flex-col items-center space-y-2">
-              <SlidersHorizontal className="w-5 h-5 text-slate-600" />
-              <span>All {view.lines.length} lines hidden by active filters or pod toggles.</span>
-              <button
-                type="button"
-                onClick={onAdjustFilters}
-                className="text-cyan-400 hover:underline text-xs cursor-pointer"
-              >
-                Adjust filter rules ({view.filterRules.length} configured)
+            <div className="flex flex-col items-center gap-3">
+              <span>
+                {view.lines.length === 1 ? "The only line is" : `All ${view.lines.length.toLocaleString()} lines are`} hidden
+                by filters or hidden pods
+              </span>
+              <button type="button" onClick={onAdjustFilters} className="btn">
+                Edit filters
               </button>
             </div>
           ) : errorMessage ? (
-            <div className="max-w-xl w-full p-4 rounded-lg bg-rose-950/20 border border-rose-900/50 text-left space-y-3 animate-in fade-in duration-150">
-              <div className="flex items-start space-x-2.5">
-                <AlertTriangle className="w-4 h-4 text-rose-400 mt-0.5 flex-shrink-0" />
-                <div className="space-y-1 min-w-0 flex-1">
-                  <div className="text-rose-400 font-semibold text-xs tracking-wide">
-                    [STREAM ERROR] Unable to open log stream for pod {target}:
-                  </div>
-                  <div
-                    style={LOG_FONT}
-                    className="text-slate-300 leading-relaxed break-words bg-black/40 p-2.5 rounded border border-rose-950/80 select-text"
-                  >
-                    {formatErrorMessage(errorMessage)}
-                  </div>
-                </div>
+            <div role="alert" className="max-w-xl w-full space-y-3">
+              <div className="flex items-center gap-2 text-rose-400 font-medium">
+                <TriangleAlert className="w-4 h-4 flex-shrink-0" aria-hidden />
+                Could not open the logs of {target}
+              </div>
+              <div style={LOG_FONT} className="text-slate-200 break-words select-text">
+                {formatErrorMessage(errorMessage)}
               </div>
               {errorAction}
             </div>
           ) : (
-            <div className="flex items-center space-x-2">
-              <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-              <span>{waitingText}</span>
+            <div role="status" className="flex items-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-cyan-400" aria-hidden />
+              {waitingText}
             </div>
           )}
         </div>
       )}
       {visibleLines.length > 0 && errorMessage && (
-        <div className="mt-2 p-2 rounded bg-rose-950/40 border border-rose-800/80 text-rose-300 flex items-center space-x-2">
-          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
-          <span>[STREAM ERROR] {formatErrorMessage(errorMessage)}</span>
+        <div role="alert" className="mt-2 p-2 rounded-md bg-rose-950 text-rose-300 flex items-center gap-2 font-sans text-xs">
+          <TriangleAlert className="w-4 h-4 flex-shrink-0" aria-hidden />
+          <span>The logs stopped: {formatErrorMessage(errorMessage)}</span>
         </div>
       )}
     </div>

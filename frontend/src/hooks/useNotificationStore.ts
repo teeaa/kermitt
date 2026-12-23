@@ -58,7 +58,7 @@ export function useNotifications() {
 }
 
 /**
- * Shows an API error under the title "Couldn't <action>", for example "load pods".
+ * Shows an API error under the title "Could not <action>", for example "load pods".
  * There is one alert per action: a new failure replaces it, and clearApiError removes it.
  */
 export function reportApiError(err: any, action: string, namespace?: string) {
@@ -75,7 +75,7 @@ export function reportApiError(err: any, action: string, namespace?: string) {
 
   notificationStore.addError({
     id: action,
-    title: `Couldn't ${action}`,
+    title: `Could not ${action}`,
     message,
     details: details !== message ? details : undefined,
     isForbidden,

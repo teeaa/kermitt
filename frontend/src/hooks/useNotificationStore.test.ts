@@ -14,7 +14,7 @@ const only = () => {
 describe("reportApiError", () => {
   it("suggests choosing a namespace when a cluster-wide list is forbidden", () => {
     reportApiError({ code: "FORBIDDEN", message: "nope" }, "load pods", "all");
-    expect(only()).toMatchObject({ title: "Couldn't load pods", details: "nope", isForbidden: true });
+    expect(only()).toMatchObject({ title: "Could not load pods", details: "nope", isForbidden: true });
     expect(only().message).toContain("selecting a single namespace");
   });
 
@@ -50,7 +50,7 @@ describe("notificationStore", () => {
   it("shows one alert for one cause, but keeps every permission error", () => {
     reportApiError("cluster is down", "load pods");
     reportApiError("cluster is down", "load jobs");
-    expect(only().title).toBe("Couldn't load jobs");
+    expect(only().title).toBe("Could not load jobs");
     for (const kind of ["secrets", "configmaps"]) reportApiError({ code: "FORBIDDEN" }, `load ${kind}`, "ns");
     expect(notificationStore.getNotifications()).toHaveLength(3);
   });

@@ -1,17 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import {
-  SquareTerminal,
-  FileText,
-  X,
-  Maximize2,
-  Minimize2,
-  Pin,
-  Layers,
-  History,
-  Radio,
-  AlertTriangle,
-  FolderSync,
-} from "lucide-react";
+import { FileText, FolderSync, History, Layers, Maximize2, Minimize2, Pin, SquareTerminal, TriangleAlert, X } from "lucide-react";
 import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
@@ -19,7 +7,7 @@ import { LogRules, logRuleHandlers, presetRules } from "../../hooks/useLogFilter
 import { LogTimeRange, getTimeRangeOption } from "../../utils/logExportAndTime";
 import { playLogContainerGoneBeep } from "../../utils/sound";
 import { ProcessedLogLine, createProcessedLogLine } from "../../utils/logParser";
-import { AddStreamButton, ContainerSelect, LogCounts, LogSearch, LogToast } from "./LogControls";
+import { AddStreamButton, ContainerSelect, LogCounts, LogSearch, LogStatus } from "./LogControls";
 import { LogFilterModal } from "./LogFilterModal";
 import { STREAM_COLORS, getDeterministicColor } from "./LogLineItem";
 import { LogOutput } from "./LogOutput";
@@ -34,6 +22,10 @@ const STORAGE_KEY_SHOW_TIMESTAMPS = "kermitt:log-show-timestamps";
 const STORAGE_KEY_WRAP_LINES = "kermitt:log-wrap-lines";
 
 const MAX_BUFFER_LINES = 10000;
+/** Keeps the drawer between 20% and 85% of the window */
+const clampHeight = (height: number) =>
+  Math.round(Math.min(window.innerHeight * 0.85, Math.max(window.innerHeight * 0.2, height)));
+
 const NO_LINES: ProcessedLogLine[] = [];
 const NO_RULES: LogRules = { filterRules: [], highlightRules: [] };
 const NO_PODS: string[] = [];
@@ -71,10 +63,10 @@ interface LogTabSession extends LogRules {
 
 const deriveTabTitle = (streams: LogStreamTarget[]): string => {
   if (!streams || streams.length === 0) {
-    return "Log Viewer";
+    return "Logs";
   }
   if (streams.length === 1) {
-    return streams[0].podName || "Log Viewer";
+    return streams[0].podName || "Logs";
   }
   const uniquePods = new Set(streams.map((s) => s.podName)).size;
   if (uniquePods > 1) {
@@ -463,7 +455,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       } catch (err: any) {
         if (isStale()) return false;
         console.error("[LOGS] Failed to start stream for pod:", { podName, err });
-        const errMsg = err?.message || String(err) || `Failed to open log stream for ${podName}`;
+        const errMsg = err?.message || String(err) || `Could not open the logs of ${podName}`;
         setTabs((prev) =>
           prev.map((t) => {
             if (t.id !== tabId) return t;
@@ -595,7 +587,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     const tabId = `exec-${execPod.namespace}-${execPod.name}`;
     openTab({
       id: tabId,
-      title: `>_ sh: ${execPod.name}`,
+      title: `Shell: ${execPod.name}`,
       kind: "Exec",
       namespace: execPod.namespace,
       targetName: execPod.name,
@@ -642,7 +634,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             appendLogLine(
               tabId,
               controllerLine(
-                `[INFO] No active pods currently found matching ${workload.kind} "${workload.name}" in namespace "${workload.namespace}".`,
+                `${workload.kind} "${workload.name}" in namespace "${workload.namespace}" has no pods now.`,
                 false,
                 "#94a3b8"
               )
@@ -676,7 +668,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           appendLogLine(
             tabId,
             controllerLine(
-              `[ERROR] Failed to resolve pods for ${workload.kind} "${workload.name}": ${err?.message || err}`,
+              `Could not find the pods of ${workload.kind} "${workload.name}": ${err?.message || err}`,
               true,
               "#f87171"
             )
@@ -723,9 +715,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
   // Close a specific tab and release all its stream sessions
   const handleCloseTab = useCallback(
-    (e: React.MouseEvent, tabIdToClose: string) => {
-      e.stopPropagation();
-
+    (tabIdToClose: string) => {
       stopTabStreams(tabIdToClose);
       const remaining = tabs.filter((t) => t.id !== tabIdToClose);
       setTabs((prev) => prev.filter((t) => t.id !== tabIdToClose));
@@ -772,8 +762,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   }, [activeTabId, updateActiveTab]);
 
   // Tab title renaming handlers
-  const handleStartRename = useCallback((tab: LogTabSession, e?: React.MouseEvent) => {
-    e?.stopPropagation();
+  const handleStartRename = useCallback((tab: LogTabSession) => {
     isCancelingRenameRef.current = false;
     setEditingTabId(tab.id);
     setEditingTitle(tab.title);
@@ -964,10 +953,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       }
 
       const deltaY = (startY - moveEvent.clientY) / zoomFactor;
-      const minH = window.innerHeight * 0.2;
-      const maxH = window.innerHeight * 0.85;
-      const nextH = Math.min(maxH, Math.max(minH, startHeight + deltaY));
-      setDrawerHeightPx(Math.round(nextH));
+      setDrawerHeightPx(clampHeight(startHeight + deltaY));
     };
 
     const onMouseUp = () => {
@@ -983,6 +969,33 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     document.body.style.cursor = "row-resize";
     document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mouseup", onMouseUp);
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, tab: LogTabSession) => {
+    const tabList = e.currentTarget.closest('[role="tablist"]');
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (step) {
+      const next = (tabs.indexOf(tab) + step + tabs.length) % tabs.length;
+      setActiveTabId(tabs[next].id);
+      tabList?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus();
+    } else if (e.key === "F2") {
+      handleStartRename(tab);
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      handleCloseTab(tab.id);
+      requestAnimationFrame(() => tabList?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus());
+    } else {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const handleResizeKeyDown = (e: React.KeyboardEvent) => {
+    const step = { ArrowUp: 24, ArrowDown: -24 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDrawerHeightPx((height) => clampHeight(height + step));
   };
 
   const handleToggleExpand = () => {
@@ -1111,7 +1124,20 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const currentContainers = podContainers[activeTab.id] || [];
   const selectedContainer =
     activeTab.containerName || activeTab.activeStreams[0]?.containerName || "";
-  const isAnyStreamLive = activeTab.activeStreams.some((s) => s.status === "live");
+  const isExec = activeTab.kind === "Exec";
+  const isLive = isExec ? activeTab.status === "live" : activeTab.activeStreams.some((s) => s.status === "live");
+  const state = activeTab.isTerminated
+    ? "terminated"
+    : activeTab.status === "error"
+    ? "error"
+    : activeTab.isPrevious
+    ? "previous"
+    : isLive
+    ? "live"
+    : activeTab.status === "connecting"
+    ? "connecting"
+    : "ended";
+  const isExpanded = drawerHeightPx >= Math.round(window.innerHeight * 0.78);
   const presetTarget = {
     activeContext,
     activeNamespace: activeTab.namespace,
@@ -1121,71 +1147,52 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   };
 
   return (
-    <div
+    <section
       data-log-drawer="true"
+      aria-label="Logs and shells"
       style={{ height: `${drawerHeightPx}px` }}
-      className="log-container border-t border-slate-800 bg-slate-950 flex flex-col shadow-2xl relative z-30 flex-shrink-0 font-sans"
+      className="log-container border-t border-slate-700 bg-slate-950 flex flex-col relative z-30 flex-shrink-0 text-xs"
     >
-      <LogToast message={view.toast} />
-      {/* Draggable Vertical Height Resizer Handle */}
       <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Height of the logs"
+        aria-valuenow={Math.round((drawerHeightPx / window.innerHeight) * 100)}
+        aria-valuemin={20}
+        aria-valuemax={85}
+        tabIndex={0}
         onMouseDown={handleHeightResizeStart}
-        title="Drag up or down to resize log drawer height"
-        className={`h-1.5 w-full cursor-row-resize border-t border-slate-700/80 transition-colors flex items-center justify-center relative z-40 group/resizer ${
-          isDraggingHeight
-            ? "bg-sky-500 border-sky-400"
-            : "hover:bg-sky-500/60 hover:border-sky-400"
-        }`}
+        onKeyDown={handleResizeKeyDown}
+        title="Drag to resize, or use the up and down arrow keys"
+        className="absolute -top-1 inset-x-0 h-2 cursor-row-resize z-40 group/resizer"
       >
-        <div
-          className={`h-0.5 w-10 rounded-full transition-colors ${
-            isDraggingHeight ? "bg-white" : "bg-zinc-600/70 group-hover/resizer:bg-white"
-          }`}
-        />
+        <div className={`mt-[3px] h-0.5 group-hover/resizer:bg-cyan-400 ${isDraggingHeight ? "bg-cyan-400" : ""}`} />
       </div>
 
-      {/* 1. Header Tab Bar (Tabbed Architecture) */}
-      <div className="bg-slate-900 border-b border-slate-800 flex items-center justify-between px-2 pt-1 gap-2 select-none flex-shrink-0 overflow-x-auto scrollbar-thin">
-        {/* Scrollable Tabs List */}
-        <div className="flex items-center space-x-1 min-w-0 overflow-x-auto py-0.5">
+      {/* 1. Open logs and shells */}
+      <div className="bg-slate-900 border-b border-slate-800 flex items-center justify-between pr-2 gap-2 select-none flex-shrink-0">
+        <div role="tablist" aria-label="Open logs and shells" className="flex min-w-0 overflow-x-auto">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTabId;
-            const tabIsLive = tab.activeStreams.some((s) => s.status === "live");
+            const [Icon, iconLabel] =
+              tab.status === "error" || tab.errorMessage
+                ? [TriangleAlert, "Failed"]
+                : tab.isPrevious
+                ? [History, "Previous logs"]
+                : tab.kind === "Exec"
+                ? [SquareTerminal, "Shell"]
+                : tab.kind === "Pod"
+                ? [FileText, "Logs"]
+                : [Layers, "Combined logs"];
 
             return (
               <div
                 key={tab.id}
-                onClick={() => setActiveTabId(tab.id)}
-                onDoubleClick={(e) => handleStartRename(tab, e)}
-                className={`group flex items-center space-x-2 px-3 py-1.5 rounded-t-md text-xs font-mono transition-all cursor-pointer border-t-2 ${
-                  isActive
-                    ? "bg-slate-950 text-cyan-300 border-cyan-400 shadow-sm font-semibold"
-                    : "bg-slate-900/60 text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 border-transparent"
+                role="presentation"
+                className={`flex items-center pr-1.5 border-b-2 flex-shrink-0 ${
+                  isActive ? "border-cyan-400 text-slate-100" : "border-transparent text-slate-400 hover:text-slate-100"
                 }`}
               >
-                {/* Live / Paused / Error / Terminated Status Indicator */}
-                {tab.status === "error" || tab.errorMessage ? (
-                  <AlertTriangle className="w-3 h-3 text-rose-400 flex-shrink-0" />
-                ) : tab.isTerminated ? (
-                  <span className="w-2 h-2 rounded-full bg-slate-500 flex-shrink-0" title="Pod terminated" />
-                ) : tab.isPrevious ? (
-                  <History className="w-3 h-3 text-amber-400 flex-shrink-0" />
-                ) : (tab.kind === "Exec" && tab.status === "live") || tabIsLive ? (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
-                ) : (
-                  <span className="w-2 h-2 rounded-full bg-slate-600 flex-shrink-0" />
-                )}
-
-                {/* Tab Icon */}
-                {tab.kind === "Exec" ? (
-                  <SquareTerminal className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-                ) : tab.kind === "Deployment" || tab.kind === "StatefulSet" || tab.kind === "DaemonSet" || tab.kind === "Job" || tab.kind === "Combined" ? (
-                  <Layers className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
-                ) : (
-                  <FileText className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
-                )}
-
-                {/* Tab Title */}
                 {editingTabId === tab.id ? (
                   <input
                     ref={renameInputRef}
@@ -1205,149 +1212,88 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                       }
                     }}
                     onBlur={() => handleSaveRename(tab.id)}
-                    onClick={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    className="bg-slate-800 text-cyan-200 border border-cyan-500 rounded px-1.5 py-0.5 text-xs font-mono max-w-[140px] sm:max-w-[200px] outline-none"
+                    aria-label="Tab name"
+                    className="field !h-[26px] !w-48 mx-1.5"
                     autoFocus
                   />
                 ) : (
-                  <span
-                    className="truncate max-w-[140px] sm:max-w-[200px]"
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    aria-keyshortcuts="F2 Delete"
+                    tabIndex={isActive ? 0 : -1}
                     title={tab.title}
-                    onDoubleClick={(e) => handleStartRename(tab, e)}
+                    onClick={() => setActiveTabId(tab.id)}
+                    onDoubleClick={() => handleStartRename(tab)}
+                    onKeyDown={(e) => handleTabKeyDown(e, tab)}
+                    className="h-9 pl-3 pr-1 flex items-center gap-2 cursor-pointer focus-visible:-outline-offset-2"
                   >
-                    {tab.title}
-                  </span>
+                    <Icon
+                      className={`w-4 h-4 flex-shrink-0 ${
+                        Icon === TriangleAlert ? "text-rose-400" : Icon === History ? "text-amber-400" : ""
+                      }`}
+                      aria-label={iconLabel}
+                    />
+                    <span className={`truncate max-w-52 ${tab.isTerminated ? "line-through" : ""}`}>{tab.title}</span>
+                  </button>
                 )}
-
-                {/* Terminated Badge */}
-                {tab.isTerminated && (
-                  <span className="text-[9px] font-semibold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700 font-sans flex-shrink-0">
-                    [Terminated]
-                  </span>
-                )}
-
-                {/* Stream Count Badge if multiplexed */}
-                {tab.activeStreams.length > 1 && (
-                  <span className="text-[10px] px-1 py-0.2 rounded bg-slate-800 text-slate-300 font-sans">
-                    {tab.activeStreams.length}
-                  </span>
-                )}
-
-                {/* Close Tab Button */}
                 <button
                   type="button"
-                  onClick={(e) => handleCloseTab(e, tab.id)}
-                  onDoubleClick={(e) => e.stopPropagation()}
+                  onClick={() => handleCloseTab(tab.id)}
+                  // The Delete key closes a tab, so this needs no Tab stop on the others
+                  tabIndex={isActive ? 0 : -1}
+                  aria-label={`Close ${tab.title}`}
                   title="Close tab"
-                  className="p-0.5 rounded-full text-slate-500 hover:text-rose-400 hover:bg-slate-800/80 transition-colors ml-1"
+                  className="w-5 h-5 flex items-center justify-center rounded cursor-pointer text-slate-400 hover:text-slate-100 hover:bg-slate-700"
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             );
           })}
         </div>
 
-        {/* Global Window Actions */}
-        <div className="flex items-center space-x-1.5 pb-1 flex-shrink-0">
+        <div className="flex items-center gap-0.5 flex-shrink-0">
           {onTogglePin && (
             <button
               type="button"
               onClick={onTogglePin}
-              title={isPinned ? "Unpin workload" : "Pin workload to sidebar"}
-              className={`p-1 rounded transition-colors ${
-                isPinned
-                  ? "text-amber-400 bg-amber-950/60 border border-amber-800/80"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-              }`}
+              aria-pressed={isPinned}
+              aria-label="Pin to sidebar"
+              title={isPinned ? "Unpin from sidebar" : "Pin to sidebar"}
+              className="icon-btn icon-btn-sm"
             >
-              <Pin className={`w-3.5 h-3.5 ${isPinned ? "fill-amber-400" : ""}`} />
+              <Pin className={isPinned ? "fill-current text-cyan-400" : ""} />
             </button>
           )}
-
-          {/* Expand / Minimize Height */}
           <button
             type="button"
             onClick={handleToggleExpand}
-            title={
-              drawerHeightPx >= Math.round(window.innerHeight * 0.78)
-                ? "Restore normal height"
-                : "Expand drawer height"
-            }
-            className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+            aria-label={isExpanded ? "Make smaller" : "Make larger"}
+            title={isExpanded ? "Make smaller" : "Make larger"}
+            className="icon-btn icon-btn-sm"
           >
-            {drawerHeightPx >= Math.round(window.innerHeight * 0.78) ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
+            {isExpanded ? <Minimize2 /> : <Maximize2 />}
           </button>
-
-          {/* Close Entire Drawer */}
           <button
             type="button"
             onClick={handleCloseAll}
-            title="Close log viewer"
-            className="p-1 rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+            aria-label="Close all tabs"
+            title="Close all tabs"
+            className="icon-btn icon-btn-sm"
           >
-            <X className="w-3.5 h-3.5" />
+            <X />
           </button>
         </div>
       </div>
 
-      {/* 2. Active Tab Sub-Toolbar: Multiplexing Controls & Tools */}
-      <div className="px-4 py-1.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 select-none flex-shrink-0 flex-wrap">
-        {/* Left: Stream Context & Multiplexing Chips */}
-        <div className="flex items-center space-x-2 min-w-0 flex-1 py-0.5">
-          {/* Status Badge */}
-          {activeTab.kind === "Exec" ? (
-            activeTab.status === "error" ? (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80 flex-shrink-0 whitespace-nowrap">
-                <AlertTriangle className="w-3 h-3 text-rose-400" />
-                <span>SHELL ERROR</span>
-              </span>
-            ) : activeTab.status === "ended" ? (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
-                <span>EXITED</span>
-              </span>
-            ) : activeTab.status === "live" ? (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800 flex-shrink-0 whitespace-nowrap">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                <span>SHELL ACTIVE</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800 flex-shrink-0 whitespace-nowrap">
-                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping" />
-                <span>CONNECTING</span>
-              </span>
-            )
-          ) : activeTab.isTerminated ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-              <span>TERMINATED</span>
-            </span>
-          ) : activeTab.status === "error" ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-950/80 text-rose-300 border border-rose-700/80 flex-shrink-0 whitespace-nowrap">
-              <AlertTriangle className="w-3 h-3 text-rose-400" />
-              <span>ERROR</span>
-            </span>
-          ) : activeTab.isPrevious ? (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-950/80 text-amber-300 border border-amber-600/80 flex-shrink-0 whitespace-nowrap">
-              <History className="w-3 h-3 text-amber-400" />
-              <span>PREVIOUS</span>
-            </span>
-          ) : isAnyStreamLive || activeTab.status === "connecting" ? (
-            // The tab's dot already shows this
-            null
-          ) : (
-            <span className="inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700 flex-shrink-0 whitespace-nowrap">
-              <span>PAUSED</span>
-            </span>
-          )}
+      {/* 2. Tools of the active tab */}
+      <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 select-none flex-shrink-0 flex-wrap">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
+          <LogStatus state={state} />
 
-          {/* Container Selector for single-pod or exec session */}
-          {(activeTab.kind === "Pod" || activeTab.kind === "Exec") && currentContainers.length > 0 && (
+          {(activeTab.kind === "Pod" || isExec) && currentContainers.length > 0 && (
             <ContainerSelect
               containers={currentContainers}
               selected={selectedContainer}
@@ -1355,8 +1301,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             />
           )}
 
-          {/* Interactive Multiplexed Pod Stream Chips with Full Names & Overflow Popover (Log tabs only) */}
-          {activeTab.kind !== "Exec" && (
+          {!isExec && (
             <StreamChipBar
               streams={activeTab.activeStreams}
               hiddenPods={hiddenPods}
@@ -1366,9 +1311,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               namedElsewhere={activeTab.title}
               trailing={
                 <AddStreamButton
-                  allPods={allPods || []}
+                  allPods={allPods}
                   activeStreams={activeTab.activeStreams}
-                  activeNamespace={activeTab.namespace}
                   onSelectPod={handleAddStream}
                 />
               }
@@ -1376,69 +1320,57 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           )}
         </div>
 
-        {/* Right: Actions */}
-        {activeTab.kind === "Exec" ? (
-          <div className="flex items-center space-x-2 text-[11px] font-mono text-slate-400 flex-shrink-0">
-            {onCopyFiles && (
-              <button
-                type="button"
-                onClick={() =>
-                  onCopyFiles({
-                    namespace: activeTab.namespace,
-                    podName: activeTab.targetName,
-                    containerName: selectedContainer || activeTab.containerName || undefined,
-                    containers: currentContainers.map((c) => c.name),
-                  })
-                }
-                title="Upload or download files to/from this container (kubectl cp)"
-                className="px-2 py-0.5 rounded bg-sky-950/70 hover:bg-sky-900/80 border border-sky-700/80 text-sky-200 font-sans text-[11px] font-medium flex items-center space-x-1.5 transition-colors cursor-pointer"
-              >
-                <FolderSync className="w-3.5 h-3.5 text-sky-400" />
-                <span>Copy / Download Files</span>
-              </button>
-            )}
-            <span className="inline-flex items-center space-x-1 text-slate-400">
-              <SquareTerminal className="w-3.5 h-3.5 text-emerald-400" />
-              <span>PTY Terminal</span>
-            </span>
-            <span className="text-slate-600">•</span>
-            <span>xterm.js</span>
-          </div>
+        {isExec ? (
+          onCopyFiles && (
+            <button
+              type="button"
+              onClick={() =>
+                onCopyFiles({
+                  namespace: activeTab.namespace,
+                  podName: activeTab.targetName,
+                  containerName: selectedContainer || activeTab.containerName || undefined,
+                  containers: currentContainers.map((c) => c.name),
+                })
+              }
+              className="btn btn-sm"
+            >
+              <FolderSync />
+              Copy files
+            </button>
+          )
         ) : (
-          <div className="flex items-center space-x-1 flex-shrink-0">
-          <LogSearch view={view} />
+          <div className="flex items-center gap-0.5 flex-shrink-0">
+            <LogSearch view={view} />
+            <LogToolbarExtras
+              {...presetTarget}
+              ruleCount={activeTab.filterRules.length + activeTab.highlightRules.length}
+              activePresetName={activeTab.activePresetName}
+              onOpenFilterModal={() => setFilterModalOpen(true)}
+              timeRange={activeTab.timeRange}
+              onSelectTimeRange={handleSelectTimeRange}
+              disableTimeRange={Boolean(activeTab.isPrevious)}
+              onJumpToTimestamp={view.jumpToTimestamp}
+              following={activeTab.autoScroll}
+              ended={Boolean(activeTab.isPrevious || activeTab.isTerminated)}
+              onStopFollowing={toggleAutoScroll}
+              onJumpToBottom={view.jumpToEnd}
+              showTimestamps={showTimestamps}
+              onToggleTimestamps={() => setShowTimestamps(!showTimestamps)}
+              wrapLines={wrapLines}
+              onToggleWrapLines={() => setWrapLines(!wrapLines)}
+              showPrefixes={activeTab.showPrefixes}
+              onTogglePrefixes={togglePrefixes}
+              visibleLineCount={view.visibleLines.length}
+              onExportLogs={view.exportLogs}
+              onCopyLogs={view.copyLogs}
+              onClearLogs={handleClearActiveTabLogs}
+              onPopout={handlePopoutWindow}
+            />
+          </div>
+        )}
+      </div>
 
-          {/* Filter, Time Range, Follow & More menus */}
-          <LogToolbarExtras
-            {...presetTarget}
-            ruleCount={activeTab.filterRules.length + activeTab.highlightRules.length}
-            activePresetName={activeTab.activePresetName}
-            onOpenFilterModal={() => setFilterModalOpen(true)}
-            timeRange={activeTab.timeRange}
-            onSelectTimeRange={handleSelectTimeRange}
-            disableTimeRange={Boolean(activeTab.isPrevious)}
-            onJumpToTimestamp={view.jumpToTimestamp}
-            following={activeTab.autoScroll}
-            ended={Boolean(activeTab.isPrevious || activeTab.isTerminated)}
-            onStopFollowing={toggleAutoScroll}
-            onJumpToBottom={view.jumpToEnd}
-            showTimestamps={showTimestamps}
-            onToggleTimestamps={() => setShowTimestamps(!showTimestamps)}
-            wrapLines={wrapLines}
-            onToggleWrapLines={() => setWrapLines(!wrapLines)}
-            showPrefixes={activeTab.showPrefixes}
-            onTogglePrefixes={togglePrefixes}
-            visibleLineCount={view.visibleLines.length}
-            onExportLogs={view.exportLogs}
-            onCopyLogs={view.copyLogs}
-            onClearLogs={handleClearActiveTabLogs}
-            onPopout={handlePopoutWindow}
-          />
-        </div>
-      )}
-    </div>
-
-      {/* 3. Exec Terminal Sessions (Kept alive in DOM across tab switches) */}
+      {/* 3. Shells, kept in the document while another tab is open */}
       {tabs
         .filter((t) => t.kind === "Exec")
         .map((t) => (
@@ -1458,32 +1390,21 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           </div>
         ))}
 
-      {/* 3. Terminal Multiplexed Output Area (Log tabs) */}
-      {activeTab.kind !== "Exec" && (
+      {!isExec && (
         <LogOutput
           key={activeTab.id}
           view={view}
           errorMessage={activeTab.errorMessage}
           target={`${activeTab.namespace}/${activeTab.targetName}`}
-          waitingText={`Connecting to log stream session for ${activeTab.title}...`}
+          waitingText={isLive ? "Waiting for new lines…" : `Connecting to ${activeTab.title}…`}
           onAdjustFilters={() => setFilterModalOpen(true)}
           errorAction={
             (activeTab.isPrevious ||
               /previous terminated container .* not found/i.test(activeTab.errorMessage || "")) && (
-              <div className="pt-2 border-t border-rose-900/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                <div className="text-amber-300/90 text-[11px] flex items-center space-x-1.5 font-sans">
-                  <History className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-                  <span>
-                    This container has not restarted yet, so no previous execution history is available.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSwitchToLiveLogs}
-                  className="px-3 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-sans text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-sm shadow-cyan-950/50 cursor-pointer flex-shrink-0"
-                >
-                  <Radio className="w-3.5 h-3.5" />
-                  <span>Switch to Live Logs</span>
+              <div className="flex items-center justify-between gap-3">
+                <span>This container has not restarted yet, so it has no previous logs.</span>
+                <button type="button" onClick={handleSwitchToLiveLogs} className="btn btn-primary">
+                  View live logs
                 </button>
               </div>
             )
@@ -1491,54 +1412,26 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         />
       )}
 
-      {/* 4. Drawer Footer Status Bar */}
-      <div className="px-4 py-1.5 bg-slate-900 border-t border-slate-800 text-[10px] text-slate-400 flex items-center justify-between flex-shrink-0">
-        <div className="flex items-center space-x-3">
-          {activeTab.kind === "Exec" ? (
-            <div>
-              <span className="text-slate-400 font-mono">
-                Pod: <strong className="text-slate-200">{activeTab.targetName}</strong>
-              </span>
-              <span className="text-slate-500 mx-2">•</span>
-              <span className="text-slate-400 font-mono">
-                Container: <strong className="text-cyan-300">{activeTab.containerName || "default"}</strong>
-              </span>
-            </div>
-          ) : (
-            <LogCounts view={view} />
-          )}
-        </div>
-
-        <div className="flex items-center space-x-3">
-          {activeTab.kind === "Exec" ? (
-            <span className="text-slate-400">
-              Press <kbd className="px-1 py-0.2 rounded bg-slate-800 text-slate-300 font-mono text-[9px]">Ctrl+D</kbd> or type <code className="text-cyan-300 font-mono">exit</code> to disconnect
-            </span>
-          ) : (
-            <>
-              <span>
-                Target: <span className="text-slate-300 font-mono">{activeTab.targetName}</span>
-              </span>
-              <span>
-                Namespace: <span className="text-cyan-400 font-mono">{activeTab.namespace}</span>
-              </span>
-              <span className="text-slate-500">
-                Tabs: <span className="text-slate-300 font-mono">{tabs.length}</span>
-              </span>
-            </>
-          )}
-        </div>
+      <div className="px-3 h-7 bg-slate-900 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between flex-shrink-0">
+        {isExec ? (
+          <span>
+            <kbd className="kbd">Ctrl+D</kbd> ends the shell. <kbd className="kbd">Shift+F6</kbd> moves the focus out of it.
+          </span>
+        ) : (
+          <LogCounts view={view} />
+        )}
+        <span>Namespace: {activeTab.namespace}</span>
       </div>
 
-      {/* Log Filter, Highlight & Preset Engine Modal */}
-      <LogFilterModal
-        {...presetTarget}
-        {...logRuleHandlers((change) => updateActiveTab((t) => ({ ...t, ...change(t) })))}
-        isOpen={filterModalOpen}
-        onClose={() => setFilterModalOpen(false)}
-        rules={activeTab.filterRules}
-        highlightRules={activeTab.highlightRules}
-      />
-    </div>
+      {filterModalOpen && (
+        <LogFilterModal
+          {...presetTarget}
+          {...logRuleHandlers((change) => updateActiveTab((t) => ({ ...t, ...change(t) })))}
+          onClose={() => setFilterModalOpen(false)}
+          rules={activeTab.filterRules}
+          highlightRules={activeTab.highlightRules}
+        />
+      )}
+    </section>
   );
 };

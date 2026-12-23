@@ -52,12 +52,12 @@ it("ends a combined tab only when its last pod is gone", async () => {
   await act(async () => end["web-1"]());
   await act(async () => deletePod("web-1"));
   expect(screen.getByText(/Pod "web-1" terminated/)).toBeTruthy();
-  expect(screen.queryByText("TERMINATED")).toBeNull();
+  expect(screen.queryByText("Terminated")).toBeNull();
   expect(kubeApi.stopLogStream).not.toHaveBeenCalledWith("stream-web-2");
 
   await act(async () => deletePod("web-2"));
   expect(screen.getByText(/Pod "web-2" terminated/)).toBeTruthy();
-  expect(screen.getByText("TERMINATED")).toBeTruthy();
+  expect(screen.getByText("Terminated")).toBeTruthy();
 });
 
 it("stops a stream that connects after its drawer closed", async () => {

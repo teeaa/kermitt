@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { AlertTriangle, Braces, Check, ChevronUp, Copy } from "lucide-react";
+import { Braces, Check, Copy, TriangleAlert } from "lucide-react";
 import {
   ExtractedJsonPayload,
   LogLevel,
@@ -36,7 +36,7 @@ export const getDeterministicColor = (name: string): string => {
 };
 
 export const formatErrorMessage = (rawError?: string): string => {
-  if (!rawError) return "An unexpected error occurred while opening the log stream.";
+  if (!rawError) return "An unexpected error occurred while opening the logs.";
   let cleaned = rawError;
   cleaned = cleaned.replace(/^failed to open log stream:\s*/i, "");
   cleaned = cleaned.replace(/^failed to open log stream for pod [^:]+:\s*/i, "");
@@ -278,9 +278,9 @@ function renderLogLineContent(
       <span className="inline-flex items-center gap-1.5 flex-wrap">
         {jsonPayload.prefix &&
           renderSearchHighlighted(jsonPayload.prefix, prefixColor, q, tracker, compiledHighlights)}
-        <span className="text-cyan-400/80 italic font-mono text-[11px]">
+        <span className="text-slate-400">
           {jsonPayload.jsonStr.length > 80
-            ? `${jsonPayload.jsonStr.slice(0, 80)}...`
+            ? `${jsonPayload.jsonStr.slice(0, 80)}…`
             : jsonPayload.jsonStr}
         </span>
         {jsonPayload.suffix &&
@@ -349,14 +349,11 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
 
     if (entry.isSystemBanner) {
       return (
-        <div className="my-2 px-3 py-2.5 rounded-md bg-amber-500/10 border border-amber-500/30 text-amber-300 font-mono text-xs shadow-xs select-text leading-relaxed">
-          <div className="text-amber-400 font-semibold mb-0.5 flex items-center space-x-1.5">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-            <span>[SYSTEM] Pod "{entry.podName}" terminated / deleted from cluster.</span>
-          </div>
-          <div className="text-amber-300/80 text-[11px]">
-            Log stream disconnected at {entry.timestamp || new Date().toISOString()}.
-          </div>
+        <div className="my-2 px-3 py-2 rounded-md bg-amber-950 text-amber-300 font-sans text-xs flex items-start gap-2">
+          <TriangleAlert className="w-4 h-4 mt-px flex-shrink-0" aria-hidden />
+          <span>
+            Pod "{entry.podName}" terminated, so its logs end here ({entry.timestamp || new Date().toISOString()})
+          </span>
         </div>
       );
     }
@@ -367,7 +364,7 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
 
     return (
       <div
-        className={`flex flex-col px-1.5 py-0.5 rounded transition-colors border-l-2 ${
+        className={`flex flex-col px-1.5 py-0.5 rounded border-l-2 ${
           isJumpTarget
             ? "bg-cyan-500/20 ring-1 ring-cyan-400/70 border-cyan-400"
             : level === "ERROR"
@@ -399,7 +396,7 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
           {/* Timestamps */}
           {showTimestamps && entry.timestamp && (
             <span
-              className="text-zinc-500 select-none mr-3 flex-shrink-0"
+              className="text-slate-500 select-none mr-3 flex-shrink-0"
               style={{
                 fontFamily: "var(--log-font-family, ui-monospace, monospace)",
                 fontSize: "calc(var(--log-font-size, 12px) - 1px)",
@@ -417,15 +414,16 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
                 e.stopPropagation();
                 onToggleExpand(entry.id);
               }}
-              title={isExpanded ? "Collapse JSON payload" : "Pretty-print JSON payload"}
-              className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[10px] font-mono select-none flex-shrink-0 mr-1.5 transition-colors cursor-pointer border ${
+              aria-expanded={isExpanded}
+              aria-label="Formatted JSON"
+              title={isExpanded ? "Hide formatted JSON" : "Show formatted JSON"}
+              className={`h-5 w-6 inline-flex items-center justify-center rounded flex-shrink-0 mr-1.5 cursor-pointer border ${
                 isExpanded
-                  ? "bg-cyan-950 text-cyan-300 border-cyan-700 shadow-xs"
-                  : "bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-cyan-300 border-slate-700/80"
+                  ? "bg-cyan-950 text-cyan-300 border-cyan-700"
+                  : "text-slate-400 hover:text-cyan-300 border-slate-700"
               }`}
             >
-              <Braces className="w-2.5 h-2.5" />
-              <span>{isExpanded ? "collapse" : "{}"}</span>
+              <Braces className="w-3 h-3" />
             </button>
           )}
 
@@ -445,57 +443,19 @@ export const LogLineItem: React.FC<LogLineItemProps> = React.memo(
 
         {/* Expanded Formatted JSON View */}
         {jsonPayload && isExpanded && (
-          <div className="mt-1.5 mb-1 ml-4 p-2 rounded bg-slate-950/90 border border-slate-800/90 font-mono text-xs select-text shadow-lg">
-            <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-slate-800/80 text-[10px] text-slate-400">
-              <div className="flex items-center space-x-1.5 font-medium text-slate-300">
-                <Braces className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Formatted JSON</span>
-                <span className="text-slate-500">
-                  (
-                  {typeof jsonPayload.parsed === "object" && jsonPayload.parsed
-                    ? Object.keys(jsonPayload.parsed).length
-                    : 0}{" "}
-                  fields)
-                </span>
-              </div>
-              <div className="flex items-center space-x-1.5">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCopyJson(entry.id, JSON.stringify(jsonPayload.parsed, null, 2));
-                  }}
-                  title="Copy JSON to clipboard"
-                  className="flex items-center space-x-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                >
-                  {isJsonCopied ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      <span className="text-emerald-300 font-medium">Copied!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      <span>Copy JSON</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleExpand(entry.id);
-                  }}
-                  title="Collapse formatted view"
-                  className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-                >
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Indentation guide and formatted syntax highlighted code */}
-            <div className="pl-3 border-l-2 border-cyan-500/30 overflow-x-auto space-y-0.5 font-mono text-xs leading-relaxed">
+          <div className="relative mt-1 mb-1 ml-4 p-2 rounded-md bg-slate-950 border border-slate-700 select-text">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCopyJson(entry.id, JSON.stringify(jsonPayload.parsed, null, 2));
+              }}
+              className="btn btn-sm font-sans absolute right-2 top-2"
+            >
+              {isJsonCopied ? <Check className="text-emerald-400" /> : <Copy />}
+              {isJsonCopied ? "Copied" : "Copy JSON"}
+            </button>
+            <div className="overflow-x-auto leading-relaxed">
               {renderFormattedJsonCode(
                 jsonPayload.parsed,
                 searchQuery,

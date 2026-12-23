@@ -7,8 +7,6 @@ export interface DensityClasses {
   cellPadding: string;
   headerPadding: string;
   textSize: string;
-  iconSize: string;
-  badgePadding: string;
 }
 
 interface TableDensityContextValue {
@@ -42,20 +40,16 @@ export const TableDensityProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const densityClasses: DensityClasses =
     density === "compact"
       ? {
-          rowHeight: "h-8",
-          cellPadding: "py-1 px-2.5",
-          headerPadding: "py-1.5 px-2.5",
-          textSize: "text-[11px]",
-          iconSize: "w-3.5 h-3.5",
-          badgePadding: "px-1.5 py-0.2",
+          rowHeight: "h-7",
+          cellPadding: "px-2.5",
+          headerPadding: "h-7 px-2.5",
+          textSize: "text-[12px]",
         }
       : {
-          rowHeight: "h-11",
-          cellPadding: "py-2.5 px-3.5",
-          headerPadding: "py-2.5 px-3.5",
+          rowHeight: "h-10",
+          cellPadding: "px-4",
+          headerPadding: "h-8 px-4",
           textSize: "text-xs",
-          iconSize: "w-4 h-4",
-          badgePadding: "px-2 py-0.5",
         };
 
   return (
@@ -72,12 +66,10 @@ export const useTableDensity = (): TableDensityContextValue => {
       density: "comfortable",
       setDensity: () => {},
       densityClasses: {
-        rowHeight: "h-11",
-        cellPadding: "py-2.5 px-3.5",
-        headerPadding: "py-2.5 px-3.5",
+        rowHeight: "h-10",
+        cellPadding: "px-4",
+        headerPadding: "h-8 px-4",
         textSize: "text-xs",
-        iconSize: "w-4 h-4",
-        badgePadding: "px-2 py-0.5",
       },
     };
   }

@@ -1,30 +1,42 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode, useState } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
-import { PodTable } from "./PodTable";
+import { PodStatusFilter, PodTable } from "./PodTable";
 
 const writeText = vi.fn();
 const onToast = vi.fn();
+const onViewCombinedLogs = vi.fn();
 
-const copyImage = () => {
-  const pod = { name: "api-0", namespace: "ns", status: "Running", containers: [] };
-  render(
+/** The table with the filters that App keeps for it */
+const Table = ({ pods, search = "" }: { pods: object[]; search?: string }) => {
+  const [searchTerm, setSearchTerm] = useState(search);
+  const [statusFilter, setStatusFilter] = useState<PodStatusFilter>("ALL");
+  return (
     <PodTable
-      pods={[pod as unknown as ipc.PodSummary]}
+      pods={pods as ipc.PodSummary[]}
       selectedPod={null}
       onSelectPod={() => {}}
-      loading={false}
       onRefresh={() => {}}
       activeNamespace="ns"
       onToast={onToast}
+      searchTerm={searchTerm}
+      onSearchTermChange={setSearchTerm}
+      statusFilter={statusFilter}
+      onStatusFilterChange={setStatusFilter}
+      onViewCombinedLogs={onViewCombinedLogs}
     />
   );
-  fireEvent.contextMenu(screen.getByText("api-0"));
-  fireEvent.click(screen.getByText("Copy Container Image"));
 };
 
-describe("Copy Container Image", () => {
+const copyImage = () => {
+  render(<Table pods={[{ name: "api-0", namespace: "ns", status: "Running", containers: [] }]} />);
+  fireEvent.contextMenu(screen.getByText("api-0"));
+  fireEvent.click(screen.getByText("Copy container image"));
+};
+
+describe("Copy container image", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     writeText.mockReset();
@@ -52,51 +64,29 @@ describe("Copy Container Image", () => {
   });
 });
 
-describe("status filter", () => {
-  const pods = ["Running", "Pending"].map((status) => ({
-    name: `pod-${status}`,
-    namespace: "ns",
-    status,
-    containers: [],
-  })) as unknown as ipc.PodSummary[];
-  const renderTable = (searchTerm?: string) =>
-    render(
-      <PodTable
-        pods={pods}
-        selectedPod={null}
-        onSelectPod={() => {}}
-        activeNamespace="ns"
-        searchTerm={searchTerm}
-      />
-    );
+const showStatus = (name: string) => fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }));
 
-  it("shows running pods by default and the rest when All is chosen", () => {
-    renderTable("");
+describe("status filter", () => {
+  it("shows all but completed pods until a status is chosen", () => {
+    render(<Table pods={["Running", "Error", "Completed"].map((status) => ({ name: `pod-${status}`, namespace: "ns", status }))} />);
     expect(screen.getByText("pod-Running")).toBeTruthy();
-    expect(screen.queryByText("pod-Pending")).toBeNull();
-    fireEvent.change(screen.getByLabelText("Filter pods by status"), { target: { value: "ALL" } });
-    expect(screen.getByText("pod-Pending")).toBeTruthy();
+    expect(screen.getByText("pod-Error")).toBeTruthy();
+    expect(screen.queryByText("pod-Completed")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Include completed"));
+    expect(screen.getByText("pod-Completed")).toBeTruthy();
+    showStatus("Running");
+    expect(screen.queryByText("pod-Error")).toBeNull();
   });
 
-  it("starts on All when opened with a search", () => {
-    renderTable("pod");
-    expect(screen.getByText("pod-Pending")).toBeTruthy();
+  it("offers a way out when the search finds nothing", () => {
+    render(<Table pods={[{ name: "web-0", namespace: "ns", status: "Running" }]} search="api*" />);
+    fireEvent.click(screen.getAllByRole("button", { name: "Clear search" })[1]);
+    expect(screen.getByText("web-0")).toBeTruthy();
   });
 });
 
 describe("rows", () => {
-  const renderPods = (pods: object[]) =>
-    render(
-      <PodTable
-        pods={pods as ipc.PodSummary[]}
-        selectedPod={null}
-        onSelectPod={() => {}}
-        activeNamespace="all"
-        searchTerm=""
-      />
-    );
-  const showStatus = (value: string) =>
-    fireEvent.change(screen.getByLabelText("Filter pods by status"), { target: { value } });
+  const renderPods = (pods: object[]) => render(<Table pods={pods} />);
 
   it("lists every failing status as an issue, but not a pod that only restarted once", () => {
     const statuses = ["Error", "ImagePullBackOff", "Init:CrashLoopBackOff", "Pending", "Completed", "Terminating"];
@@ -104,18 +94,35 @@ describe("rows", () => {
       ...statuses.map((status) => ({ name: `pod-${status}`, namespace: "ns", status, restartCount: 0 })),
       { name: "restarted", namespace: "ns", status: "Running", restartCount: 3 },
     ]);
-    showStatus("ISSUES");
-    const names = screen.getAllByTitle(/^(pod-|restarted)/).map((el) => el.textContent);
+    showStatus("Issues");
+    const names = screen.getAllByText(/^(pod-|restarted)/).map((el) => el.textContent);
     expect(names).toEqual(["pod-Error", "pod-ImagePullBackOff", "pod-Init:CrashLoopBackOff"]);
-    expect(screen.getByText("Issues (3)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Issues 3" })).toBeTruthy();
   });
 
   it("selects only the clicked one of two pods with the same name", () => {
     renderPods(["blue", "green"].map((namespace) => ({ name: "web-0", namespace, status: "Running" })));
     const [blue, green] = screen.getAllByText("web-0").map((el) => el.closest("tr")!);
     fireEvent.click(green);
-    expect(green.className).toContain("bg-cyan-950/50");
-    expect(blue.className).not.toContain("bg-cyan-950/50");
+    expect(green.getAttribute("aria-selected")).toBe("true");
+    expect(blue.getAttribute("aria-selected")).toBe("false");
+  });
+
+  it("selects several pods with the space bar for their combined logs", () => {
+    renderPods(["a", "b", "c"].map((name) => ({ name, namespace: "ns", status: "Running" })));
+    ["a", "c"].forEach((name) => fireEvent.keyDown(screen.getByText(name).closest("tr")!, { key: " " }));
+    fireEvent.click(screen.getByRole("button", { name: "View combined logs (2)" }));
+    expect(onViewCombinedLogs.mock.calls[0][0].map((pod: ipc.PodSummary) => pod.name)).toEqual(["a", "c"]);
+  });
+
+  it("moves one row at a time with the arrow keys", () => {
+    const pods = ["a", "b", "c", "d"].map((name) => ({ name, namespace: "ns", status: "Running" }));
+    // jsdom has none
+    Element.prototype.scrollIntoView = vi.fn();
+    render(<Table pods={pods} />, { wrapper: StrictMode });
+    act(() => screen.getByText("a").closest("tr")!.focus());
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(screen.getByText("b").closest("tr"));
   });
 
   it("draws only a part of a long list", () => {

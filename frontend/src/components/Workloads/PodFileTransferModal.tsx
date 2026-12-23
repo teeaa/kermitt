@@ -1,22 +1,10 @@
 import React, { useState, useEffect, useCallback } from "react";
-import {
-  X,
-  Upload,
-  Download,
-  FolderSync,
-  Folder,
-  File as FileIcon,
-  FolderOpen,
-  RefreshCw,
-  ArrowUp,
-  CheckCircle2,
-  AlertCircle,
-  Box,
-  Loader2,
-} from "lucide-react";
+import { ArrowUp, Check, File as FileIcon, Folder, FolderOpen, Loader2, RotateCw, TriangleAlert } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
 import { HistoryInput } from "../Common/HistoryInput";
+import { Modal } from "../Common/Modal";
+import { SegmentedFilter } from "../Common/ViewToolbar";
 
 export interface PodFileTransferTarget {
   namespace: string;
@@ -26,8 +14,7 @@ export interface PodFileTransferTarget {
 }
 
 interface PodFileTransferModalProps {
-  isOpen: boolean;
-  target: PodFileTransferTarget | null;
+  target: PodFileTransferTarget;
   onClose: () => void;
   onToast?: (msg: string) => void;
 }
@@ -39,7 +26,6 @@ interface TransferRecord {
   localPath: string;
   bytes: number;
   filesCount: number;
-  durationMs: number;
 }
 
 function formatBytes(bytes: number): string {
@@ -53,7 +39,6 @@ function formatBytes(bytes: number): string {
 const QUICK_REMOTE_DIRS = ["/tmp", "/var/log", "/app", "/etc", "/"];
 
 export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
-  isOpen,
   target,
   onClose,
   onToast,
@@ -77,13 +62,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
   const [transferError, setTransferError] = useState<string | null>(null);
   const [recentTransfers, setRecentTransfers] = useState<TransferRecord[]>([]);
 
-  // Reset modal state when opened for a target
   useEffect(() => {
-    if (!isOpen || !target) return;
-    setTransferError(null);
-    setBrowseError(null);
-    setLocalPath("");
-
     const initialContainers = target.containers && target.containers.length > 0 ? target.containers : [];
     setContainers(initialContainers);
     setSelectedContainer(target.containerName || initialContainers[0] || "");
@@ -98,23 +77,10 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
         })
         .catch(() => {});
     }
-  }, [isOpen, target]);
-
-  // Escape key closes modal when not transferring
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isTransferring) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [isOpen, isTransferring, onClose]);
+  }, [target]);
 
   const loadDirectory = useCallback(
     async (dir: string) => {
-      if (!target) return;
       const cleanDir = dir.trim() || "/";
       setBrowseLoading(true);
       setBrowseError(null);
@@ -155,7 +121,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
     try {
       if (direction === "upload") {
         const picked = await kubeApi.pickLocalFile(
-          allowUploadDir ? "Select File or Directory to Upload" : "Select File to Upload",
+          allowUploadDir ? "Choose a file or folder to upload" : "Choose a file to upload",
           allowUploadDir
         );
         if (picked) {
@@ -169,7 +135,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
       } else {
         const remoteBase =
           remotePath.replace(/\/+$/, "").split("/").pop() || "downloaded-file";
-        const picked = await kubeApi.pickSaveFile("Save Downloaded File As", remoteBase);
+        const picked = await kubeApi.pickSaveFile("Save the download as", remoteBase);
         if (picked) {
           setLocalPath(picked);
         }
@@ -181,18 +147,17 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
 
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!target) return;
     const cleanRemote = remotePath.trim();
     const cleanLocal = localPath.trim();
     if (!cleanRemote) {
-      setTransferError("Please specify a remote path inside the container.");
+      setTransferError("Enter a path in the container.");
       return;
     }
     if (!cleanLocal) {
       setTransferError(
         direction === "upload"
-          ? "Please choose a local file or directory to upload."
-          : "Please choose a local destination path to save the download."
+          ? "Choose a file or folder on this computer."
+          : "Choose where to save the download."
       );
       return;
     }
@@ -225,7 +190,6 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
         localPath: result.localPath || cleanLocal,
         bytes: result.bytesTransferred || 0,
         filesCount: result.filesCount,
-        durationMs: result.durationMs || 0,
       };
       setRecentTransfers((prev) => [rec, ...prev].slice(0, 6));
 
@@ -246,365 +210,220 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
     }
   };
 
-  if (!isOpen || !target) return null;
-
-  const parentDir =
-    browseDir === "/"
-      ? "/"
-      : browseDir.slice(0, browseDir.lastIndexOf("/")) || "/";
+  const isUpload = direction === "upload";
+  const parentDir = browseDir.slice(0, browseDir.lastIndexOf("/")) || "/";
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-      onClick={() => !isTransferring && onClose()}
-    >
-      <div
-        className="bg-slate-900 border border-slate-700 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[88vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
-          <div className="flex items-center space-x-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-sky-500/20 text-sky-400 border border-sky-500/30 flex items-center justify-center flex-shrink-0">
-              <FolderSync className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-slate-100">
-                Copy / Download Files (kubectl cp)
-              </h2>
-              <p className="text-[11px] text-slate-400 font-mono truncate">
-                {target.namespace}/{target.podName}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={isTransferring}
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-200 p-1 rounded-md transition-colors cursor-pointer disabled:opacity-40"
-          >
-            <X className="w-4 h-4" />
+    <Modal
+      title="Copy files"
+      subtitle={`Pod ${target.podName} in ${target.namespace}`}
+      onClose={onClose}
+      locked={isTransferring}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={isTransferring} className="btn">
+            Close
           </button>
+          <button
+            type="submit"
+            form="file-transfer"
+            disabled={isTransferring || !remotePath.trim() || !localPath.trim()}
+            aria-busy={isTransferring}
+            className="btn btn-primary"
+          >
+            {isTransferring && <Loader2 className="animate-spin" />}
+            {isUpload ? "Upload" : "Download"}
+          </button>
+        </>
+      }
+    >
+      <form id="file-transfer" onSubmit={handleTransfer} className="space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <SegmentedFilter
+            label="Direction"
+            options={[
+              { value: "download", label: "Download from pod" },
+              { value: "upload", label: "Upload to pod" },
+            ]}
+            value={direction}
+            onChange={(next) => {
+              setDirection(next);
+              setTransferError(null);
+            }}
+          />
+          {containers.length > 1 && (
+            <label className="flex items-center gap-2">
+              Container
+              <select value={selectedContainer} onChange={(e) => setSelectedContainer(e.target.value)} className="field !w-52">
+                {containers.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
 
-        {/* Body */}
-        <form onSubmit={handleTransfer} className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
-          {/* Direction & Container Row */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            {/* Direction Switcher */}
-            <div className="flex rounded-lg p-0.5 bg-slate-950 border border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setDirection("download");
-                  setTransferError(null);
-                }}
-                className={`px-3 py-1.5 rounded-md font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                  direction === "download"
-                    ? "bg-sky-950 text-sky-200 border border-sky-700/80 shadow-xs"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <Download className="w-3.5 h-3.5 text-sky-400" />
-                <span>Download from Pod</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDirection("upload");
-                  setTransferError(null);
-                }}
-                className={`px-3 py-1.5 rounded-md font-medium flex items-center space-x-1.5 transition-colors cursor-pointer ${
-                  direction === "upload"
-                    ? "bg-emerald-950 text-emerald-200 border border-emerald-700/80 shadow-xs"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <Upload className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Copy to Pod</span>
-              </button>
-            </div>
-
-            {/* Container Selector */}
-            {containers.length > 0 && (
-              <div className="flex items-center space-x-2">
-                <Box className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
-                <select
-                  value={selectedContainer}
-                  onChange={(e) => setSelectedContainer(e.target.value)}
-                  className="bg-slate-950 border border-slate-700 rounded-md px-2.5 py-1.5 text-xs font-mono text-cyan-300 focus:outline-none focus:border-cyan-500 cursor-pointer"
-                >
-                  {containers.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          {/* Container Remote Path */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="font-semibold text-slate-200">
-                {direction === "download"
-                  ? "Container Source Path (file or directory)"
-                  : "Container Destination Path"}
-              </label>
-              <button
-                type="button"
-                onClick={handleToggleBrowser}
-                className={`text-[11px] px-2 py-0.5 rounded border flex items-center space-x-1 transition-colors cursor-pointer ${
-                  browserOpen
-                    ? "bg-cyan-950/70 border-cyan-700 text-cyan-300"
-                    : "bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700"
-                }`}
-              >
-                <FolderOpen className="w-3 h-3" />
-                <span>{browserOpen ? "Hide Container Browser" : "Browse Container"}</span>
-              </button>
-            </div>
-
+        <div className="space-y-2">
+          <label htmlFor="remote-path" className="block font-medium">
+            {isUpload ? "Copy to, in the container" : "File or folder in the container"}
+          </label>
+          <div className="flex gap-2">
             <HistoryInput
+              id="remote-path"
               historyKey="cp-remote-path"
               value={remotePath}
               onChange={setRemotePath}
-              placeholder={
-                direction === "download"
-                  ? "/tmp/heapdump.hprof or /var/log/app.log"
-                  : "/tmp/ or /etc/app/config.yaml"
-              }
-              className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-md px-3 py-1.5 text-xs font-mono text-slate-100 placeholder-slate-500 focus:outline-none"
+              placeholder={isUpload ? "/tmp/" : "/var/log/app.log"}
+              containerClassName="flex-1 min-w-0"
+              className="field font-mono"
             />
-
-            {/* Quick directory chips */}
-            <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
-              <span className="text-[10px] text-slate-500">Quick paths:</span>
-              {QUICK_REMOTE_DIRS.map((dir) => (
-                <button
-                  key={dir}
-                  type="button"
-                  onClick={() => {
-                    setRemotePath(dir === "/" ? "/" : `${dir}/`);
-                    if (browserOpen) loadDirectory(dir);
-                  }}
-                  className="px-1.5 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[10px] font-mono text-slate-300 cursor-pointer"
-                >
-                  {dir}
-                </button>
-              ))}
-            </div>
+            <button type="button" onClick={handleToggleBrowser} aria-expanded={browserOpen} className="btn">
+              <FolderOpen />
+              {browserOpen ? "Hide files" : "Browse"}
+            </button>
+          </div>
+          <div role="group" aria-label="Common folders" className="flex flex-wrap gap-1">
+            {QUICK_REMOTE_DIRS.map((dir) => (
+              <button
+                key={dir}
+                type="button"
+                onClick={() => {
+                  setRemotePath(dir === "/" ? "/" : `${dir}/`);
+                  if (browserOpen) loadDirectory(dir);
+                }}
+                className="btn btn-sm font-mono !font-normal"
+              >
+                {dir}
+              </button>
+            ))}
           </div>
 
-          {/* Optional Container File Browser */}
           {browserOpen && (
-            <div className="bg-slate-950 border border-slate-800 rounded-lg overflow-hidden">
-              <div className="px-3 py-1.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2">
-                <div className="flex items-center space-x-1.5 min-w-0 font-mono text-[11px] text-cyan-300">
-                  <button
-                    type="button"
-                    disabled={browseDir === "/" || browseLoading}
-                    onClick={() => loadDirectory(parentDir)}
-                    title="Go up one directory"
-                    className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
-                  >
-                    <ArrowUp className="w-3 h-3" />
-                  </button>
-                  <span className="truncate">{browseDir}</span>
-                </div>
+            <div className="border border-slate-700 rounded-lg overflow-hidden">
+              <div className="px-1 h-9 flex items-center gap-1 border-b border-slate-800">
+                <button
+                  type="button"
+                  disabled={browseDir === "/" || browseLoading}
+                  onClick={() => loadDirectory(parentDir)}
+                  aria-label="Parent folder"
+                  title="Parent folder"
+                  className="icon-btn icon-btn-sm"
+                >
+                  <ArrowUp />
+                </button>
+                <span className="flex-1 truncate font-mono text-slate-100">{browseDir}</span>
                 <button
                   type="button"
                   onClick={() => loadDirectory(browseDir)}
                   disabled={browseLoading}
-                  title="Refresh directory listing"
-                  className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+                  aria-label="Refresh files"
+                  title="Refresh files"
+                  className="icon-btn icon-btn-sm"
                 >
-                  <RefreshCw className={`w-3 h-3 ${browseLoading ? "animate-spin text-cyan-400" : ""}`} />
+                  <RotateCw className={browseLoading ? "animate-spin" : ""} />
                 </button>
               </div>
 
               {browseError ? (
-                <div className="p-3 text-[11px] text-rose-400 font-mono break-words">
-                  {browseError}
-                </div>
-              ) : browseLoading && browseEntries.length === 0 ? (
-                <div className="p-4 text-center text-slate-500 text-[11px]">
-                  Listing {browseDir}...
-                </div>
+                <p role="alert" className="p-3 text-rose-400 break-words select-text">
+                  Could not list {browseDir}: {browseError}
+                </p>
               ) : browseEntries.length === 0 ? (
-                <div className="p-4 text-center text-slate-500 text-[11px]">
-                  Directory is empty.
-                </div>
+                <p role="status" className="p-4 text-center text-slate-400">
+                  {browseLoading ? "Loading files…" : "This folder is empty"}
+                </p>
               ) : (
-                <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/50 font-mono text-[11px]">
+                <ul className="max-h-48 overflow-y-auto divide-y divide-slate-800">
                   {browseEntries.map((entry) => (
-                    <button
-                      key={entry.path}
-                      type="button"
-                      onClick={() => {
-                        if (entry.isDir) {
-                          setRemotePath(entry.path.endsWith("/") ? entry.path : `${entry.path}/`);
-                          loadDirectory(entry.path);
-                        } else {
-                          setRemotePath(entry.path);
-                        }
-                      }}
-                      className="w-full px-3 py-1.5 text-left hover:bg-slate-900 flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center space-x-2 min-w-0">
+                    <li key={entry.path}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (entry.isDir) {
+                            setRemotePath(entry.path.endsWith("/") ? entry.path : `${entry.path}/`);
+                            loadDirectory(entry.path);
+                          } else {
+                            setRemotePath(entry.path);
+                          }
+                        }}
+                        className="w-full h-8 px-3 text-left hover:bg-slate-800 flex items-center gap-2 cursor-pointer focus-visible:-outline-offset-2"
+                      >
                         {entry.isDir ? (
-                          <Folder className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                          <Folder className="w-4 h-4 text-cyan-400 flex-shrink-0" aria-label="Folder" />
                         ) : (
-                          <FileIcon className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                          <FileIcon className="w-4 h-4 text-slate-400 flex-shrink-0" aria-label="File" />
                         )}
-                        <span
-                          className={`truncate ${
-                            entry.isDir ? "text-amber-200 font-medium" : "text-slate-200"
-                          }`}
-                        >
-                          {entry.name}
-                          {entry.isDir ? "/" : ""}
-                        </span>
-                      </div>
-                      <div className="flex items-center space-x-3 text-[10px] text-slate-500 flex-shrink-0">
-                        <span>{entry.isDir ? "dir" : entry.size}</span>
-                        <span className="hidden sm:inline">{entry.modified}</span>
-                      </div>
-                    </button>
+                        <span className="flex-1 truncate font-mono text-slate-100">{entry.name}</span>
+                        {!entry.isDir && <span className="text-slate-400 tabular-nums">{entry.size}</span>}
+                        <span className="text-slate-400 tabular-nums">{entry.modified}</span>
+                      </button>
+                    </li>
                   ))}
-                </div>
+                </ul>
               )}
             </div>
           )}
+        </div>
 
-          {/* Local Path Picker */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="font-semibold text-slate-200">
-                {direction === "download"
-                  ? "Local Save Path"
-                  : "Local File / Directory to Copy"}
-              </label>
-              {direction === "upload" && (
-                <label className="flex items-center space-x-1.5 text-[11px] text-slate-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={allowUploadDir}
-                    onChange={(e) => setAllowUploadDir(e.target.checked)}
-                    className="rounded border-slate-700 bg-slate-950 text-emerald-500 cursor-pointer"
-                  />
-                  <span>Allow selecting directory</span>
-                </label>
-              )}
-            </div>
-
-            <div className="flex items-center space-x-2">
-              <div className="flex-1 min-w-0">
-                <HistoryInput
-                  historyKey="cp-local-path"
-                  value={localPath}
-                  onChange={setLocalPath}
-                  placeholder={
-                    direction === "download"
-                      ? "/Users/.../Downloads/heapdump.hprof"
-                      : "/Users/.../config.yaml"
-                  }
-                  className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-md px-3 py-1.5 text-xs font-mono text-slate-100 placeholder-slate-500 focus:outline-none"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={handlePickLocal}
-                className="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium flex items-center space-x-1.5 flex-shrink-0 transition-colors cursor-pointer"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-cyan-400" />
-                <span>{direction === "download" ? "Save As..." : "Choose..."}</span>
-              </button>
-            </div>
+        <div className="space-y-2">
+          <label htmlFor="local-path" className="block font-medium">
+            {isUpload ? "File or folder on this computer" : "Save to, on this computer"}
+          </label>
+          <div className="flex gap-2">
+            <HistoryInput
+              id="local-path"
+              historyKey="cp-local-path"
+              value={localPath}
+              onChange={setLocalPath}
+              containerClassName="flex-1 min-w-0"
+              className="field font-mono"
+            />
+            <button type="button" onClick={handlePickLocal} className="btn">
+              <FolderOpen />
+              Choose…
+            </button>
           </div>
-
-          {/* Error Banner */}
-          {transferError && (
-            <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-800 text-rose-200 flex items-start space-x-2">
-              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
-              <div className="break-words font-mono text-[11px]">{transferError}</div>
-            </div>
+          {isUpload && (
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowUploadDir}
+                onChange={(e) => setAllowUploadDir(e.target.checked)}
+                className="w-4 h-4"
+              />
+              Let me choose folders too
+            </label>
           )}
+        </div>
 
-          {/* Recent Transfers Log */}
-          {recentTransfers.length > 0 && (
-            <div className="space-y-1.5 pt-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Completed Transfers
-              </div>
-              <div className="space-y-1">
-                {recentTransfers.map((rec) => (
-                  <div
-                    key={rec.id}
-                    className="px-3 py-2 rounded-md bg-slate-950 border border-emerald-900/60 flex items-center justify-between gap-2 text-[11px]"
-                  >
-                    <div className="flex items-center space-x-2 min-w-0">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-                      <span className="font-mono text-slate-200 truncate">
-                        {rec.direction === "upload"
-                          ? `${rec.localPath} → ${rec.remotePath}`
-                          : `${rec.remotePath} → ${rec.localPath}`}
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-mono text-emerald-300 flex-shrink-0">
-                      {formatBytes(rec.bytes)} ({rec.durationMs}ms)
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Submit Actions */}
-          <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
-            <span className="text-[10px] text-slate-500">
-              Streams via Kubernetes SPDY exec (tar, with cat fallback)
-            </span>
-            <div className="flex items-center space-x-2">
-              <button
-                type="button"
-                disabled={isTransferring}
-                onClick={onClose}
-                className="px-3.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium transition-colors cursor-pointer disabled:opacity-40"
-              >
-                Close
-              </button>
-              <button
-                type="submit"
-                disabled={isTransferring || !remotePath.trim() || !localPath.trim()}
-                className={`px-4 py-1.5 rounded-md text-white font-medium flex items-center space-x-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
-                  direction === "upload"
-                    ? "bg-emerald-600 hover:bg-emerald-500"
-                    : "bg-sky-600 hover:bg-sky-500"
-                }`}
-              >
-                {isTransferring ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Transferring...</span>
-                  </>
-                ) : direction === "upload" ? (
-                  <>
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Copy to Pod</span>
-                  </>
-                ) : (
-                  <>
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download from Pod</span>
-                  </>
-                )}
-              </button>
-            </div>
+        {transferError && (
+          <div role="alert" className="p-3 rounded-lg bg-rose-950 text-rose-300 flex items-start gap-2">
+            <TriangleAlert className="w-4 h-4 flex-shrink-0 mt-px" aria-hidden />
+            <span className="break-words min-w-0 select-text">{transferError}</span>
           </div>
-        </form>
-      </div>
-    </div>
+        )}
+
+        {recentTransfers.length > 0 && (
+          <section aria-labelledby="copied-title" className="space-y-1">
+            <h3 id="copied-title" className="font-medium">
+              Copied
+            </h3>
+            <ul className="divide-y divide-slate-800">
+              {recentTransfers.map((rec) => (
+                <li key={rec.id} className="py-1.5 flex items-start gap-2">
+                  <Check className="w-4 h-4 mt-px text-emerald-400 flex-shrink-0" aria-hidden />
+                  <span className="flex-1 min-w-0 break-all">
+                    <span className="font-mono">{rec.direction === "upload" ? rec.localPath : rec.remotePath}</span>
+                    <span className="text-slate-400"> to </span>
+                    <span className="font-mono">{rec.direction === "upload" ? rec.remotePath : rec.localPath}</span>
+                  </span>
+                  <span className="text-slate-400 tabular-nums whitespace-nowrap">{formatBytes(rec.bytes)}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </form>
+    </Modal>
   );
 };

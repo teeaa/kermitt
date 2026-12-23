@@ -1,52 +1,139 @@
 <p align="center">
-  <img width="150px" alt="Kermitt" src="https://github.com/user-attachments/assets/db815a85-673c-445c-bf0b-19df898d6ba7" />
-  <h1 align="center">Kermitt</h1>
+  <img width="128" alt="" src="build/appicon.png" />
 </p>
 
-## Yet another k8s GUI tool
-
-### Screenshot
+<h1 align="center">Kermitt</h1>
 
 <p align="center">
-  <img width="720px" alt="Screenshot of Kermitt" src="https://github.com/user-attachments/assets/5bfc8ced-4f22-4673-8843-ce0a6b2c35ca" />
+  A Kubernetes desktop app for people who spend their day in pod logs.
 </p>
 
+<p align="center">
+  <a href="https://github.com/teeaa/kermitt/releases/latest">Download for macOS and Windows</a>
+</p>
 
-### What makes this special?
+![Kermitt showing the combined logs of three pods, with one failed checkout request highlighted across all of them](assets/combined-logs.png)
 
-- Stream logs from multiple pods
-<video src="https://github.com/user-attachments/assets/e02b8ae2-4368-46ad-bdd2-48048d30b290" autoplay loop muted playsinline width="100%"></video>
+In the picture, a checkout fails. The storefront, the checkout API and the payment service each logged their part of it, and all three are in one live stream with the trace ID highlighted. Kermitt is made for that kind of work.
 
-- Filter logs by excluding and including log lines
-<video src="https://github.com/user-attachments/assets/83ebd296-0773-4652-a34f-581fdc86e084" autoplay loop muted playsinline width="100%"></video>
+## Logs
 
-### Other features include
-- Pin a pod to favourites - jumps to the context and namespace the pod is in
-- Change the font and size in logs
-- Customise the status bar columns
+### Many pods, one stream
 
-## Fixing security issue on MacOS
+Select pods with <kbd>Cmd</kbd> or <kbd>Ctrl</kbd> and choose **View combined logs**, or open the logs of a whole deployment. Each pod gets its own colour, and you can mute, remove or add pods while the stream runs. One tab can follow up to 25 pods.
 
-Since the application package is not signed and signing it costs a bundle you will see this error when running the app on MacOS
+### Filters and highlights
 
-<img width="257" height="245" alt="Screenshot 2026-09-12 at 12 49 01" src="https://github.com/user-attachments/assets/81a2b975-18b2-414f-9175-509b9729f004" />
+Hide health checks, show only errors, or colour every trace ID, latency and HTTP 5xx. Rules can be plain text or regular expressions, and there are ready-made ones for the common cases. Save a set as a preset and apply it to any other log in two clicks.
 
-To fix it:
-1. Click `Done`
-2. Go to Settings / Privacy & Security
-3. Scroll down until you see `kermitt.app` and choose "Run anyway"
+<p align="center">
+  <img width="600" alt="Dialog for log highlights, with rules for trace IDs and latency" src="assets/log-highlights.png" />
+</p>
 
-## Running the `dev` version
+### Logs in their own window
 
-If you have an error or want to see the console logs the best way to accomplish this is by running the development version of Kermitt.
+Move a log to a separate window and it keeps streaming, even after you switch to another cluster in the main window. JSON lines open into a formatted view with one click.
 
-### Prerequisites
+![Separate log window with a JSON error line opened into a formatted view](assets/log-window.png)
 
-- Go 1.27 or newer  
-Download from https://go.dev/doc/install
-- Wails 3.0.0 or newer  
-Download from https://wails.io/
+You can also:
 
-### Running the dev version
+- jump to a time, such as `14:32:05` or `-5m`
+- read the logs from before a container restarted
+- copy the visible lines, or export them as `.log`, `.json` or `.txt`
 
-This is as simple as running `wails3 dev` in the repository root.
+## Clusters
+
+### You can tell when you are in production
+
+Kermitt reads the environment from the context name. In production the whole top bar turns red. Before Kermitt changes anything, it checks that the cluster on the screen is still the active one.
+
+![Red top bar in a production context, with the list of contexts open and pinned pods in the sidebar](assets/production-context.png)
+
+### Pins
+
+Pin a pod and get back to it with one click, whichever cluster and namespace you are in. Pins follow the workload and not the single pod, so they still work after a new deployment. Give each one a name, colour and emoji.
+
+### Shells and files
+
+Open a shell in a container in a tab next to your logs. To copy files, browse the container's file system instead of typing paths for `kubectl cp`.
+
+<p align="center">
+  <img width="600" alt="Dialog for copying files, with a folder of the container open" src="assets/copy-files.png" />
+</p>
+
+### Everyday work
+
+- **Workloads:** see pods, deployments, stateful sets, jobs and cron jobs. Scale or restart deployments and stateful sets, and run or suspend cron jobs.
+- **Cluster:** see nodes, services, ingresses, config maps and secrets. Secret values stay hidden until you ask for them.
+- **Details:** see the events, YAML, labels and limits of a pod. CPU and memory use needs [metrics-server](https://github.com/kubernetes-sigs/metrics-server) in the cluster.
+- **Alerts:** get a desktop notification when a pod fails, restarts or is replaced.
+- **Logins:** plugins that log in through the browser, such as AWS SSO, run one at a time and never while the computer sleeps. You won't come back to a pile of login tabs.
+
+## Themes
+
+Kermitt, Catppuccin Mocha, Tokyo Night, Nord, Dracula and a light mode. You can also change the log font, its size, the height of table rows, the columns and the buttons on each pod.
+
+![The same view in all six themes](assets/themes.png)
+
+## Install
+
+Download the latest version from [Releases](https://github.com/teeaa/kermitt/releases/latest):
+
+| System | File |
+| --- | --- |
+| macOS (Apple silicon) | `kermitt-darwin-arm64.zip` |
+| Windows (x64) | the `.exe` file |
+
+Kermitt uses your existing kubeconfig: the files in `KUBECONFIG`, or `~/.kube/config`.
+
+### First start on macOS
+
+The app is not signed with an Apple developer certificate, so macOS blocks it the first time:
+
+1. Click **Done** in the warning.
+2. Open **System Settings → Privacy & Security**.
+3. Scroll down to the message about Kermitt and click **Open Anyway**.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| <kbd>/</kbd> | Search the list |
+| <kbd>J</kbd> <kbd>K</kbd> or <kbd>↓</kbd> <kbd>↑</kbd> | Move in the list |
+| <kbd>Enter</kbd> | Open the logs of a pod |
+| <kbd>I</kbd> | Open the details of a pod |
+| <kbd>Space</kbd> | Select a pod for combined logs |
+| <kbd>Cmd/Ctrl</kbd> + <kbd>F</kbd> | Search the logs |
+| <kbd>Cmd/Ctrl</kbd> + <kbd>B</kbd> | Show or hide the sidebar |
+| <kbd>Cmd/Ctrl</kbd> + <kbd>,</kbd> | Open the settings |
+| <kbd>Cmd/Ctrl</kbd> + <kbd>L</kbd> | Open Kermitt's own log |
+
+## Build from source
+
+You need [Go](https://go.dev/doc/install) 1.27 or newer, [Node.js](https://nodejs.org/) 24 and the [Wails](https://wails.io/) 3 command line tool:
+
+```bash
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+```
+
+Run these in the root of the repository:
+
+```bash
+wails3 dev                    # run in development mode, with console logs
+wails3 build                  # build for your system into bin/
+wails3 task darwin:package    # build the macOS .app
+```
+
+If Kermitt misbehaves, development mode is the easiest way to see what is wrong.
+
+To try the logs without a real app, start some test pods that write logs. Use a cluster that is safe to experiment in:
+
+```bash
+scripts/kermitt-test-pods.sh up --context <name>
+scripts/kermitt-test-pods.sh down --context <name>
+```
+
+## License
+
+[MIT](LICENSE)

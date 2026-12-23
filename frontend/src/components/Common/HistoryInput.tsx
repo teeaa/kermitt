@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo, forwardRef } from "react";
-import { Clock, X } from "lucide-react";
+import React, { useState, useRef, useEffect, useId, useMemo, forwardRef } from "react";
+import { X } from "lucide-react";
 import { useInputHistory } from "../../hooks/useInputHistory";
 
 export interface HistoryInputProps
@@ -10,8 +10,6 @@ export interface HistoryInputProps
   onCommit?: (value: string) => void;
   maxHistoryItems?: number;
   containerClassName?: string;
-  dropdownAlign?: "left" | "right";
-  dropdownWidthClass?: string;
 }
 
 /**
@@ -27,8 +25,6 @@ export const HistoryInput = forwardRef<HTMLInputElement, HistoryInputProps>(
       onCommit,
       maxHistoryItems = 15,
       containerClassName = "",
-      dropdownAlign = "left",
-      dropdownWidthClass = "min-w-[200px] w-full",
       onKeyDown,
       onFocus,
       onBlur,
@@ -41,6 +37,7 @@ export const HistoryInput = forwardRef<HTMLInputElement, HistoryInputProps>(
     const [open, setOpen] = useState(false);
     const [highlightedIdx, setHighlightedIdx] = useState(-1);
     const wrapperRef = useRef<HTMLDivElement>(null);
+    const listId = useId();
 
     const suggestions = useMemo(() => {
       const q = value.trim().toLowerCase();
@@ -60,6 +57,8 @@ export const HistoryInput = forwardRef<HTMLInputElement, HistoryInputProps>(
       document.addEventListener("mousedown", handleOutside);
       return () => document.removeEventListener("mousedown", handleOutside);
     }, []);
+
+    const showsList = open && suggestions.length > 0;
 
     const handleSelectSuggestion = (item: string) => {
       onChange(item);
@@ -97,7 +96,9 @@ export const HistoryInput = forwardRef<HTMLInputElement, HistoryInputProps>(
         }
         setOpen(false);
         setHighlightedIdx(-1);
-      } else if (e.key === "Escape" && open) {
+      } else if (e.key === "Escape" && showsList) {
+        // Closes only the list, not the dialog around it
+        e.preventDefault();
         e.stopPropagation();
         setOpen(false);
         setHighlightedIdx(-1);
@@ -112,6 +113,10 @@ export const HistoryInput = forwardRef<HTMLInputElement, HistoryInputProps>(
         <input
           ref={forwardedRef}
           type="text"
+          role="combobox"
+          aria-expanded={showsList}
+          aria-controls={showsList ? listId : undefined}
+          aria-activedescendant={showsList && highlightedIdx >= 0 ? `${listId}-${highlightedIdx}` : undefined}
           value={value}
           onChange={(e) => {
             onChange(e.target.value);
@@ -130,6 +135,8 @@ export const HistoryInput = forwardRef<HTMLInputElement, HistoryInputProps>(
             if (value.trim().length >= 2) {
               addEntry(value);
             }
+            setOpen(false);
+            setHighlightedIdx(-1);
             onBlur?.(e);
           }}
           onKeyDown={handleKeyDownInternal}
@@ -141,46 +148,44 @@ export const HistoryInput = forwardRef<HTMLInputElement, HistoryInputProps>(
           {...rest}
         />
 
-        {open && suggestions.length > 0 && (
-          <div
-            className={`absolute top-full mt-1 z-[70] ${
-              dropdownAlign === "right" ? "right-0" : "left-0"
-            } ${dropdownWidthClass} bg-slate-900 border border-slate-700 rounded-md shadow-2xl py-1 text-xs font-mono max-h-48 overflow-y-auto`}
-          >
-            <div className="px-2 py-0.5 text-[9px] uppercase tracking-wider text-slate-500 font-sans flex items-center space-x-1 border-b border-slate-800/80 mb-0.5">
-              <Clock className="w-2.5 h-2.5" />
-              <span>Recent values</span>
-            </div>
-            {suggestions.map((item, idx) => (
-              <div
-                key={item}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  handleSelectSuggestion(item);
-                }}
-                className={`px-2 py-1 flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
-                  idx === highlightedIdx
-                    ? "bg-cyan-950 text-cyan-200"
-                    : "text-slate-300 hover:bg-slate-800 hover:text-slate-100"
-                }`}
-              >
-                <span className="truncate flex-1" title={item}>
-                  {item}
-                </span>
-                <button
-                  type="button"
+        {showsList && (
+          <div className="absolute left-0 top-full mt-1 z-[70] w-full min-w-52 bg-slate-900 border border-slate-700 rounded-lg shadow-xl p-1 text-xs">
+            <div className="px-2 py-1 text-[11px] text-slate-400">Used before</div>
+            <div id={listId} role="listbox" aria-label="Used before" className="max-h-48 overflow-y-auto">
+              {suggestions.map((item, idx) => (
+                <div
+                  key={item}
+                  id={`${listId}-${idx}`}
+                  role="option"
+                  aria-selected={idx === highlightedIdx}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    e.stopPropagation();
-                    removeEntry(item);
+                    handleSelectSuggestion(item);
                   }}
-                  title="Remove from history"
-                  className="p-0.5 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-700/60 flex-shrink-0"
+                  className={`pl-2 rounded-md flex items-center justify-between gap-1.5 cursor-pointer text-slate-200 ${
+                    idx === highlightedIdx ? "bg-slate-800" : "hover:bg-slate-800"
+                  }`}
                 >
-                  <X className="w-2.5 h-2.5" />
-                </button>
-              </div>
-            ))}
+                  <span className="truncate" title={item}>
+                    {item}
+                  </span>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      removeEntry(item);
+                    }}
+                    aria-label={`Forget ${item}`}
+                    title="Forget"
+                    className="icon-btn icon-btn-sm"
+                  >
+                    <X />
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

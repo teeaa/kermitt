@@ -2,12 +2,9 @@ export type EnvironmentType = "production" | "staging" | "dev" | "local" | "defa
 
 export interface EnvironmentInfo {
   isProd: boolean;
-  isNonProd: boolean;
   envType: EnvironmentType;
   badgeLabel: string | null;
   badgeStyle: string;
-  itemTextClass: string;
-  triggerBorderClass: string;
 }
 
 // Matches whole words only, so "latest" is not "test" and "delivery" is not "live".
@@ -26,18 +23,15 @@ const QA_REGEX = words("qa");
 
 /**
  * Classifies a Kubernetes context name into an environment tier (Production, Staging, Dev, Local, Default)
- * and returns visual styling tokens for dropdown items and the top bar trigger button.
+ * and returns the label and colours of its badge.
  */
 export function classifyEnvironment(contextName: string): EnvironmentInfo {
   if (!contextName) {
     return {
       isProd: false,
-      isNonProd: false,
       envType: "default",
       badgeLabel: null,
       badgeStyle: "",
-      itemTextClass: "text-slate-200",
-      triggerBorderClass: "border-slate-800 hover:border-slate-700 bg-slate-950",
     };
   }
 
@@ -57,14 +51,9 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
     const isLive = LIVE_REGEX.test(cleanName);
     return {
       isProd: true,
-      isNonProd: false,
       envType: "production",
       badgeLabel: isLive ? "LIVE" : "PROD",
-      badgeStyle:
-        "bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] px-1.5 py-0.5 rounded font-bold tracking-wide",
-      itemTextClass: "text-rose-400 font-medium",
-      triggerBorderClass:
-        "border-rose-500/50 bg-rose-950/20 text-rose-200 ring-1 ring-rose-500/30 hover:bg-rose-950/30",
+      badgeStyle: "bg-[#b4163f] text-white",
     };
   }
 
@@ -73,49 +62,34 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
     const isQa = QA_REGEX.test(cleanName);
     return {
       isProd: false,
-      isNonProd: true,
       envType: "staging",
       badgeLabel: isQa ? "QA" : "STAGE",
-      badgeStyle:
-        "bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] px-1.5 py-0.5 rounded font-semibold",
-      itemTextClass: "text-amber-300 font-medium",
-      triggerBorderClass: "border-slate-800 hover:border-slate-700 bg-slate-950",
+      badgeStyle: "bg-amber-950 text-amber-400",
     };
   }
 
   if (LOCAL_REGEX.test(cleanName)) {
     return {
       isProd: false,
-      isNonProd: true,
       envType: "local",
       badgeLabel: "LOCAL",
-      badgeStyle:
-        "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] px-1.5 py-0.5 rounded font-semibold",
-      itemTextClass: "text-cyan-300 font-medium",
-      triggerBorderClass: "border-slate-800 hover:border-slate-700 bg-slate-950",
+      badgeStyle: "bg-cyan-950 text-cyan-400",
     };
   }
 
   if (DEV_REGEX.test(cleanName)) {
     return {
       isProd: false,
-      isNonProd: true,
       envType: "dev",
       badgeLabel: "DEV",
-      badgeStyle:
-        "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] px-1.5 py-0.5 rounded font-semibold",
-      itemTextClass: "text-emerald-400 font-medium",
-      triggerBorderClass: "border-slate-800 hover:border-slate-700 bg-slate-950",
+      badgeStyle: "bg-emerald-950 text-emerald-400",
     };
   }
 
   return {
     isProd: false,
-    isNonProd: false,
     envType: "default",
     badgeLabel: null,
     badgeStyle: "",
-    itemTextClass: "text-slate-200",
-    triggerBorderClass: "border-slate-800 hover:border-slate-700 bg-slate-950",
   };
 }

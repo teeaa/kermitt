@@ -9,10 +9,11 @@ const dialog = (extra: Partial<React.ComponentProps<typeof ConfirmDialog>> = {})
   <ConfirmDialog
     isOpen
     title="Delete pod"
-    actionType="kill"
+    danger
     context="prod-eu"
     namespace="payments"
-    podName="api-0"
+    itemName="api-0"
+    description="This cannot be undone."
     onClose={onClose}
     onConfirm={onConfirm}
     {...extra}
@@ -38,13 +39,13 @@ describe("ConfirmDialog", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(onConfirm).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("Confirm & Kill Pod"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete pod" }));
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
   it("can be cancelled but not confirmed while mutations are disabled", () => {
     render(dialog({ mutationsDisabled: true }));
-    fireEvent.click(screen.getByText("Confirm & Kill Pod"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete pod" }));
     expect(onConfirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Cancel"));
     expect(onClose).toHaveBeenCalledOnce();

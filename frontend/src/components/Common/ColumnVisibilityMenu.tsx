@@ -1,105 +1,52 @@
-import React from "react";
 import { createPortal } from "react-dom";
-import { Check, X } from "lucide-react";
-import { ColumnDefinition } from "../../hooks/useTableColumns";
+import { UseTableColumnsReturn } from "../../hooks/useTableColumns";
 
-export interface ColumnVisibilityMenuProps<TKey extends string = string> {
-  columns: ColumnDefinition<TKey>[];
-  columnVisibility: Record<TKey, boolean>;
-  onToggleVisibility: (key: TKey) => void;
-  onResetToDefaults: () => void;
-  onClose: () => void;
-  position: { x: number; y: number } | null;
-  menuRef: React.RefObject<HTMLDivElement | null>;
-  title?: string;
-}
-
-export function ColumnVisibilityMenu<TKey extends string = string>({
-  columns,
-  columnVisibility,
-  onToggleVisibility,
-  onResetToDefaults,
-  onClose,
-  position,
-  menuRef,
-  title = "Customize Columns",
-}: ColumnVisibilityMenuProps<TKey>) {
-  if (!position) return null;
+/** Checkboxes for the columns of a table, opened from its toolbar or by a right click on its header */
+export function ColumnVisibilityMenu<TKey extends string>({ table }: { table: UseTableColumnsReturn<TKey> }) {
+  if (!table.contextMenu) return null;
 
   return createPortal(
     <div
-      ref={menuRef}
-      style={{
-        left: `${position.x}px`,
-        top: `${position.y}px`,
-      }}
-      className="fixed z-50 bg-zinc-900 border border-zinc-700 rounded-md shadow-2xl py-1 w-56 text-xs text-zinc-200 select-none animate-in fade-in zoom-in-95 duration-100 font-sans"
-      onClick={(e) => e.stopPropagation()}
+      ref={table.contextMenuRef}
+      role="dialog"
+      aria-label="Columns"
+      style={{ left: table.contextMenu.x, top: table.contextMenu.y }}
+      className="fixed z-50 w-56 bg-slate-900 border border-slate-700 rounded-lg shadow-xl p-1 text-xs text-slate-200 select-none"
     >
-      <div className="px-3 py-1.5 text-[10px] font-semibold tracking-wider text-zinc-400 uppercase border-b border-zinc-800 flex items-center justify-between">
-        <span>{title}</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="text-zinc-500 hover:text-zinc-300 p-0.5 rounded transition-colors"
-          title="Close menu"
-        >
-          <X className="w-3 h-3" />
-        </button>
-      </div>
-
-      <div className="py-1 max-h-64 overflow-y-auto">
-        {columns.map((col) => {
-          const isVisible = columnVisibility[col.key] ?? true;
-          const isRequired = col.required || col.key === "name";
-
+      <div className="max-h-72 overflow-y-auto">
+        {table.columns.map((col, i) => {
+          const required = col.required || col.key === "name";
           return (
-            <button
+            <label
               key={col.key}
-              type="button"
-              disabled={isRequired}
-              onClick={() => {
-                if (isRequired) return;
-                onToggleVisibility(col.key);
-              }}
-              className={`w-full px-3 py-1.5 text-left flex items-center justify-between transition-colors ${
-                isRequired
-                  ? "opacity-60 cursor-not-allowed bg-zinc-900/40"
-                  : "hover:bg-zinc-800 cursor-pointer"
+              title={required ? "This column is always shown" : undefined}
+              className={`min-h-7 px-2 rounded-md flex items-center gap-2.5 ${
+                required ? "text-slate-500" : "hover:bg-slate-800 cursor-pointer"
               }`}
             >
-              <span className="flex items-center space-x-2">
-                <span
-                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
-                    isVisible
-                      ? "bg-cyan-500 border-cyan-400 text-slate-950"
-                      : "border-zinc-600 bg-zinc-800"
-                  }`}
-                >
-                  {isVisible && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                </span>
-                <span className="text-zinc-200 truncate">{col.label}</span>
-              </span>
-              {isRequired && (
-                <span className="text-[10px] text-zinc-500 flex-shrink-0">Required</span>
-              )}
-            </button>
+              <input
+                type="checkbox"
+                autoFocus={i === 0}
+                checked={table.columnVisibility[col.key] ?? true}
+                // Not `disabled`, which would skip the only item that has the focus
+                aria-disabled={required}
+                onChange={() => table.toggleColumnVisibility(col.key)}
+              />
+              <span className="truncate">{col.label}</span>
+            </label>
           );
         })}
       </div>
-
-      <div className="border-t border-zinc-800 pt-1 mt-1 px-2 pb-1 flex flex-col space-y-1">
-        <button
-          type="button"
-          onClick={() => {
-            onResetToDefaults();
-            onClose();
-          }}
-          className="w-full text-left px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded transition-colors"
-        >
-          Reset to default columns
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={() => {
+          table.resetToDefaults();
+          table.closeContextMenu();
+        }}
+        className="w-full min-h-7 px-2 mt-1 rounded-md text-left text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+      >
+        Reset columns
+      </button>
     </div>,
     document.body
   );

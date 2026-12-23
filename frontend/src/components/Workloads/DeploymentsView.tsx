@@ -1,5 +1,4 @@
 import React from "react";
-import { Boxes } from "lucide-react";
 import { ColumnDefinition } from "../../hooks/useTableColumns";
 import { kubeApi } from "../../services/kubeApi";
 import { WorkloadItem } from "./WorkloadContextMenu";
@@ -33,7 +32,7 @@ export const DEPLOYMENT_COLUMNS: ColumnDefinition<DeploymentColumnKey>[] = [
   },
   {
     key: "name",
-    label: "Deployment Name",
+    label: "Name",
     defaultWidth: 260,
     minWidth: 120,
     align: "left",
@@ -61,7 +60,7 @@ export const DEPLOYMENT_COLUMNS: ColumnDefinition<DeploymentColumnKey>[] = [
   },
   {
     key: "upToDate",
-    label: "Up-to-date",
+    label: "Up to date",
     defaultWidth: 110,
     minWidth: 80,
     align: "center",
@@ -100,15 +99,14 @@ export const DEPLOYMENT_COLUMNS: ColumnDefinition<DeploymentColumnKey>[] = [
 const CONFIG: WorkloadKindConfig<DeploymentItem, DeploymentColumnKey> = {
   kind: "Deployment",
   resourceKey: "deployments",
-  icon: Boxes,
   columns: DEPLOYMENT_COLUMNS,
   searchKeys: ["name", "namespace"],
   list: (namespace) => kubeApi.getDeployments(namespace),
-  copyDetailLabel: "Selector Labels",
+  copyDetailLabel: "pod selector",
   getCopyDetail: async ({ namespace, name }) =>
     (await kubeApi.getResourceMetadata("Deployment", namespace, name)).selector,
-  restartNote: "Active pods will be recreated sequentially.",
-  deleteNote: "This action cannot be undone.",
+  restartNote: "Its pods are replaced a few at a time.",
+  deleteNote: "This cannot be undone. Its pods are deleted too.",
 };
 
 export const DeploymentsView: React.FC<WorkloadsViewProps<DeploymentItem>> = (props) => (

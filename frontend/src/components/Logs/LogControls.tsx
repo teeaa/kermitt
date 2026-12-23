@@ -1,21 +1,32 @@
 import React, { useState } from "react";
-import { Box, Check, ChevronDown, ChevronUp, Plus, Search, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Plus, Search, X } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
 import { useDismissableMenu } from "../../hooks/useDismissableMenu";
 import { HistoryInput } from "../Common/HistoryInput";
+import { StatusBadge, StatusTone } from "../Common/StatusBadge";
 import { AddStreamPopover, AddStreamPopoverProps } from "./AddStreamPopover";
 import { logToolbarButtonClass } from "./LogToolbarExtras";
 import { LogView } from "./useLogView";
 
 // Toolbar pieces shared by the log drawer and the log windows
 
-export const LogToast: React.FC<{ message: string | null }> = ({ message }) =>
-  message && (
-    <div className="absolute top-12 right-6 z-50 px-3 py-1.5 rounded-md bg-slate-900/95 border border-cyan-500/50 text-cyan-300 text-xs shadow-xl flex items-center space-x-2 animate-in fade-in zoom-in-95 duration-150 pointer-events-none">
-      <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-      <span className="font-medium">{message}</span>
-    </div>
+const STATES = {
+  error: ["bad", "Failed"],
+  terminated: ["idle", "Terminated"],
+  previous: ["warn", "Previous logs"],
+  live: ["ok", "Live"],
+  connecting: ["busy", "Connecting…"],
+  ended: ["idle", "Ended"],
+} satisfies Record<string, [StatusTone, string]>;
+
+export const LogStatus: React.FC<{ state: keyof typeof STATES }> = ({ state }) => {
+  const [tone, label] = STATES[state];
+  return (
+    <span role="status" className="flex-shrink-0 flex text-xs">
+      <StatusBadge tone={tone}>{label}</StatusBadge>
+    </span>
   );
+};
 
 interface ContainerSelectProps {
   containers: ipc.ContainerDetail[];
@@ -23,82 +34,47 @@ interface ContainerSelectProps {
   onSelect: (containerName: string) => void;
 }
 
-export const ContainerSelect: React.FC<ContainerSelectProps> = ({ containers, selected, onSelect }) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const menuRef = useDismissableMenu(isOpen, () => setIsOpen(false));
+export const ContainerSelect: React.FC<ContainerSelectProps> = ({ containers, selected, onSelect }) => (
+  <select
+    aria-label="Container"
+    title="Container"
+    value={selected}
+    onChange={(e) => onSelect(e.target.value)}
+    className="field !h-[26px] !w-auto max-w-56 flex-shrink-0"
+  >
+    {containers.map((c) => (
+      <option key={c.name} value={c.name}>
+        {c.ready || c.state?.status === "running" ? c.name : `${c.name} (not ready)`}
+      </option>
+    ))}
+  </select>
+);
 
+export const AddStreamButton: React.FC<AddStreamPopoverProps> = ({ onSelectPod, ...popover }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const wrapperRef = useDismissableMenu(isOpen, () => setIsOpen(false));
   return (
-    <div className="relative flex-shrink-0" ref={menuRef}>
+    <div ref={wrapperRef} className="relative flex-shrink-0">
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className={`${logToolbarButtonClass()} font-mono`}
-        title="Select container"
-      >
-        <Box className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-        <span className="font-medium text-cyan-300">{selected || "Select..."}</span>
-        <ChevronDown className="w-3 h-3 text-slate-400" />
-      </button>
-
-      {isOpen && (
-        <div className="absolute top-full left-0 mt-1 bg-slate-900 border border-slate-700 rounded shadow-xl z-50 py-1 min-w-[160px]">
-          <div className="px-2 py-1 text-[10px] text-slate-400 uppercase font-semibold border-b border-slate-800">
-            Containers ({containers.length})
-          </div>
-          {containers.map((c) => (
-            <button
-              key={c.name}
-              type="button"
-              onClick={() => {
-                onSelect(c.name);
-                setIsOpen(false);
-              }}
-              className={`w-full text-left px-2.5 py-1.5 text-xs flex items-center justify-between hover:bg-slate-800 font-mono cursor-pointer ${
-                c.name === selected ? "bg-cyan-950 text-cyan-300 font-medium" : "text-slate-300"
-              }`}
-            >
-              <span className="truncate">{c.name}</span>
-              <span
-                className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                  c.ready || c.state?.status === "running" ? "bg-emerald-400" : "bg-amber-400"
-                }`}
-              />
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
-export const AddStreamButton: React.FC<Omit<AddStreamPopoverProps, "isOpen" | "onClose">> = ({
-  onSelectPod,
-  ...popover
-}) => {
-  const [isOpen, setIsOpen] = useState(false);
-  return (
-    <div className="relative flex-shrink-0">
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          setIsOpen((prev) => !prev);
-        }}
+        aria-haspopup="dialog"
+        aria-expanded={isOpen}
+        title="Show the logs of another pod here too"
         className={logToolbarButtonClass()}
-        title="Add another pod stream"
       >
-        <Plus className="w-3 h-3" />
-        <span>Stream</span>
+        <Plus />
+        Add pod
       </button>
-      <AddStreamPopover
-        {...popover}
-        isOpen={isOpen}
-        onClose={() => setIsOpen(false)}
-        onSelectPod={(pod) => {
-          setIsOpen(false);
-          onSelectPod(pod);
-        }}
-      />
+      {isOpen && (
+        <AddStreamPopover
+          {...popover}
+          onSelectPod={(pod) => {
+            setIsOpen(false);
+            onSelectPod(pod);
+          }}
+        />
+      )}
     </div>
   );
 };
@@ -109,10 +85,11 @@ export const LogSearch: React.FC<{ view: LogView }> = ({ view }) => {
       <button
         type="button"
         onClick={view.openSearch}
+        aria-label="Search logs"
         title="Search logs (Ctrl+F)"
-        className={logToolbarButtonClass()}
+        className="icon-btn icon-btn-sm"
       >
-        <Search className="w-3.5 h-3.5" />
+        <Search />
       </button>
     );
   }
@@ -126,72 +103,63 @@ export const LogSearch: React.FC<{ view: LogView }> = ({ view }) => {
     }
   };
   const noMatches = view.matchCount === 0;
-  const stepClass =
-    "p-0.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 rounded hover:bg-slate-800";
 
   return (
-    <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">
-      <Search className="w-3 h-3 text-cyan-400 flex-shrink-0" />
+    <div role="search" className="flex items-center gap-0.5 text-xs">
       <HistoryInput
         ref={view.searchInputRef}
         historyKey="log-search"
         value={view.searchInput}
         onChange={view.changeSearch}
         onKeyDown={handleKeyDown}
-        placeholder="Find in logs..."
-        className="bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none w-28 sm:w-40 font-mono"
+        aria-label="Search logs"
+        placeholder="Search logs"
+        className="field !h-[26px] !w-48"
       />
-      <span className="text-[10px] font-mono text-slate-400 px-1 select-none flex-shrink-0">
+      <span role="status" className="min-w-16 px-1.5 text-slate-400 tabular-nums whitespace-nowrap">
         {view.searchInput.trim() === ""
           ? ""
           : noMatches
           ? "No matches"
-          : `${view.activeMatch + 1}/${view.matchCount}`}
+          : `${view.activeMatch + 1} of ${view.matchCount}`}
       </span>
       <button
         type="button"
         onClick={() => view.moveMatch(-1)}
         disabled={noMatches}
-        title="Previous match (Shift + Enter)"
-        className={stepClass}
+        aria-label="Previous match"
+        title="Previous match (Shift+Enter)"
+        className="icon-btn icon-btn-sm"
       >
-        <ChevronUp className="w-3 h-3" />
+        <ChevronUp />
       </button>
       <button
         type="button"
         onClick={() => view.moveMatch(1)}
         disabled={noMatches}
+        aria-label="Next match"
         title="Next match (Enter)"
-        className={stepClass}
+        className="icon-btn icon-btn-sm"
       >
-        <ChevronDown className="w-3 h-3" />
+        <ChevronDown />
       </button>
       <button
         type="button"
         onClick={view.closeSearch}
+        aria-label="Close search"
         title="Close search (Esc)"
-        className="p-0.5 text-slate-400 hover:text-rose-400 rounded hover:bg-slate-800"
+        className="icon-btn icon-btn-sm"
       >
-        <X className="w-3 h-3" />
+        <X />
       </button>
     </div>
   );
 };
 
-/** Line and match counts for the footer */
+/** Line count for the footer */
 export const LogCounts: React.FC<{ view: LogView }> = ({ view }) => (
-  <>
-    <div>
-      <span>Lines: </span>
-      <span className="text-slate-200 font-mono">{view.visibleLines.length}</span>
-      {view.lines.length !== view.visibleLines.length && (
-        <span className="text-slate-500"> (filtered from {view.lines.length})</span>
-      )}
-    </div>
-    {view.isSearchOpen && view.searchInput.trim() !== "" && (
-      <div className="text-cyan-400">
-        Matches: <span className="font-mono">{view.matchCount}</span>
-      </div>
-    )}
-  </>
+  <span className="tabular-nums">
+    {view.lines.length !== view.visibleLines.length && `${view.visibleLines.length.toLocaleString()} of `}
+    {view.lines.length.toLocaleString()} {view.lines.length === 1 ? "line" : "lines"}
+  </span>
 );

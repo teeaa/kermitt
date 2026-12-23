@@ -62,18 +62,18 @@ export function usePodAlertMonitor(
 
       if (settings.onPodRestarted && prev && restarts > prev.restarts) {
         restarted.push({
-          title: "Pod Restarted",
-          message: `Pod ${p.name} restarted in namespace ${p.namespace} (+${restarts - prev.restarts}, total: ${restarts})`,
+          title: "Pod restarted",
+          message: `Pod ${p.name} in ${p.namespace} restarted. Restarts so far: ${restarts}.`,
         });
       } else if (settings.onPodFailed && status !== prev?.status && FAILED_STATUS.test(status)) {
         failed.push({
-          title: "Pod Status Alert",
-          message: `Pod ${p.name} transitioned to ${status} in namespace ${p.namespace}`,
+          title: "Pod failed",
+          message: `Pod ${p.name} in ${p.namespace} is now ${status}.`,
         });
       } else if (settings.onPodRecreated && !prev) {
         created.push({
-          title: "Pod Recreated / Added",
-          message: `Pod ${p.name} was created in namespace ${p.namespace}`,
+          title: "Pod created",
+          message: `Pod ${p.name} was created in ${p.namespace}.`,
         });
       }
     }
@@ -84,7 +84,7 @@ export function usePodAlertMonitor(
 async function sendAlert(alerts: PodAlert[], settings: AlertSettings) {
   if (alerts.length === 0) return;
 
-  const title = alerts.length === 1 ? alerts[0].title : `${alerts.length} Pod Alerts`;
+  const title = alerts.length === 1 ? alerts[0].title : `${alerts.length} pod alerts`;
   const listed = alerts.slice(0, MAX_LISTED_ALERTS).map((a) => a.message);
   if (alerts.length > listed.length) listed.push(`and ${alerts.length - listed.length} more`);
   const message = listed.join("\n");

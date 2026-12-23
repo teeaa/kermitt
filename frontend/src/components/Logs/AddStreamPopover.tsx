@@ -1,107 +1,72 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from "react";
-import { Search, Box } from "lucide-react";
 import { ipc } from "../../../wailsjs/go/models";
+import { useVirtualRows } from "../../hooks/useVirtualRows";
 import { kubeApi } from "../../services/kubeApi";
 
 export interface AddStreamPopoverProps {
-  isOpen: boolean;
-  onClose: () => void;
-  allPods: ipc.PodSummary[];
-  activeStreams: { podName: string; [key: string]: any }[];
-  activeNamespace?: string;
+  /** Pods of the selected namespace, or of all of them. Loaded here if missing or empty. */
+  allPods?: ipc.PodSummary[];
+  activeStreams: { namespace: string; podName: string }[];
   onSelectPod: (pod: ipc.PodSummary) => void;
 }
 
+const podKey = (namespace: string, name: string) => `${namespace}/${name}`;
+
+/** Pods of the namespace selected in the main window, which a log window knows only from the settings */
+async function loadSelectedPods(): Promise<ipc.PodSummary[]> {
+  const { lastContext, lastNamespace, contextNamespaces } = await kubeApi.getAppSettings();
+  // lastContext is unset until the first switch; after one, lastNamespace can be the previous context's
+  const namespace = lastContext ? contextNamespaces?.[lastContext] : lastNamespace;
+  return kubeApi.getPods(namespace || "all");
+}
+
 export const AddStreamPopover: React.FC<AddStreamPopoverProps> = ({
-  isOpen,
-  onClose,
   allPods,
   activeStreams,
-  activeNamespace,
   onSelectPod,
 }) => {
   const [searchQuery, setSearchQuery] = useState("");
-  const [fallbackPods, setFallbackPods] = useState<ipc.PodSummary[]>([]);
+  const [loadedPods, setLoadedPods] = useState<ipc.PodSummary[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [positionStyle, setPositionStyle] = useState<{ left: number; maxWidth?: number }>({ left: 0 });
   const popoverRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
-  // Auto-focus the search field when opened and reset query
+  const mustLoad = !allPods?.length;
   useEffect(() => {
-    if (isOpen) {
-      setSearchQuery("");
-      const timer = setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 30);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
-
-  // Fallback pod fetching if allPods prop is empty
-  useEffect(() => {
-    if (isOpen && (!allPods || allPods.length === 0)) {
-      const ns = activeNamespace && activeNamespace !== "all" ? activeNamespace : "";
-      kubeApi
-        .getPods(ns)
-        .then((fetched) => {
-          setFallbackPods(fetched || []);
-        })
-        .catch(() => {});
-    }
-  }, [isOpen, allPods, activeNamespace]);
-
-  // Dismiss on Escape key
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
-  // Dismiss on outside click
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, [isOpen, onClose]);
-
-  // Filter candidate pods
-  const candidatePods = useMemo(() => {
-    const pool = Array.isArray(allPods) && allPods.length > 0 ? allPods : fallbackPods;
-    const activeStreamPodNames = new Set(activeStreams.map((s) => s.podName));
-
-    return pool
-      .filter((pod) => !activeStreamPodNames.has(pod.name))
-      .filter((pod) => {
-        if (activeNamespace && activeNamespace !== "all" && pod.namespace !== activeNamespace) {
-          return false;
-        }
-        return true;
-      })
-      .filter((pod) => {
-        if (!searchQuery.trim()) return true;
-        return pod.name.toLowerCase().includes(searchQuery.toLowerCase().trim());
+    if (!mustLoad) return;
+    let isCurrent = true;
+    setLoadedPods(null);
+    setLoadFailed(false);
+    loadSelectedPods()
+      .then((pods) => isCurrent && setLoadedPods(pods))
+      .catch((err) => {
+        console.error("[LOGS] Failed to load the pods to add:", err);
+        if (isCurrent) setLoadFailed(true);
       });
-  }, [allPods, fallbackPods, activeStreams, activeNamespace, searchQuery]);
+    return () => {
+      isCurrent = false;
+    };
+  }, [mustLoad]);
+
+  const pool = mustLoad ? loadedPods : allPods;
+  const candidatePods = useMemo(() => {
+    const shown = new Set(activeStreams.map((s) => podKey(s.namespace, s.podName)));
+    const query = searchQuery.toLowerCase().trim();
+    return (pool ?? []).filter((pod) => {
+      const key = podKey(pod.namespace, pod.name);
+      return !shown.has(key) && key.toLowerCase().includes(query);
+    });
+  }, [pool, activeStreams, searchQuery]);
+
+  const rows = useVirtualRows({
+    containerRef: listRef,
+    keys: useMemo(() => candidatePods.map((pod) => podKey(pod.namespace, pod.name)), [candidatePods]),
+    estimate: 32,
+  });
 
   // Keep popover within viewport horizontally as its width adapts to full pod names
   useLayoutEffect(() => {
-    if (!isOpen) return;
-
     const updatePosition = () => {
       const el = popoverRef.current;
       const parent = el?.parentElement;
@@ -131,75 +96,62 @@ export const AddStreamPopover: React.FC<AddStreamPopoverProps> = ({
     updatePosition();
     window.addEventListener("resize", updatePosition);
     return () => window.removeEventListener("resize", updatePosition);
-  }, [isOpen, candidatePods]);
-
-  if (!isOpen) return null;
+  }, [candidatePods]);
 
   return (
     <div
       ref={popoverRef}
-      onClick={(e) => e.stopPropagation()}
-      onMouseDown={(e) => e.stopPropagation()}
-      onPointerDown={(e) => e.stopPropagation()}
+      role="dialog"
+      aria-label="Add a pod"
       style={{
         left: `${positionStyle.left}px`,
         maxWidth: positionStyle.maxWidth ? `${positionStyle.maxWidth}px` : undefined,
       }}
-      className="absolute top-full mt-1 z-50 w-max min-w-72 max-w-[calc(100vw-2rem)] bg-surface border border-border-strong rounded-lg shadow-2xl p-2 select-none font-sans text-xs"
+      className="absolute top-full mt-1 z-50 w-max min-w-80 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl p-2 text-xs"
     >
-      {/* Search Input Field */}
-      <div className="relative mb-2">
-        <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-content-dim pointer-events-none" />
-        <input
-          ref={searchInputRef}
-          type="text"
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search pod to stream..."
-          className="w-full bg-surface-active border border-border-subtle focus:border-accent-primary text-content-main pl-8 pr-2.5 py-1.5 text-xs rounded focus:outline-none placeholder:text-content-dim font-mono"
-          autoFocus
-        />
-      </div>
+      <input
+        type="text"
+        value={searchQuery}
+        onChange={(e) => setSearchQuery(e.target.value)}
+        aria-label="Search pods"
+        placeholder="Search pods"
+        className="field mb-1"
+        autoFocus
+      />
 
-      {/* Candidate Pods Scrollable List */}
-      <div className="max-h-48 overflow-y-auto space-y-0.5 scrollbar-thin [scrollbar-gutter:stable]">
+      <div ref={listRef} className="max-h-52 overflow-y-auto [scrollbar-gutter:stable]">
         {candidatePods.length === 0 ? (
-          <div className="text-content-dim text-xs py-3 text-center">No matching pods found</div>
+          <p role="status" className="text-slate-400 py-3 text-center">
+            {loadFailed
+              ? "Could not load the pods"
+              : !pool
+              ? "Loading pods…"
+              : searchQuery.trim()
+              ? `No pod matches "${searchQuery.trim()}"`
+              : "There are no other pods to add"}
+          </p>
         ) : (
-          candidatePods.map((pod) => (
-            <button
-              key={`${pod.namespace}/${pod.name}`}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectPod(pod);
-                onClose();
-                setSearchQuery("");
-              }}
-              className="w-full text-left hover:bg-surface-hover hover:text-accent-primary px-2 py-1.5 rounded cursor-pointer text-xs flex items-center justify-between gap-3 group transition-colors"
-            >
-              <div className="flex items-start space-x-1.5 min-w-0">
-                <Box className="w-3.5 h-3.5 mt-[1px] text-content-dim group-hover:text-accent-primary flex-shrink-0" />
-                <span className="min-w-0 break-words font-mono text-content-main group-hover:text-accent-primary" title={pod.name}>
+          <>
+            <div style={{ height: rows.padTop }} />
+            {candidatePods.slice(rows.start, rows.end).map((pod, i) => (
+              <button
+                key={podKey(pod.namespace, pod.name)}
+                data-row-index={rows.start + i}
+                type="button"
+                onClick={() => onSelectPod(pod)}
+                className="w-full min-h-8 px-2 py-1 rounded-md text-left flex items-center justify-between gap-4 cursor-pointer hover:bg-slate-800 focus-visible:-outline-offset-2"
+              >
+                <span className="min-w-0 break-words font-mono text-slate-100">
+                  <span className="text-slate-400">{pod.namespace}/</span>
                   {pod.name}
                 </span>
-              </div>
-              <div className="flex items-center space-x-1.5 flex-shrink-0">
-                <span className="text-[10px] font-mono text-content-dim truncate max-w-[80px]" title={pod.containers?.[0] || pod.name}>
-                  {pod.containers?.[0] || pod.name}
-                </span>
-                <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                    pod.status === "Running"
-                      ? "bg-emerald-950/80 text-emerald-400 border border-emerald-800/60"
-                      : "bg-amber-950/80 text-amber-400 border border-amber-800/60"
-                  }`}
-                >
+                <span className={`flex-shrink-0 ${pod.status === "Running" ? "text-slate-400" : "text-amber-400"}`}>
                   {pod.status}
                 </span>
-              </div>
-            </button>
-          ))
+              </button>
+            ))}
+            <div style={{ height: rows.padBottom }} />
+          </>
         )}
       </div>
     </div>

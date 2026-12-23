@@ -329,3 +329,21 @@ export function parseAgeToSeconds(ageStr: string): number {
   }
   return 0;
 }
+
+/** Rows in the order the header asks for. `compare` can take over single columns by returning a number. */
+export function sortRows<T, TKey extends string>(
+  rows: T[],
+  sortConfig: SortConfig<TKey> | null,
+  compare?: (column: TKey, a: T, b: T) => number | undefined
+): T[] {
+  if (!sortConfig) return rows;
+  const { column, direction } = sortConfig;
+  const factor = direction === "asc" ? 1 : -1;
+  const byValue = (a: any, b: any) => {
+    if (column === "age") return parseAgeToSeconds(a.age) - parseAgeToSeconds(b.age);
+    const [x, y] = [a[column], b[column]];
+    if (typeof x === "number" && typeof y === "number") return x - y;
+    return String(x ?? "").localeCompare(String(y ?? ""), undefined, { sensitivity: "base" });
+  };
+  return [...rows].sort((a, b) => (compare?.(column, a, b) ?? byValue(a, b)) * factor);
+}

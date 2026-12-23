@@ -10,6 +10,23 @@ export interface PinnedItem {
   podPattern?: string; // e.g. "auth-service-*"
 }
 
+export const PIN_COLORS = [
+  { id: "emerald", name: "Emerald", hex: "#10b981" },
+  { id: "sky", name: "Sky", hex: "#0ea5e9" },
+  { id: "rose", name: "Rose", hex: "#f43f5e" },
+  { id: "amber", name: "Amber", hex: "#f59e0b" },
+  { id: "purple", name: "Purple", hex: "#a855f7" },
+  { id: "indigo", name: "Indigo", hex: "#6366f1" },
+  { id: "fuchsia", name: "Fuchsia", hex: "#d946ef" },
+  { id: "slate", name: "Slate", hex: "#64748b" },
+];
+
+/** Background of a pin: its colour, thin enough for the text of any theme to stay readable */
+export function pinBackground(color: string): string {
+  const hex = PIN_COLORS.find((c) => c.id === color)?.hex ?? PIN_COLORS[0].hex;
+  return `color-mix(in srgb, ${hex} 18%, transparent)`;
+}
+
 const STORAGE_KEY = "kermitt:pinned-items";
 
 /**

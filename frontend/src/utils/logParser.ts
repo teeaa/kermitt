@@ -6,9 +6,6 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "DEFAULT";
 
 export interface LogLevelStyles {
   textClass: string;
-  bgClass: string;
-  borderClass: string;
-  badgeClass: string;
 }
 
 /**
@@ -57,7 +54,7 @@ export function parseLogLevel(raw: string): LogLevel {
   if (/\[INFO\]/i.test(raw)) return "INFO";
   if (/\[(DEBUG|TRACE)\]/i.test(raw)) return "DEBUG";
 
-  // 4. Token boundary matching (strict uppercase word tokens to avoid false positives)
+  // 4. Token boundary matching (strict  word tokens to avoid false positives)
   if (/\b(ERROR|FATAL|PANIC)\b/.test(raw)) return "ERROR";
   if (/\b(WARN|WARNING)\b/.test(raw)) return "WARN";
   if (/\bINFO\b/.test(raw)) return "INFO";
@@ -74,37 +71,22 @@ export function getLogLevelStyles(level: LogLevel): LogLevelStyles {
     case "ERROR":
       return {
         textClass: "text-rose-400",
-        bgClass: "bg-rose-500/10",
-        borderClass: "border-rose-500",
-        badgeClass: "bg-rose-950/60 text-rose-300 border-rose-800",
       };
     case "WARN":
       return {
         textClass: "text-amber-400",
-        bgClass: "bg-amber-500/10",
-        borderClass: "border-amber-500",
-        badgeClass: "bg-amber-950/60 text-amber-300 border-amber-800",
       };
     case "INFO":
       return {
         textClass: "text-slate-200",
-        bgClass: "",
-        borderClass: "border-slate-600",
-        badgeClass: "bg-slate-800 text-slate-300 border-slate-700",
       };
     case "DEBUG":
       return {
         textClass: "text-slate-500",
-        bgClass: "",
-        borderClass: "border-slate-800",
-        badgeClass: "bg-slate-900 text-slate-500 border-slate-800",
       };
     default:
       return {
         textClass: "text-slate-300",
-        bgClass: "",
-        borderClass: "border-transparent",
-        badgeClass: "bg-slate-800 text-slate-400 border-slate-700",
       };
   }
 }

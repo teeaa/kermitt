@@ -30,7 +30,7 @@ beforeEach(() => {
 describe("ScaleReplicasModal", () => {
   it("scales to the chosen count and closes", () => {
     render(modal());
-    fireEvent.click(screen.getByRole("button", { name: "+" }));
+    fireEvent.click(screen.getByRole("button", { name: "One more" }));
     fireEvent.click(submit());
     expect(onScale).toHaveBeenCalledExactlyOnceWith(4);
     expect(onClose).toHaveBeenCalledOnce();
@@ -62,7 +62,7 @@ describe("ScaleReplicasModal", () => {
     render(modal());
     expect(screen.queryByText(/Scaling to 0/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "0" }));
-    expect(screen.getByText("Warning: Scaling to 0")).toBeTruthy();
+    expect(screen.getByText(/Scaling to 0 stops/)).toBeTruthy();
   });
 
   it("forgets an abandoned choice when reopened", () => {

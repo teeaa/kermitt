@@ -1,5 +1,4 @@
 import React from "react";
-import { FolderGit2 } from "lucide-react";
 import { ColumnDefinition } from "../../hooks/useTableColumns";
 import { kubeApi } from "../../services/kubeApi";
 import { WorkloadItem } from "./WorkloadContextMenu";
@@ -29,7 +28,7 @@ export const STATEFULSET_COLUMNS: ColumnDefinition<StatefulSetColumnKey>[] = [
   },
   {
     key: "name",
-    label: "StatefulSet Name",
+    label: "Name",
     defaultWidth: 260,
     minWidth: 160,
     align: "left",
@@ -57,7 +56,7 @@ export const STATEFULSET_COLUMNS: ColumnDefinition<StatefulSetColumnKey>[] = [
   },
   {
     key: "serviceName",
-    label: "Service Name",
+    label: "Service",
     defaultWidth: 220,
     minWidth: 140,
     align: "left",
@@ -78,14 +77,13 @@ export const STATEFULSET_COLUMNS: ColumnDefinition<StatefulSetColumnKey>[] = [
 const CONFIG: WorkloadKindConfig<StatefulSetItem, StatefulSetColumnKey> = {
   kind: "StatefulSet",
   resourceKey: "statefulsets",
-  icon: FolderGit2,
   columns: STATEFULSET_COLUMNS,
   searchKeys: ["name", "namespace", "serviceName"],
   list: (namespace) => kubeApi.getStatefulSets(namespace),
-  copyDetailLabel: "Service Name",
+  copyDetailLabel: "service name",
   getCopyDetail: ({ serviceName }) => serviceName,
-  restartNote: "Pods will be recreated sequentially in reverse order.",
-  deleteNote: "Note that associated PersistentVolumeClaims will be preserved.",
+  restartNote: "Its pods are replaced one at a time, from the last to the first.",
+  deleteNote: "This cannot be undone. Its pods are deleted too, but its PersistentVolumeClaims stay.",
 };
 
 export const StatefulSetsView: React.FC<WorkloadsViewProps<StatefulSetItem>> = (props) => (

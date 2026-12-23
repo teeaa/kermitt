@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { kubeApi } from "../../services/kubeApi";
-import { AlertTriangle, RefreshCw, Terminal as TerminalIcon } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 
 export interface ExecDrawerTabProps {
   namespace: string;
@@ -11,7 +11,6 @@ export interface ExecDrawerTabProps {
   containerName?: string;
   isActive: boolean;
   onStatusChange?: (status: "connecting" | "live" | "ended" | "error", errorMessage?: string) => void;
-  onClose?: () => void;
 }
 
 export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
@@ -101,6 +100,12 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(terminalRef.current);
+    // The terminal takes Tab for itself, so this is the keyboard's way out of it
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.key !== "F6" || !e.shiftKey) return true;
+      document.querySelector<HTMLElement>('[data-log-drawer] [role="tab"][aria-selected="true"]')?.focus();
+      return false;
+    });
 
     termInstanceRef.current = term;
     fitAddonRef.current = fitAddon;
@@ -155,17 +160,17 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
             console.info("[EXEC] Session exit event received:", exitPayload);
             const exitErr = exitPayload.error;
             if (exitErr || exitPayload.exitCode === 127) {
-              const displayErr = exitErr || "Process exited with code 127";
+              const displayErr = exitErr || "The container has no shell (exit code 127)";
               setErrorMessage(displayErr);
               setSessionStatus("error");
               onStatusChangeRef.current?.("error", displayErr);
               if (exitErr) {
-                term.writeln(`\r\n\x1b[1;31m[Session terminated with error: ${exitErr}]\x1b[0m`);
+                term.writeln(`\r\n\x1b[1;31m${exitErr}\x1b[0m`);
               }
             } else {
               setSessionStatus("ended");
               onStatusChangeRef.current?.("ended");
-              term.writeln(`\r\n\x1b[90m[Process completed with exit code ${exitPayload.exitCode}]\x1b[0m`);
+              term.writeln(`\r\n\x1b[90mExit code ${exitPayload.exitCode}\x1b[0m`);
             }
           }
         );
@@ -182,11 +187,11 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
         term.focus();
       } catch (err: any) {
         if (isDisposed) return;
-        const msg = err?.message || String(err) || "Failed to start exec session";
+        const msg = err?.message || String(err) || "The shell could not be started";
         setErrorMessage(msg);
         setSessionStatus("error");
         onStatusChangeRef.current?.("error", msg);
-        term.writeln(`\x1b[1;31m[EXEC ERROR] ${msg}\x1b[0m`);
+        term.writeln(`\x1b[1;31m${msg}\x1b[0m`);
       }
     };
 
@@ -243,61 +248,39 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
       setTimeout(() => {
         try {
           fitAddonRef.current?.fit();
-          termInstanceRef.current?.focus();
+          // Someone moving between tabs with the arrow keys must be able to go on to the next one
+          if (!document.activeElement?.matches('[role="tab"]:focus-visible')) termInstanceRef.current?.focus();
         } catch {}
       }, 30);
     }
   }, [isActive]);
 
-  const handleRestartSession = () => {
-    setSessionRestartCounter((prev) => prev + 1);
-  };
-
   return (
-    <div className="relative w-full h-full flex flex-col bg-terminal overflow-hidden">
-      {/* Session Banner if Error or Ended */}
-      {sessionStatus === "error" && errorMessage && (
-        <div className="px-4 py-2 bg-rose-950/80 border-b border-rose-800 text-rose-200 text-xs flex items-center justify-between z-20 flex-shrink-0 animate-in fade-in">
-          <div className="flex items-center space-x-2 truncate mr-3">
-            <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
-            <span className="truncate">Shell session failed: {errorMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={handleRestartSession}
-            className="px-2.5 py-1 rounded bg-rose-800 hover:bg-rose-700 text-white font-medium flex items-center space-x-1 transition-colors flex-shrink-0 cursor-pointer"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>Reconnect</span>
+    <div className="relative w-full h-full flex flex-col bg-terminal overflow-hidden text-xs">
+      {(sessionStatus === "error" || sessionStatus === "ended") && (
+        <div
+          role="alert"
+          className={`px-3 py-1.5 flex items-center justify-between gap-3 flex-shrink-0 ${
+            sessionStatus === "error" ? "bg-rose-950 text-rose-300" : "bg-slate-900 text-slate-300"
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            {sessionStatus === "error" && <TriangleAlert className="w-4 h-4 flex-shrink-0" aria-hidden />}
+            <span className="break-words min-w-0">
+              {sessionStatus === "error" ? `The shell failed: ${errorMessage}` : "You left the shell"}
+            </span>
+          </span>
+          <button type="button" onClick={() => setSessionRestartCounter((prev) => prev + 1)} className="btn btn-sm">
+            Open a new shell
           </button>
         </div>
       )}
 
-      {sessionStatus === "ended" && (
-        <div className="px-4 py-1.5 bg-slate-900/90 border-b border-slate-800 text-slate-400 text-xs flex items-center justify-between z-20 flex-shrink-0">
-          <div className="flex items-center space-x-2">
-            <TerminalIcon className="w-3.5 h-3.5 text-slate-400" />
-            <span>Interactive shell session disconnected.</span>
-          </div>
-          <button
-            type="button"
-            onClick={handleRestartSession}
-            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center space-x-1 text-[11px] transition-colors cursor-pointer"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span>Restart Session</span>
-          </button>
-        </div>
-      )}
-
-      {/* Embedded xterm DOM container */}
       <div
         ref={terminalRef}
         data-log-drawer="true"
         className="w-full flex-1 p-2 overflow-hidden select-text relative"
-        style={{
-          backgroundColor: "var(--terminal-bg)",
-        }}
+        style={{ backgroundColor: "var(--terminal-bg)" }}
       />
     </div>
   );

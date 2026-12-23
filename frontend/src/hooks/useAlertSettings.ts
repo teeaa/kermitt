@@ -66,7 +66,7 @@ export function useAlertSettings() {
     }
     if (settings.actionNativeNotification) {
       try {
-        await AppService.SendNotification("Kermitt Alert Test", "Test alert triggered successfully.", false);
+        await AppService.SendNotification("Test alert", "Pod alerts will look like this.", false);
       } catch (err) {
         console.warn("[ALERT-TEST] SendNotification failed:", err);
       }

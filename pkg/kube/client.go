@@ -256,10 +256,17 @@ func (cm *ClientManager) SetSystemAsleep(asleep bool) {
 	}
 }
 
-// SetScreenAsleep notifies the auth gate whether the display/screen is asleep or locked.
+// SetScreenAsleep notifies the auth gate whether the display is asleep.
 func (cm *ClientManager) SetScreenAsleep(asleep bool) {
 	if cm.authGate != nil {
 		cm.authGate.SetScreenAsleep(asleep)
+	}
+}
+
+// SetScreenLocked notifies the auth gate whether the screen is locked.
+func (cm *ClientManager) SetScreenLocked(locked bool) {
+	if cm.authGate != nil {
+		cm.authGate.SetScreenLocked(locked)
 	}
 }
 
@@ -396,14 +403,29 @@ func (cm *ClientManager) GetStreamingClientset() (*kubernetes.Clientset, error) 
 	return cm.streamingClientset, nil
 }
 
-// GetRestConfig returns the active rest.Config in a thread-safe manner.
-func (cm *ClientManager) GetRestConfig() (*rest.Config, error) {
+// GetRestConfig returns a rest.Config for connections that don't go through the clientsets: shells and
+// file copy. Those build their own TLS setup from it, so a client certificate that the login plugin
+// issued must be in the config itself. This can wait for the login, for as long as ctx allows.
+func (cm *ClientManager) GetRestConfig(ctx context.Context) (*rest.Config, error) {
 	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-	if cm.restConfig == nil {
+	config, execAuth := cm.restConfig, cm.execAuth
+	cm.mu.RUnlock()
+	if config == nil {
 		return nil, fmt.Errorf("no active rest.Config available")
 	}
-	return cm.restConfig, nil
+	if execAuth == nil {
+		return config, nil
+	}
+	creds, err := execAuth.getCredentials(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("getting credentials: %w", err)
+	}
+	if creds.cert == nil {
+		return config, nil
+	}
+	config = rest.CopyConfig(config)
+	config.CertData, config.KeyData = creds.certPEM, creds.keyPEM
+	return config, nil
 }
 
 // GetCurrentContext returns the name of the currently active context.

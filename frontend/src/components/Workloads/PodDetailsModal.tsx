@@ -22,6 +22,7 @@ import {
   useResourceMetadata,
   useResourceYaml,
 } from "../Common/ResourceInspector";
+import { useCopy } from "../../hooks/useCopy";
 
 interface PodDetailsModalProps {
   pod: ipc.PodSummary | null;
@@ -39,7 +40,7 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
   const [activeTab, setActiveTab] = useState<
     "containers" | "metadata" | "resources" | "events" | "yaml"
   >(initialTab);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy();
 
   useEffect(() => {
     if (isOpen) {
@@ -70,12 +71,6 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
   const events = useResourceEvents(canLoad && activeTab === "events", "Pod", namespace, name);
 
   if (!isOpen || !pod) return null;
-
-  const handleCopy = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1500);
-  };
 
   return (
     <div
@@ -218,10 +213,10 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
                           <span className="truncate flex-1">{c.image}</span>
                           <button
                             type="button"
-                            onClick={() => handleCopy(c.image, `img-${c.name}`)}
+                            onClick={() => copy(c.image, "", `img-${c.name}`)}
                             className="text-slate-500 hover:text-slate-300 p-0.5"
                           >
-                            {copiedKey === `img-${c.name}` ? (
+                            {copiedItem === `img-${c.name}` ? (
                               <Check className="w-3 h-3 text-emerald-400" />
                             ) : (
                               <Copy className="w-3 h-3" />
@@ -351,10 +346,10 @@ export const PodDetailsModal: React.FC<PodDetailsModalProps> = ({
                 <div className="relative">
                   <button
                     type="button"
-                    onClick={() => handleCopy(content, "yaml")}
+                    onClick={() => copy(content, "", "yaml")}
                     className="absolute right-3 top-3 p-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors flex items-center space-x-1 text-[11px]"
                   >
-                    {copiedKey === "yaml" ? (
+                    {copiedItem === "yaml" ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-400" />
                         <span>Copied!</span>

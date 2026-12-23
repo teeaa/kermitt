@@ -83,3 +83,46 @@ describe("status filter", () => {
     expect(screen.getByText("pod-Pending")).toBeTruthy();
   });
 });
+
+describe("rows", () => {
+  const renderPods = (pods: object[]) =>
+    render(
+      <PodTable
+        pods={pods as ipc.PodSummary[]}
+        selectedPod={null}
+        onSelectPod={() => {}}
+        activeNamespace="all"
+        searchTerm=""
+      />
+    );
+  const showStatus = (value: string) =>
+    fireEvent.change(screen.getByLabelText("Filter pods by status"), { target: { value } });
+
+  it("lists every failing status as an issue, but not a pod that only restarted once", () => {
+    const statuses = ["Error", "ImagePullBackOff", "Init:CrashLoopBackOff", "Pending", "Completed", "Terminating"];
+    renderPods([
+      ...statuses.map((status) => ({ name: `pod-${status}`, namespace: "ns", status, restartCount: 0 })),
+      { name: "restarted", namespace: "ns", status: "Running", restartCount: 3 },
+    ]);
+    showStatus("ISSUES");
+    const names = screen.getAllByTitle(/^(pod-|restarted)/).map((el) => el.textContent);
+    expect(names).toEqual(["pod-Error", "pod-ImagePullBackOff", "pod-Init:CrashLoopBackOff"]);
+    expect(screen.getByText("Issues (3)")).toBeTruthy();
+  });
+
+  it("selects only the clicked one of two pods with the same name", () => {
+    renderPods(["blue", "green"].map((namespace) => ({ name: "web-0", namespace, status: "Running" })));
+    const [blue, green] = screen.getAllByText("web-0").map((el) => el.closest("tr")!);
+    fireEvent.click(green);
+    expect(green.className).toContain("bg-cyan-950/50");
+    expect(blue.className).not.toContain("bg-cyan-950/50");
+  });
+
+  it("draws only a part of a long list", () => {
+    renderPods(
+      Array.from({ length: 2000 }, (_, i) => ({ name: `pod-${i}`, namespace: "ns", status: "Running" }))
+    );
+    expect(screen.getByText("pod-0")).toBeTruthy();
+    expect(screen.getAllByText(/^pod-/).length).toBeLessThan(100);
+  });
+});

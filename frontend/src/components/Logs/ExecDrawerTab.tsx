@@ -254,7 +254,7 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
   };
 
   return (
-    <div className="relative w-full h-full flex flex-col bg-[var(--terminal-bg)] overflow-hidden">
+    <div className="relative w-full h-full flex flex-col bg-terminal overflow-hidden">
       {/* Session Banner if Error or Ended */}
       {sessionStatus === "error" && errorMessage && (
         <div className="px-4 py-2 bg-rose-950/80 border-b border-rose-800 text-rose-200 text-xs flex items-center justify-between z-20 flex-shrink-0 animate-in fade-in">

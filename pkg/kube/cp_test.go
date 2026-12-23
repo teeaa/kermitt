@@ -274,3 +274,56 @@ func TestIsTarNotFound(t *testing.T) {
 		t.Error("exit code 127 means the binary is missing")
 	}
 }
+
+func TestCopyToPod_ReportsWhyTheContainerRefused(t *testing.T) {
+	// error, stdin, stdout and stderr; tar gives up without reading its input
+	clientset, cfg := newExecStreamServer(t, 4, func(_ []string, streams map[string]httpstream.Stream) int {
+		_, _ = io.WriteString(streams[corev1.StreamTypeStderr], "tar: app.bin: Cannot open: Permission denied")
+		return 2
+	})
+	local := filepath.Join(t.TempDir(), "app.bin")
+	writeTestFile(t, local, strings.Repeat("x", 4<<20))
+
+	_, err := CopyToPod(context.Background(), clientset, cfg, CopyToPodOptions{
+		Namespace: "ns", PodName: "p", ContainerName: "c", LocalPath: local, RemotePath: "/etc/app.bin",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("expected the container's reason, got %v", err)
+	}
+}
+
+func TestListContainerFiles_LinksAndSpaces(t *testing.T) {
+	if _, err := exec.LookPath("ls"); err != nil {
+		t.Skip("ls is not installed")
+	}
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "real", "inside.txt"), "x")
+	writeTestFile(t, filepath.Join(dir, "two  spaces -> odd.txt"), "x")
+	for link, target := range map[string]string{"to-dir": "real", "to-file": "real/inside.txt", "broken": "nowhere"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clientset, cfg := newExecServer(t, runLocally)
+	list := func(path string) string {
+		entries, err := ListContainerFiles(context.Background(), clientset, cfg, "ns", "p", "c", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			if e.IsDir {
+				e.Name += "/"
+			}
+			names = append(names, e.Name)
+		}
+		return strings.Join(names, "|")
+	}
+
+	if got, want := list(dir), "real/|to-dir/|broken|to-file|two  spaces -> odd.txt"; got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := list(filepath.Join(dir, "to-dir")); got != "inside.txt" {
+		t.Errorf("expected the linked folder's content, got %q", got)
+	}
+}

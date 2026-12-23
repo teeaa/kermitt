@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { X, Copy, Check, FileCode, Loader2, AlertCircle } from "lucide-react";
 import { kubeApi } from "../../services/kubeApi";
+import { useCopy } from "../../hooks/useCopy";
 
 interface ResourceYamlModalProps {
   isOpen: boolean;
@@ -22,7 +23,7 @@ export const ResourceYamlModal: React.FC<ResourceYamlModalProps> = ({
   const [yamlContent, setYamlContent] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState<boolean>(false);
+  const { copiedItem, copy } = useCopy();
 
   useEffect(() => {
     if (!isOpen || !name) return;
@@ -69,9 +70,7 @@ export const ResourceYamlModal: React.FC<ResourceYamlModalProps> = ({
 
   const handleCopy = () => {
     if (!yamlContent) return;
-    navigator.clipboard.writeText(yamlContent);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    copy(yamlContent);
   };
 
   return (
@@ -108,7 +107,7 @@ export const ResourceYamlModal: React.FC<ResourceYamlModalProps> = ({
               disabled={loading || !!error}
               className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors disabled:opacity-50 cursor-pointer"
             >
-              {copied ? (
+              {copiedItem ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
                   <span className="text-emerald-400 font-semibold">Copied!</span>

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
+import { OpenLogWindow } from "../../../bindings/github.com/teeaa/kermitt/app";
 import { LogDrawer } from "./LogDrawer";
 
 vi.mock("../../services/kubeApi", () => ({
@@ -13,6 +14,8 @@ vi.mock("../../services/kubeApi", () => ({
   },
 }));
 
+vi.mock("../../../bindings/github.com/teeaa/kermitt/app", () => ({ OpenLogWindow: vi.fn() }));
+
 const pod = (name: string) => ({ name, namespace: "shop", containers: ["app"] }) as ipc.PodSummary;
 const pods = [pod("web-1"), pod("web-2")];
 
@@ -21,6 +24,7 @@ let connect: Record<string, () => void>;
 let end: Record<string, () => void>;
 
 beforeEach(() => {
+  vi.clearAllMocks();
   connect = {};
   end = {};
   vi.mocked(kubeApi.stopLogStream).mockResolvedValue(undefined as any);
@@ -69,4 +73,35 @@ it("stops a stream that connects after its tab closed", async () => {
   fireEvent.click(screen.getAllByTitle("Close tab")[0]);
   await act(async () => pods.forEach((p) => connect[p.name]()));
   expect(vi.mocked(kubeApi.stopLogStream).mock.calls).toEqual([["stream-web-1"]]);
+});
+
+it("opens a closed combined tab again", async () => {
+  const { rerender } = render(<LogDrawer pod={pods[0]} onClose={() => {}} />);
+  rerender(<LogDrawer pod={null} combinedPods={pods} onClose={() => {}} />);
+  fireEvent.click(screen.getAllByTitle("Close tab")[1]);
+  expect(screen.queryByTitle("Combined (2 pods)")).toBeNull();
+
+  rerender(<LogDrawer pod={null} combinedPods={[...pods]} onClose={() => {}} />);
+  expect(screen.getByTitle("Combined (2 pods)")).toBeTruthy();
+  // web-1 alone, and both pods twice
+  expect(kubeApi.startAndSubscribeLogStream).toHaveBeenCalledTimes(5);
+});
+
+it("says how many of the pods are followed", () => {
+  const many = Array.from({ length: 30 }, (_, i) => pod(`web-${i}`));
+  render(<LogDrawer pod={null} combinedPods={many} onClose={() => {}} />);
+  expect(screen.getByTitle("Combined (25 of 30 pods)")).toBeTruthy();
+  expect(kubeApi.startAndSubscribeLogStream).toHaveBeenCalledTimes(25);
+});
+
+it("hands every stream to the new window", async () => {
+  render(<LogDrawer pod={null} combinedPods={pods} onClose={() => {}} />);
+  await act(async () => pods.forEach((p) => connect[p.name]()));
+  fireEvent.click(screen.getByTitle(/^Display options/));
+  await act(async () => fireEvent.click(screen.getByText("Open in new window")));
+  expect(OpenLogWindow).toHaveBeenCalledWith(
+    "Combined (2 pods)",
+    pods.map((p) => ({ namespace: "shop", podName: p.name, containerName: "app" })),
+    false
+  );
 });

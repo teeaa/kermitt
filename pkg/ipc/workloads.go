@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
+	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 // GetDeployments returns all deployments in the specified namespace.
@@ -23,11 +25,7 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetDeployments(ns); ok && len(cached) > 0 {
-			names := make([]string, 0, len(cached))
-			for _, d := range cached {
-				names = append(names, d.Name)
-			}
-			slog.Info("GetDeployments returned", "namespace", ns, "count", len(cached), "deployments", names, "cached", true)
+			slog.Info("GetDeployments returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
 	}
@@ -57,12 +55,7 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 		res = append(res, MapDeploymentToSummary(d))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetDeployments(ns, res) })
-
-	names := make([]string, 0, len(res))
-	for _, d := range res {
-		names = append(names, d.Name)
-	}
-	slog.Info("GetDeployments returned", "namespace", ns, "count", len(res), "deployments", names)
+	slog.Info("GetDeployments returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
@@ -78,11 +71,7 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetStatefulSets(ns); ok && len(cached) > 0 {
-			names := make([]string, 0, len(cached))
-			for _, s := range cached {
-				names = append(names, s.Name)
-			}
-			slog.Info("GetStatefulSets returned", "namespace", ns, "count", len(cached), "statefulsets", names, "cached", true)
+			slog.Info("GetStatefulSets returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
 	}
@@ -112,12 +101,7 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 		res = append(res, MapStatefulSetToSummary(s))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetStatefulSets(ns, res) })
-
-	names := make([]string, 0, len(res))
-	for _, s := range res {
-		names = append(names, s.Name)
-	}
-	slog.Info("GetStatefulSets returned", "namespace", ns, "count", len(res), "statefulsets", names)
+	slog.Info("GetStatefulSets returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
@@ -133,11 +117,7 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetJobs(ns); ok && len(cached) > 0 {
-			names := make([]string, 0, len(cached))
-			for _, j := range cached {
-				names = append(names, j.Name)
-			}
-			slog.Info("GetJobs returned", "namespace", ns, "count", len(cached), "jobs", names, "cached", true)
+			slog.Info("GetJobs returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
 	}
@@ -167,12 +147,7 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 		res = append(res, MapJobToSummary(j))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetJobs(ns, res) })
-
-	names := make([]string, 0, len(res))
-	for _, j := range res {
-		names = append(names, j.Name)
-	}
-	slog.Info("GetJobs returned", "namespace", ns, "count", len(res), "jobs", names)
+	slog.Info("GetJobs returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
@@ -188,11 +163,7 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetCronJobs(ns); ok && len(cached) > 0 {
-			names := make([]string, 0, len(cached))
-			for _, cj := range cached {
-				names = append(names, cj.Name)
-			}
-			slog.Info("GetCronJobs returned", "namespace", ns, "count", len(cached), "cronjobs", names, "cached", true)
+			slog.Info("GetCronJobs returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
 	}
@@ -222,65 +193,33 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 		res = append(res, MapCronJobToSummary(cj))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetCronJobs(ns, res) })
-
-	names := make([]string, 0, len(res))
-	for _, cj := range res {
-		names = append(names, cj.Name)
-	}
-	slog.Info("GetCronJobs returned", "namespace", ns, "count", len(res), "cronjobs", names)
+	slog.Info("GetCronJobs returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
 // TriggerCronJob creates and triggers an immediate execution of a new Job from a CronJob.
 func (b *KubeBridge) TriggerCronJob(contextName, namespace, cronJobName string) (*JobSummary, error) {
-	slog.Info("TriggerCronJob called", "context", contextName, "cronjob", cronJobName, "namespace", namespace)
-	ctx := b.getContext()
-	clientset, err := b.clientsetForMutation(contextName)
-	if err != nil {
-		slog.Error("TriggerCronJob failed: unable to acquire clientset", "cronjob", cronJobName, "namespace", namespace, "error", err)
-		return nil, err
-	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	createdJob, err := kube.TriggerCronJob(timeoutCtx, clientset, namespace, cronJobName)
-	if err != nil {
-		slog.Error("TriggerCronJob failed", "cronjob", cronJobName, "namespace", namespace, "error", err)
-		if apierrors.IsForbidden(err) {
-			return nil, NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden triggering cronjob %q in namespace %q", cronJobName, namespace), err.Error(), false)
-		}
-		return nil, NewAppError(ErrCodeInternalError, fmt.Sprintf("failed to trigger cronjob %s/%s", namespace, cronJobName), err.Error(), false)
-	}
-
-	summary := MapJobToSummary(*createdJob)
-	slog.Info("TriggerCronJob returned", "cronjob", cronJobName, "namespace", namespace, "triggeredJob", summary.Name)
-	return &summary, nil
+	return b.createJob(contextName, "trigger", "CronJob", namespace, cronJobName, kube.TriggerCronJob)
 }
 
 // RerunJob clones and triggers re-execution of an existing Job.
 func (b *KubeBridge) RerunJob(contextName, namespace, jobName string) (*JobSummary, error) {
-	slog.Info("RerunJob called", "context", contextName, "job", jobName, "namespace", namespace)
-	ctx := b.getContext()
-	clientset, err := b.clientsetForMutation(contextName)
+	return b.createJob(contextName, "rerun", "Job", namespace, jobName, kube.RerunJob)
+}
+
+// createJob runs a mutation that starts a new Job from an existing resource and returns that Job.
+func (b *KubeBridge) createJob(
+	contextName, action, kind, namespace, name string,
+	create func(ctx context.Context, cs kubernetes.Interface, namespace, name string) (*batchv1.Job, error),
+) (*JobSummary, error) {
+	var created *batchv1.Job
+	err := b.mutateWorkload(contextName, action, kind, namespace, name, func(ctx context.Context, cs kubernetes.Interface) (err error) {
+		created, err = create(ctx, cs, namespace, name)
+		return err
+	})
 	if err != nil {
-		slog.Error("RerunJob failed: unable to acquire clientset", "job", jobName, "namespace", namespace, "error", err)
 		return nil, err
 	}
-
-	timeoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	createdJob, err := kube.RerunJob(timeoutCtx, clientset, namespace, jobName)
-	if err != nil {
-		slog.Error("RerunJob failed", "job", jobName, "namespace", namespace, "error", err)
-		if apierrors.IsForbidden(err) {
-			return nil, NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden rerunning job %q in namespace %q", jobName, namespace), err.Error(), false)
-		}
-		return nil, NewAppError(ErrCodeInternalError, fmt.Sprintf("failed to rerun job %s/%s", namespace, jobName), err.Error(), false)
-	}
-
-	summary := MapJobToSummary(*createdJob)
-	slog.Info("RerunJob returned", "job", jobName, "namespace", namespace, "newJob", summary.Name)
+	summary := MapJobToSummary(*created)
 	return &summary, nil
 }

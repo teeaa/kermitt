@@ -1,5 +1,12 @@
-/* Base fallback / Kermitt Slate & Emerald (Default Dark) */
-:root, [data-theme="kermitt"] {
+/* Log Typography & App Zoom Defaults */
+:root {
+  --log-font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --log-font-size: 12px;
+  --app-zoom: 1.0;
+}
+
+/* Base fallback / Kermitt Slate & Emerald (Default Dark). The console stays dark in light mode, so it needs this palette too */
+:root, [data-theme="kermitt"], [data-theme="light"] .bg-terminal {
   --bg-app: #080c14;
   --bg-surface: #0f172a;
   --bg-surface-hover: #1e293b;
@@ -13,11 +20,6 @@
   --accent-secondary: #06b6d4;
   --accent-glow: rgba(16, 185, 129, 0.15);
   --terminal-bg: #05080f;
-
-  /* Log Typography & App Zoom Defaults */
-  --log-font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-  --log-font-size: 12px;
-  --app-zoom: 1.0;
 
   /* Tailwind Color Token Overrides for Slate & Zinc */
   --color-slate-950: var(--bg-app);
@@ -49,6 +51,10 @@
 }
 
 /* Pure Light Mode */
+[data-theme="light"], [data-theme="light"] .bg-terminal {
+  --terminal-bg: #1e293b; /* Maintain dark console for contrast */
+}
+
 [data-theme="light"] {
   --bg-app: #f1f5f9;
   --bg-surface: #ffffff;
@@ -62,7 +68,6 @@
   --accent-primary: #059669;
   --accent-secondary: #0284c7;
   --accent-glow: rgba(5, 150, 105, 0.12);
-  --terminal-bg: #1e293b; /* Maintain dark console for contrast */
 
   /* Tailwind Color Token Overrides for Slate & Zinc */
   --color-slate-950: var(--bg-app);

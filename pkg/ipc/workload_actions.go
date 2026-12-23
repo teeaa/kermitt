@@ -46,6 +46,9 @@ func (b *KubeBridge) mutateWorkload(contextName, action, kind, namespace, name s
 	b.workloadCache.InvalidateWorkloads()
 	if err != nil {
 		slog.Error("Workload mutation failed", "action", action, "kind", kind, "namespace", namespace, "name", name, "error", err)
+		if appErr, ok := errors.AsType[*AppError](err); ok {
+			return appErr // mutate already explained it
+		}
 		return resourceError(err, action, kind, namespace, name)
 	}
 	return nil

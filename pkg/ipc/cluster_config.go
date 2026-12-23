@@ -2,10 +2,12 @@ package ipc
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,11 +25,7 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetNodes(); ok && len(cached) > 0 {
-			names := make([]string, 0, len(cached))
-			for _, n := range cached {
-				names = append(names, n.Name)
-			}
-			slog.Info("GetNodes returned", "count", len(cached), "nodes", names, "cached", true)
+			slog.Info("GetNodes returned", "count", len(cached), "cached", true)
 			return cached, nil
 		}
 	}
@@ -57,12 +55,7 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 		res = append(res, MapNodeToSummary(n))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetNodes(res) })
-
-	names := make([]string, 0, len(res))
-	for _, n := range res {
-		names = append(names, n.Name)
-	}
-	slog.Info("GetNodes returned", "count", len(res), "nodes", names)
+	slog.Info("GetNodes returned", "count", len(res))
 	return res, nil
 }
 
@@ -82,11 +75,7 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetServices(ns); ok && len(cached) > 0 {
-			names := make([]string, 0, len(cached))
-			for _, s := range cached {
-				names = append(names, s.Name)
-			}
-			slog.Info("GetServices returned", "namespace", ns, "count", len(cached), "services", names, "cached", true)
+			slog.Info("GetServices returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
 	}
@@ -116,12 +105,7 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 		res = append(res, MapServiceToSummary(s))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetServices(ns, res) })
-
-	names := make([]string, 0, len(res))
-	for _, s := range res {
-		names = append(names, s.Name)
-	}
-	slog.Info("GetServices returned", "namespace", ns, "count", len(res), "services", names)
+	slog.Info("GetServices returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
@@ -137,11 +121,7 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 
 	if b.workloadCache != nil {
 		if cached, ok := b.workloadCache.GetIngresses(ns); ok && len(cached) > 0 {
-			names := make([]string, 0, len(cached))
-			for _, ing := range cached {
-				names = append(names, ing.Name)
-			}
-			slog.Info("GetIngresses returned", "namespace", ns, "count", len(cached), "ingresses", names, "cached", true)
+			slog.Info("GetIngresses returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
 	}
@@ -171,12 +151,7 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 		res = append(res, MapIngressToSummary(ing))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetIngresses(ns, res) })
-
-	names := make([]string, 0, len(res))
-	for _, ing := range res {
-		names = append(names, ing.Name)
-	}
-	slog.Info("GetIngresses returned", "namespace", ns, "count", len(res), "ingresses", names)
+	slog.Info("GetIngresses returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
@@ -222,12 +197,7 @@ func (b *KubeBridge) GetConfigMaps(namespace string) ([]ConfigMapSummary, error)
 			Age:       FormatAge(cm.CreationTimestamp.Time),
 		})
 	}
-
-	names := make([]string, 0, len(res))
-	for _, cm := range res {
-		names = append(names, cm.Name)
-	}
-	slog.Info("GetConfigMaps returned", "namespace", ns, "count", len(res), "configmaps", names)
+	slog.Info("GetConfigMaps returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
@@ -270,12 +240,7 @@ func (b *KubeBridge) GetSecrets(namespace string) ([]SecretSummary, error) {
 			Age:       FormatAge(s.CreationTimestamp.Time),
 		})
 	}
-
-	names := make([]string, 0, len(res))
-	for _, s := range res {
-		names = append(names, s.Name)
-	}
-	slog.Info("GetSecrets returned", "namespace", ns, "count", len(res), "secrets", names)
+	slog.Info("GetSecrets returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
@@ -382,9 +347,23 @@ func totalItems(returned int, remaining *int64) int {
 // Data Inspection & Deletion API
 // ============================================================================
 
+// newConfigData returns text values as they are and binary ones as base64, since JSON can't carry raw bytes.
+func newConfigData(data map[string][]byte) *ConfigData {
+	res := &ConfigData{Values: make(map[string]string, len(data)), BinaryKeys: []string{}}
+	for k, v := range data {
+		if utf8.Valid(v) {
+			res.Values[k] = string(v)
+		} else {
+			res.Values[k] = base64.StdEncoding.EncodeToString(v)
+			res.BinaryKeys = append(res.BinaryKeys, k)
+		}
+	}
+	return res
+}
+
 // GetConfigMapData returns all key-value entries for a configmap.
 // GetConfigMapData queries CoreV1().ConfigMaps().Get().
-func (b *KubeBridge) GetConfigMapData(namespace, name string) (map[string]string, error) {
+func (b *KubeBridge) GetConfigMapData(namespace, name string) (*ConfigData, error) {
 	slog.Info("GetConfigMapData called", "namespace", namespace, "name", name)
 	ctx := b.getContext()
 	clientset, err := b.clientsetForInspect()
@@ -402,20 +381,17 @@ func (b *KubeBridge) GetConfigMapData(namespace, name string) (map[string]string
 		return nil, resourceError(err, "load", "ConfigMap", namespace, name)
 	}
 
-	res := make(map[string]string)
+	res := newConfigData(cm.BinaryData)
 	for k, v := range cm.Data {
-		res[k] = v
+		res.Values[k] = v
 	}
-	for k, v := range cm.BinaryData {
-		res[k] = string(v)
-	}
-	slog.Info("GetConfigMapData returned", "namespace", namespace, "name", name, "keysCount", len(res))
+	slog.Info("GetConfigMapData returned", "namespace", namespace, "name", name, "keysCount", len(res.Values))
 	return res, nil
 }
 
 // GetSecretData returns all decoded key-value entries for a secret.
 // GetSecretData queries CoreV1().Secrets().Get().
-func (b *KubeBridge) GetSecretData(namespace, name string) (map[string]string, error) {
+func (b *KubeBridge) GetSecretData(namespace, name string) (*ConfigData, error) {
 	slog.Info("GetSecretData called", "namespace", namespace, "name", name)
 	ctx := b.getContext()
 	clientset, err := b.clientsetForInspect()
@@ -433,11 +409,8 @@ func (b *KubeBridge) GetSecretData(namespace, name string) (map[string]string, e
 		return nil, resourceError(err, "load", "Secret", namespace, name)
 	}
 
-	res := make(map[string]string)
-	for k, v := range sec.Data {
-		res[k] = string(v)
-	}
-	slog.Info("GetSecretData returned", "namespace", namespace, "name", name, "keysCount", len(res))
+	res := newConfigData(sec.Data)
+	slog.Info("GetSecretData returned", "namespace", namespace, "name", name, "keysCount", len(res.Values))
 	return res, nil
 }
 

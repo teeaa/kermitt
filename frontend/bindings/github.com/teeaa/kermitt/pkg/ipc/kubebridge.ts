@@ -59,7 +59,6 @@ export function DeleteConfigMap(contextName: string, $namespace: string, name: s
 
 /**
  * DeletePod deletes a pod by name in the given namespace with an optional grace period.
- * DeletePod deletes a pod using the given context.
  */
 export function DeletePod(contextName: string, $namespace: string, podName: string, gracePeriodSeconds: number | null): $CancellablePromise<void> {
     return $Call.ByID(2822334129, contextName, $namespace, podName, gracePeriodSeconds);
@@ -144,7 +143,7 @@ export function GetClusterOverview(): $CancellablePromise<$models.ClusterOvervie
  * GetConfigMapData returns all key-value entries for a configmap.
  * GetConfigMapData queries CoreV1().ConfigMaps().Get().
  */
-export function GetConfigMapData($namespace: string, name: string): $CancellablePromise<{ [_ in string]?: string } | null> {
+export function GetConfigMapData($namespace: string, name: string): $CancellablePromise<$models.ConfigData | null> {
     return $Call.ByID(2241770165, $namespace, name);
 }
 
@@ -249,15 +248,13 @@ export function GetNodes(): $CancellablePromise<$models.NodeSummary[] | null> {
 }
 
 /**
- * GetPods returns live PodSummary items filtered by namespace.
- * Wails-compatible signature (without ctx parameter to prevent JSON unmarshaling errors).
- * GetPods returns live PodSummary items filtered by namespace.
- * Wails-compatible signature (without ctx parameter to prevent JSON unmarshaling errors).
- * GetPods queries clientset.CoreV1().Pods(namespace).List() to retrieve real pods.
- * It returns an empty slice make([]PodSummary, 0) (never nil) if no pods exist.
+ * GetPods returns PodSummary items filtered by namespace, or an empty slice (never nil) if there are none.
+ * With fromWatch it may answer from the informer's live copy instead of listing all pods again. Only pass
+ * it in response to a watch event: that event proves the copy is current, while at other times a lost
+ * connection could make it silently out of date.
  */
-export function GetPods($namespace: string): $CancellablePromise<$models.PodSummary[] | null> {
-    return $Call.ByID(1278043739, $namespace);
+export function GetPods($namespace: string, fromWatch: boolean): $CancellablePromise<$models.PodSummary[] | null> {
+    return $Call.ByID(1278043739, $namespace, fromWatch);
 }
 
 /**
@@ -286,7 +283,7 @@ export function GetResourceYAML(kind: string, $namespace: string, name: string):
  * GetSecretData returns all decoded key-value entries for a secret.
  * GetSecretData queries CoreV1().Secrets().Get().
  */
-export function GetSecretData($namespace: string, name: string): $CancellablePromise<{ [_ in string]?: string } | null> {
+export function GetSecretData($namespace: string, name: string): $CancellablePromise<$models.ConfigData | null> {
     return $Call.ByID(2448210515, $namespace, name);
 }
 

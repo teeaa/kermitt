@@ -21,9 +21,11 @@ import {
 } from "../Common/ResourceInspector";
 import { DeploymentItem } from "./DeploymentsView";
 import { StatefulSetItem } from "./StatefulSetsView";
+import { WorkloadItem } from "./WorkloadContextMenu";
+import { useCopy } from "../../hooks/useCopy";
 
 export interface WorkloadDetailsModalProps {
-  item: DeploymentItem | StatefulSetItem | null;
+  item: WorkloadItem | null;
   resourceType: "deployment" | "statefulset";
   isOpen: boolean;
   initialTab?: "yaml" | "spec" | "events";
@@ -38,7 +40,7 @@ export const WorkloadDetailsModal: React.FC<WorkloadDetailsModalProps> = ({
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<"yaml" | "spec" | "events">(initialTab);
-  const [copied, setCopied] = useState(false);
+  const { copiedItem, copy } = useCopy();
 
   useEffect(() => {
     if (isOpen) {
@@ -72,9 +74,7 @@ export const WorkloadDetailsModal: React.FC<WorkloadDetailsModalProps> = ({
 
   const handleCopy = () => {
     if (!yaml.data) return;
-    navigator.clipboard.writeText(yaml.data);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    copy(yaml.data);
   };
 
   return (
@@ -187,7 +187,7 @@ export const WorkloadDetailsModal: React.FC<WorkloadDetailsModalProps> = ({
                     onClick={handleCopy}
                     className="absolute right-3 top-3 p-1.5 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-xs flex items-center space-x-1 z-10 transition-colors shadow"
                   >
-                    {copied ? (
+                    {copiedItem ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-400" />
                         <span className="text-emerald-400 font-medium">Copied!</span>

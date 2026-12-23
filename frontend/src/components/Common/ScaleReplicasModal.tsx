@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Layers, X, AlertTriangle, ArrowRight } from "lucide-react";
 
+// Kubernetes stores the count as a 32-bit integer
+const MAX_REPLICAS = 2 ** 31 - 1;
+
 export interface ScaleReplicasModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -123,18 +126,16 @@ export const ScaleReplicasModal: React.FC<ScaleReplicasModalProps> = ({
                   <input
                     type="number"
                     min={0}
-                    max={100}
                     value={replicas}
                     onChange={(e) => {
                       const val = parseInt(e.target.value, 10);
-                      setReplicas(isNaN(val) ? 0 : Math.max(0, Math.min(100, val)));
+                      setReplicas(isNaN(val) ? 0 : Math.max(0, Math.min(MAX_REPLICAS, val)));
                     }}
-                    className="w-14 text-center font-mono text-lg font-bold bg-slate-900 border border-slate-700 rounded py-0.5 text-cyan-300 focus:outline-none focus:border-cyan-500"
+                    className="w-24 text-center font-mono text-lg font-bold bg-slate-900 border border-slate-700 rounded py-0.5 text-cyan-300 focus:outline-none focus:border-cyan-500"
                   />
                   <button
                     type="button"
-                    disabled={replicas >= 100}
-                    onClick={() => setReplicas((prev) => Math.min(100, prev + 1))}
+                    onClick={() => setReplicas((prev) => Math.min(MAX_REPLICAS, prev + 1))}
                     className="w-7 h-7 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:hover:bg-slate-800 text-slate-200 font-bold flex items-center justify-center transition-colors"
                   >
                     +

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,22 @@ func TestGetWindowConfigPath(t *testing.T) {
 	}
 	if filepath.Base(path) != "window.json" && filepath.Base(path) != "window-state.json" {
 		t.Errorf("unexpected filename: %s", filepath.Base(path))
+	}
+}
+
+func TestLoginShellPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script")
+	}
+	shell := filepath.Join(t.TempDir(), "shell")
+	script := "#!/bin/sh\necho 'welcome from the profile'\nPATH=/home/me/google-cloud-sdk/bin:/usr/bin:/bin\nexport PATH\nexec sh -c \"$2\"\n"
+	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := loginShellPath(shell), "/home/me/google-cloud-sdk/bin:/usr/bin:/bin"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if got := loginShellPath("/no/such/shell"); got != "" {
+		t.Fatalf("expected no PATH from a missing shell, got %q", got)
 	}
 }

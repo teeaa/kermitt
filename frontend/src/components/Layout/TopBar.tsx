@@ -22,7 +22,7 @@ export interface TopBarProps {
   onOpenSidebar: () => void;
   contexts: ipc.KubeContext[];
   activeContext: string;
-  onSwitchContext: (contextName: string) => Promise<void>;
+  onSwitchContext: (contextName: string) => Promise<unknown>;
   namespaces: ipc.Namespace[];
   activeNamespace: string;
   onSelectNamespace: (namespace: string) => void;

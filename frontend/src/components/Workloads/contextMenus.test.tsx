@@ -1,13 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ipc } from "../../../wailsjs/go/models";
-import { DeploymentContextMenu } from "./DeploymentContextMenu";
-import { DeploymentItem } from "./DeploymentsView";
 import { CronJobContextMenu, JobContextMenu } from "./JobContextMenu";
 import { CronJobItem, JobItem } from "./JobsView";
 import { PodContextMenu } from "./PodContextMenu";
-import { StatefulSetContextMenu } from "./StatefulSetContextMenu";
-import { StatefulSetItem } from "./StatefulSetsView";
+import { WorkloadContextMenu, WorkloadItem } from "./WorkloadContextMenu";
 
 const mutate = vi.fn();
 const noop = () => {};
@@ -15,42 +12,25 @@ const target = { name: "api", namespace: "ns", status: "Ready" };
 const shared = { position: { x: 0, y: 0 }, onClose: noop, onInspectDetails: noop, onViewLogs: noop };
 
 const menus: [string, string[], (mutationsDisabled: boolean) => React.ReactElement][] = [
-  [
-    "deployment",
-    ["Restart Rollout", "Scale Replicas...", "Delete Deployment"],
+  ...(["Deployment", "StatefulSet"] as const).map((kind): (typeof menus)[number] => [
+    kind,
+    ["Restart Rollout", "Scale Replicas...", `Delete ${kind}`],
     (mutationsDisabled) => (
-      <DeploymentContextMenu
+      <WorkloadContextMenu
         {...shared}
-        deployment={target as DeploymentItem}
+        kind={kind}
+        item={target as WorkloadItem}
         onShowPods={noop}
-        onShowEvents={noop}
         onCopyName={noop}
-        onCopySelector={noop}
+        copyDetailLabel="Service Name"
+        onCopyDetail={noop}
         onRestartRollout={mutate}
         onScaleReplicas={mutate}
         onDelete={mutate}
         mutationsDisabled={mutationsDisabled}
       />
     ),
-  ],
-  [
-    "statefulset",
-    ["Restart Rollout", "Scale Replicas...", "Delete StatefulSet"],
-    (mutationsDisabled) => (
-      <StatefulSetContextMenu
-        {...shared}
-        statefulSet={target as StatefulSetItem}
-        onShowPods={noop}
-        onShowEvents={noop}
-        onCopyName={noop}
-        onCopyServiceName={noop}
-        onRestartRollout={mutate}
-        onScaleReplicas={mutate}
-        onDelete={mutate}
-        mutationsDisabled={mutationsDisabled}
-      />
-    ),
-  ],
+  ]),
   [
     "job",
     ["Rerun Job", "Delete Job"],

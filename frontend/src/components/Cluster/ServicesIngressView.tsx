@@ -8,9 +8,6 @@ import {
   Copy,
   Check,
   Clock,
-  ChevronUp,
-  ChevronDown,
-  ArrowUpDown,
   Sliders,
 } from "lucide-react";
 import {
@@ -24,6 +21,10 @@ import { ResourceYamlModal } from "./ResourceYamlModal";
 import { kubeApi } from "../../services/kubeApi";
 import { ipc } from "../../../wailsjs/go/models";
 import { reportApiError } from "../../hooks/useNotificationStore";
+import { ResizableTableHead } from "../Common/ResizableTableHead";
+import { useTableDensity } from "../../context/TableDensityContext";
+import { useCopy } from "../../hooks/useCopy";
+import { menuPositionAt } from "../../hooks/useDismissableMenu";
 
 export type ServiceColumnKey =
   | "name"
@@ -178,7 +179,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<"services" | "ingresses">("services");
   const [searchTerm, setSearchTerm] = useState("");
-  const [copiedItem, setCopiedItem] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy(onToast);
 
   const [servicesList, setServicesList] = useState<ipc.ServiceSummary[]>([]);
   const [ingressesList, setIngressesList] = useState<ipc.IngressSummary[]>([]);
@@ -232,12 +233,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
     defaultSort: { column: "name", direction: "asc" },
   });
 
-  const handleCopy = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedItem(id);
-    onToast(`Copied ${text} to clipboard`);
-    setTimeout(() => setCopiedItem(null), 1500);
-  };
+  const { densityClasses } = useTableDensity();
 
   const handleRowContextMenu = (
     e: React.MouseEvent,
@@ -246,26 +242,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
   ) => {
     e.preventDefault();
     e.stopPropagation();
-
-    const menuWidth = 220;
-    const menuHeight = 220;
-    const padding = 10;
-    let x = e.clientX;
-    let y = e.clientY;
-
-    if (x + menuWidth > window.innerWidth - padding) {
-      x = window.innerWidth - menuWidth - padding;
-    }
-    if (y + menuHeight > window.innerHeight - padding) {
-      y = window.innerHeight - menuHeight - padding;
-    }
-
-    setRowContextMenu({
-      x: Math.max(padding, x),
-      y: Math.max(padding, y),
-      item,
-      type,
-    });
+    setRowContextMenu({ ...menuPositionAt(e, 220, 220), item, type });
   };
 
   // Filter Services
@@ -413,49 +390,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
       <div className="flex-1 overflow-auto bg-slate-950 relative">
         {activeTab === "services" ? (
           <table className="w-full text-left border-collapse text-xs table-fixed">
-            <thead className="bg-slate-900/90 text-slate-400 font-semibold border-b border-slate-800 sticky top-0 z-10 backdrop-blur-xs select-none">
-              <tr>
-                {svcTable.visibleColumns.map((col) => {
-                  const width = svcTable.columnWidths[col.key];
-                  const isSorted = svcTable.sortConfig?.column === col.key;
-                  const sortDir = isSorted ? svcTable.sortConfig?.direction : null;
-
-                  return (
-                    <th
-                      key={col.key}
-                      style={{ width: `${width}px` }}
-                      onContextMenu={svcTable.handleHeaderContextMenu}
-                      className="p-2.5 relative group cursor-pointer hover:text-slate-200 transition-colors"
-                    >
-                      <div
-                        className="flex items-center space-x-1.5"
-                        onClick={() => svcTable.handleSortClick(col)}
-                      >
-                        <span className="truncate font-medium">{col.label}</span>
-                        <span className="text-slate-500 group-hover:text-slate-400">
-                          {sortDir === "asc" ? (
-                            <ChevronUp className="w-3 h-3 text-cyan-400" />
-                          ) : sortDir === "desc" ? (
-                            <ChevronDown className="w-3 h-3 text-cyan-400" />
-                          ) : (
-                            <ArrowUpDown className="w-2.5 h-2.5 opacity-0 group-hover:opacity-60" />
-                          )}
-                        </span>
-                      </div>
-
-                      {col.resizable && (
-                        <div
-                          onMouseDown={(e) => svcTable.handleResizeStart(e, col)}
-                          className={`absolute right-0 top-0 bottom-0 w-1.5 hover:bg-cyan-500/60 cursor-col-resize z-20 ${
-                            svcTable.resizingColKey === col.key ? "bg-cyan-500" : ""
-                          }`}
-                        />
-                      )}
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
+            <ResizableTableHead table={svcTable} onAutoFit={(key) => svcTable.handleAutoFitColumn(key, filteredServices)} />
             <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
               {sortedServices.length === 0 ? (
                 <tr>
@@ -485,7 +420,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                       switch (col.key) {
                         case "name":
                           return (
-                            <td key={col.key} className="p-2.5 font-sans font-medium text-slate-200 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} font-sans font-medium text-slate-200 truncate`}>
                               <div className="flex items-center space-x-2">
                                 <Network className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
                                 <span className="truncate">{svc.name}</span>
@@ -493,7 +428,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleCopy(svc.name, `svc-${svc.name}`);
+                                    copy(svc.name, `Copied ${svc.name} to clipboard`, `svc-${svc.name}`);
                                   }}
                                   title="Copy service name"
                                   className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-slate-300 transition-opacity"
@@ -509,13 +444,13 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                           );
                         case "namespace":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-400 truncate`}>
                               {svc.namespace}
                             </td>
                           );
                         case "type":
                           return (
-                            <td key={col.key} className="p-2.5 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} truncate`}>
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
                                   svc.type === "LoadBalancer"
@@ -531,25 +466,25 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                           );
                         case "clusterIp":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-300 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-300 truncate`}>
                               {svc.clusterIp}
                             </td>
                           );
                         case "externalIp":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-300 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-300 truncate`}>
                               {svc.externalIp}
                             </td>
                           );
                         case "ports":
                           return (
-                            <td key={col.key} className="p-2.5 text-cyan-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-cyan-400 truncate`}>
                               {svc.ports}
                             </td>
                           );
                         case "age":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-400 truncate`}>
                               <div className="flex items-center space-x-1">
                                 <Clock className="w-3 h-3 text-slate-500 flex-shrink-0" />
                                 <span>{svc.age}</span>
@@ -567,49 +502,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
           </table>
         ) : (
           <table className="w-full text-left border-collapse text-xs table-fixed">
-            <thead className="bg-slate-900/90 text-slate-400 font-semibold border-b border-slate-800 sticky top-0 z-10 backdrop-blur-xs select-none">
-              <tr>
-                {ingTable.visibleColumns.map((col) => {
-                  const width = ingTable.columnWidths[col.key];
-                  const isSorted = ingTable.sortConfig?.column === col.key;
-                  const sortDir = isSorted ? ingTable.sortConfig?.direction : null;
-
-                  return (
-                    <th
-                      key={col.key}
-                      style={{ width: `${width}px` }}
-                      onContextMenu={ingTable.handleHeaderContextMenu}
-                      className="p-2.5 relative group cursor-pointer hover:text-slate-200 transition-colors"
-                    >
-                      <div
-                        className="flex items-center space-x-1.5"
-                        onClick={() => ingTable.handleSortClick(col)}
-                      >
-                        <span className="truncate font-medium">{col.label}</span>
-                        <span className="text-slate-500 group-hover:text-slate-400">
-                          {sortDir === "asc" ? (
-                            <ChevronUp className="w-3 h-3 text-cyan-400" />
-                          ) : sortDir === "desc" ? (
-                            <ChevronDown className="w-3 h-3 text-cyan-400" />
-                          ) : (
-                            <ArrowUpDown className="w-2.5 h-2.5 opacity-0 group-hover:opacity-60" />
-                          )}
-                        </span>
-                      </div>
-
-                      {col.resizable && (
-                        <div
-                          onMouseDown={(e) => ingTable.handleResizeStart(e, col)}
-                          className={`absolute right-0 top-0 bottom-0 w-1.5 hover:bg-cyan-500/60 cursor-col-resize z-20 ${
-                            ingTable.resizingColKey === col.key ? "bg-cyan-500" : ""
-                          }`}
-                        />
-                      )}
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
+            <ResizableTableHead table={ingTable} onAutoFit={(key) => ingTable.handleAutoFitColumn(key, filteredIngresses)} />
             <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
               {sortedIngresses.length === 0 ? (
                 <tr>
@@ -639,7 +532,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                       switch (col.key) {
                         case "name":
                           return (
-                            <td key={col.key} className="p-2.5 font-sans font-medium text-slate-200 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} font-sans font-medium text-slate-200 truncate`}>
                               <div className="flex items-center space-x-2">
                                 <Globe className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
                                 <span className="truncate">{ing.name}</span>
@@ -647,7 +540,7 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    handleCopy(ing.name, `ing-${ing.name}`);
+                                    copy(ing.name, `Copied ${ing.name} to clipboard`, `ing-${ing.name}`);
                                   }}
                                   title="Copy ingress name"
                                   className="opacity-0 group-hover:opacity-100 p-0.5 text-slate-500 hover:text-slate-300 transition-opacity"
@@ -663,31 +556,31 @@ export const ServicesIngressView: React.FC<ServicesIngressViewProps> = ({
                           );
                         case "namespace":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-400 truncate`}>
                               {ing.namespace}
                             </td>
                           );
                         case "hosts":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-300 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-300 truncate`}>
                               {ing.hosts}
                             </td>
                           );
                         case "endpoints":
                           return (
-                            <td key={col.key} className="p-2.5 text-cyan-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-cyan-400 truncate`}>
                               {ing.endpoints}
                             </td>
                           );
                         case "className":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-400 truncate`}>
                               {ing.className}
                             </td>
                           );
                         case "age":
                           return (
-                            <td key={col.key} className="p-2.5 text-slate-400 truncate">
+                            <td key={col.key} className={`${densityClasses.cellPadding} text-slate-400 truncate`}>
                               <div className="flex items-center space-x-1">
                                 <Clock className="w-3 h-3 text-slate-500 flex-shrink-0" />
                                 <span>{ing.age}</span>

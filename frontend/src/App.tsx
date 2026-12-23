@@ -35,6 +35,8 @@ import {
   CheckCircle2,
 } from "lucide-react";
 
+const WATCH_REFRESH_INTERVAL_MS = 30_000;
+
 export function App() {
   // Theme management hook (applies CSS variables to document root)
   useTheme();
@@ -361,18 +363,6 @@ function MainWindow() {
     fetchWorkloadCounts();
   }, [fetchWorkloadCounts]);
 
-  // Switch to pods view and filter by workload name
-  const handleShowWorkloadPods = useCallback((workloadName: string, namespace: string) => {
-    setActiveResource("pods");
-    if (namespace && namespace !== "all") {
-      setActiveNamespace(namespace);
-    }
-    const cleanPrefix = workloadName.split("-")[0] || workloadName;
-    setPodSearchTerm(cleanPrefix);
-    setToastMessage(`Filtered pods for: ${workloadName}`);
-    setTimeout(() => setToastMessage(null), 3500);
-  }, [setActiveResource]);
-
   // Handler: Change active namespace with state logging and backend IPC sync
   const handleSelectNamespace = useCallback(async (ns: string) => {
     console.debug("[STATE] Active namespace switched to:", ns);
@@ -383,6 +373,17 @@ function MainWindow() {
       console.warn("[APP] Error syncing active namespace with backend:", err);
     }
   }, []);
+
+  // Switch to pods view and filter by workload name
+  const handleShowWorkloadPods = useCallback((workloadName: string, namespace: string) => {
+    setActiveResource("pods");
+    if (namespace && namespace !== "all") {
+      handleSelectNamespace(namespace);
+    }
+    setPodSearchTerm(workloadName);
+    setToastMessage(`Filtered pods for: ${workloadName}`);
+    setTimeout(() => setToastMessage(null), 3500);
+  }, [setActiveResource, handleSelectNamespace]);
 
   // Track latest namespaces in a ref so pod refreshes can detect newly visible namespaces
   // without re-triggering pod fetches on namespace list updates.
@@ -480,6 +481,8 @@ function MainWindow() {
       } catch (err: any) {
         console.error("[STARTUP] Fast path bootstrap failed:", err);
         setErrorMessage(err?.message || "Failed to initialize Kubernetes connection");
+        setIsContextsLoading(false);
+        setIsNamespacesLoading(false);
       }
     }
 
@@ -582,13 +585,13 @@ function MainWindow() {
   const podRequestSeqRef = useRef(0);
 
   // Fetch pods whenever activeContext or activeNamespace changes after bootstrap
-  const refreshPods = useCallback(async () => {
+  const refreshPods = useCallback(async (fromWatch = false) => {
     if (!activeContext) return;
     const seq = ++podRequestSeqRef.current;
     setLoadingPods(true);
     setErrorMessage(null);
     try {
-      const podList = await kubeApi.getPods(activeNamespace);
+      const podList = await kubeApi.getPods(activeNamespace, fromWatch);
       if (seq !== podRequestSeqRef.current) return;
       const safePods = Array.isArray(podList) ? podList : [];
       setPods(safePods);
@@ -646,8 +649,8 @@ function MainWindow() {
     refreshClusterConfigCounts();
   }, [refreshClusterConfigCounts]);
 
-  // Handler: Switch Context
-  const handleSwitchContext = async (contextName: string) => {
+  // Handler: Switch Context. Reports whether the context is now active.
+  const handleSwitchContext = async (contextName: string): Promise<boolean> => {
     console.debug("[STATE] Active context switched to:", contextName);
     setSelectedPod(null);
     setSelectedWorkload(null);
@@ -683,14 +686,16 @@ function MainWindow() {
       setNamespaces(Array.isArray(nsList) ? nsList : []);
       setClusterOverview(overview ?? null);
       setClusterHealthInfo(healthInfo ?? null);
-      setIsContextsLoading(false);
-      setIsNamespacesLoading(false);
       // Reconnecting to the same context changes no state, so nothing else would reload the pods
       if (contextName === activeContext) refreshPods();
+      return true;
     } catch (err: any) {
       console.error("[APP] Failed to switch context:", err);
       setErrorMessage(err?.message || `Failed to switch context to ${contextName}`);
+      return false;
     } finally {
+      setIsContextsLoading(false);
+      setIsNamespacesLoading(false);
       setLoadingContext(false);
     }
   };
@@ -699,17 +704,35 @@ function MainWindow() {
   useEffect(() => {
     if (!activeContext) return;
 
-    const unsubRefresh = kubeApi.subscribeToClusterRefresh(() => {
-      if (typeof document !== "undefined" && document.hidden) {
-        return;
-      }
-      refreshPods();
+    // Everything but the pods is only behind badges and pickers, and takes a dozen cluster-wide
+    // lists. Pods change all the time in a busy cluster, so those changes reload it only this often.
+    let lastRefresh = Date.now();
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const refreshAllButPods = () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = undefined;
+      lastRefresh = Date.now();
       refreshClusterConfigCounts();
       fetchWorkloadCounts();
       handleRefreshNamespaces();
       handleRefreshContexts();
       kubeApi.getClusterOverview().then((o) => setClusterOverview(o ?? null)).catch(() => {});
       kubeApi.getClusterHealthInfo().then((h) => setClusterHealthInfo(h ?? null)).catch(() => {});
+    };
+
+    const unsubRefresh = kubeApi.subscribeToClusterRefresh((fromWatch) => {
+      if (typeof document !== "undefined" && document.hidden) {
+        return;
+      }
+      refreshPods(fromWatch);
+      if (!fromWatch) {
+        refreshAllButPods();
+      } else {
+        refreshTimer ??= setTimeout(
+          refreshAllButPods,
+          Math.max(0, lastRefresh + WATCH_REFRESH_INTERVAL_MS - Date.now())
+        );
+      }
     });
 
     const unsubResource = kubeApi.subscribeToResourceChanges((event) => {
@@ -722,6 +745,7 @@ function MainWindow() {
     });
 
     return () => {
+      clearTimeout(refreshTimer);
       unsubRefresh();
       unsubResource();
     };
@@ -752,7 +776,8 @@ function MainWindow() {
 
   // Handler: Select Pod (opens Log Drawer)
   const handleSelectPod = useCallback((pod: ipc.PodSummary, previous = false) => {
-    setSelectedPod(pod);
+    // A new object, so that choosing the same pod again reopens a closed log tab
+    setSelectedPod({ ...pod });
     setSelectedPodIsPrevious(previous);
     setSelectedWorkload(null);
     setCombinedPods(null);
@@ -768,7 +793,7 @@ function MainWindow() {
   // Handler: View Combined Logs for multiple pods (opens single multiplexed Log Drawer tab)
   const handleViewCombinedLogs = useCallback((podsToCombine: ipc.PodSummary[]) => {
     if (!podsToCombine || podsToCombine.length === 0) return;
-    setCombinedPods(podsToCombine);
+    setCombinedPods([...podsToCombine]);
     setSelectedPod(null);
     setSelectedWorkload(null);
   }, []);
@@ -790,10 +815,10 @@ function MainWindow() {
   // Handler: Click Pinned Item (Switches context, namespace, and filters pods)
   const handleSelectPin = async (pin: PinnedItem) => {
     if (pin.context && pin.context !== activeContext) {
-      await handleSwitchContext(pin.context);
+      if (!(await handleSwitchContext(pin.context))) return;
     }
     if (pin.namespace) {
-      setActiveNamespace(pin.namespace);
+      await handleSelectNamespace(pin.namespace);
     }
     if (pin.podPattern) {
       setPodSearchTerm(pin.podPattern);
@@ -866,7 +891,7 @@ function MainWindow() {
       if (type === "kill") {
         await kubeApi.deletePod(activeContext, pod.namespace, pod.name, isForceTermination ? 0 : undefined);
         setToastMessage(`Pod ${pod.name} terminated${isForceTermination ? " (forced)" : ""}.`);
-        setPods((prev) => prev.filter((p) => p.name !== pod.name));
+        setPods((prev) => prev.filter((p) => p.name !== pod.name || p.namespace !== pod.namespace));
       } else if (type === "restart") {
         await kubeApi.restartPod(activeContext, pod.namespace, pod.name);
         setToastMessage(`Pod ${pod.name} restarted. Replacement pod spinning up.`);
@@ -1002,7 +1027,7 @@ function MainWindow() {
                   selectedPod={selectedPod}
                   onSelectPod={handleSelectPod}
                   loading={loadingPods}
-                  onRefresh={refreshPods}
+                  onRefresh={() => refreshPods()}
                   activeNamespace={activeNamespace}
                   onSelectNamespace={handleSelectNamespace}
                   isPodPinned={isPodCurrentlyPinned}
@@ -1101,7 +1126,7 @@ function MainWindow() {
             ) : (
               <div className="h-full flex flex-col min-w-0">
                 <JobsView
-                  key={activeContext}
+                  key={`${activeContext}-${activeResource}`}
                   resourceType={activeResource}
                   activeNamespace={activeNamespace}
                   activeContext={activeContext}

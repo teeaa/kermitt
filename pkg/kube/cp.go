@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -416,7 +417,9 @@ func CopyToPod(
 	var bytesWritten int64
 	var filesCount int
 	var tarErr error
+	tarDone := make(chan struct{})
 	go func() {
+		defer close(tarDone)
 		bytesWritten, filesCount, tarErr = makeTarFromLocalPath(opts.LocalPath, targetName, pw)
 		_ = pw.CloseWithError(tarErr)
 	}()
@@ -436,6 +439,7 @@ func CopyToPod(
 		&stderrBuf,
 	)
 	_ = pr.Close()
+	<-tarDone
 
 	// Fallback to `sh -c 'cat > "$1"'` for single files if container lacks `tar`
 	if execErr != nil && !info.IsDir() && isTarNotFound(execErr, stderrBuf.String()) {
@@ -479,7 +483,8 @@ func CopyToPod(
 		}, nil
 	}
 
-	if tarErr != nil {
+	// A closed pipe only means the container stopped reading; execErr holds the reason
+	if tarErr != nil && !errors.Is(tarErr, io.ErrClosedPipe) {
 		return nil, fmt.Errorf("failed archiving local path: %w", tarErr)
 	}
 	if execErr != nil {
@@ -645,6 +650,8 @@ func ListContainerFiles(
 		dirPath = "/"
 	}
 	cleanedDir := path.Clean(dirPath)
+	// The trailing slash makes ls list the folder behind a link instead of the link itself
+	lsTarget := strings.TrimSuffix(cleanedDir, "/") + "/"
 	resolvedContainer, err := resolveContainerName(ctx, clientset, namespace, podName, containerName)
 	if err != nil {
 		return nil, err
@@ -658,7 +665,7 @@ func ListContainerFiles(
 		namespace,
 		podName,
 		resolvedContainer,
-		[]string{"ls", "-la", cleanedDir},
+		[]string{"ls", "-la", lsTarget},
 		nil,
 		&stdoutBuf,
 		&stderrBuf,
@@ -671,7 +678,41 @@ func ListContainerFiles(
 		return nil, fmt.Errorf("failed listing %s: %w", cleanedDir, execErr)
 	}
 
-	return parseLsOutput(stdoutBuf.String(), cleanedDir), nil
+	entries := parseLsOutput(stdoutBuf.String(), cleanedDir)
+	if slices.ContainsFunc(entries, isSymlink) {
+		// -L follows links and -p ends folder names with a slash. ls also fails when any link is broken,
+		// but still lists the others, so the error is ignored.
+		var followed bytes.Buffer
+		_ = runExecCommand(ctx, clientset, restConfig, namespace, podName, resolvedContainer,
+			[]string{"ls", "-1aLp", lsTarget}, nil, &followed, io.Discard)
+		markLinkedDirs(entries, followed.String())
+	}
+	sortFileEntries(entries)
+	return entries, nil
+}
+
+func isSymlink(e ContainerFileEntry) bool {
+	return strings.HasPrefix(e.Permissions, "l")
+}
+
+// markLinkedDirs marks the links that lead to folders, given the output of `ls -1aLp`.
+func markLinkedDirs(entries []ContainerFileEntry, followed string) {
+	names := strings.Split(followed, "\n")
+	for i := range entries {
+		if isSymlink(entries[i]) && slices.Contains(names, entries[i].Name+"/") {
+			entries[i].IsDir = true
+		}
+	}
+}
+
+// sortFileEntries sorts folders first, then alphabetically.
+func sortFileEntries(entries []ContainerFileEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return entries[i].Name < entries[j].Name
+	})
 }
 
 // parseLsOutput parses GNU/BusyBox `ls -la` lines into structured ContainerFileEntry records.
@@ -680,7 +721,7 @@ func parseLsOutput(output, baseDir string) []ContainerFileEntry {
 	entries := make([]ContainerFileEntry, 0, len(lines))
 
 	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
+		line := strings.TrimRight(raw, "\r")
 		if line == "" || strings.HasPrefix(line, "total ") {
 			continue
 		}
@@ -695,10 +736,14 @@ func parseLsOutput(output, baseDir string) []ContainerFileEntry {
 		}
 		size := fields[4]
 		modified := strings.Join(fields[5:8], " ")
-		name := strings.Join(fields[8:], " ")
+		// The name is the rest of the line after one space, because it can hold spaces itself
+		name := line
+		for range 8 {
+			_, name, _ = strings.Cut(strings.TrimLeft(name, " "), " ")
+		}
 		// Handle symlink display "foo -> /bar"
-		if arrowIdx := strings.Index(name, " -> "); arrowIdx != -1 {
-			name = name[:arrowIdx]
+		if perms[0] == 'l' {
+			name, _, _ = strings.Cut(name, " -> ")
 		}
 		if name == "." || name == ".." {
 			continue
@@ -714,14 +759,6 @@ func parseLsOutput(output, baseDir string) []ContainerFileEntry {
 			Modified:    modified,
 		})
 	}
-
-	// Sort directories first, then alphabetically
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
-		}
-		return entries[i].Name < entries[j].Name
-	})
 
 	return entries
 }

@@ -1,5 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from "react";
 import { AlertOctagon, RotateCcw, ChevronDown, ChevronRight, Copy, Check } from "lucide-react";
+import { copyText } from "../../utils/clipboard";
 
 interface Props {
   children: ReactNode;
@@ -49,14 +50,14 @@ export class ErrorBoundary extends Component<Props, State> {
     window.location.reload();
   };
 
-  private handleCopy = () => {
+  private handleCopy = async () => {
     const errorText = [
       `Error: ${this.state.error?.message || "Unknown error"}`,
       `Stack: ${this.state.error?.stack || "No stack trace"}`,
       `Component Stack: ${this.state.errorInfo?.componentStack || "No component stack"}`,
     ].join("\n\n");
 
-    navigator.clipboard.writeText(errorText);
+    if (!(await copyText(errorText))) return;
     this.setState({ copied: true });
     setTimeout(() => this.setState({ copied: false }), 2000);
   };

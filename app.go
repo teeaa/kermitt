@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -87,18 +89,6 @@ func (a *App) SetNotificationService(ns *notifications.NotificationService) {
 	a.notifier = ns
 }
 
-// CopyToClipboard copies text to the system clipboard using Wails v3 application clipboard.
-func (a *App) CopyToClipboard(text string) error {
-	app := application.Get()
-	if app == nil || app.Clipboard == nil {
-		return fmt.Errorf("clipboard not available")
-	}
-	if !app.Clipboard.SetText(text) {
-		return fmt.Errorf("failed to copy text to clipboard")
-	}
-	return nil
-}
-
 // GetAppVersion returns the application version exposed to the frontend.
 func (a *App) GetAppVersion() string {
 	return version
@@ -121,29 +111,51 @@ func (a *App) FocusWindow(name string) bool {
 	return false
 }
 
-// OpenLogWindow opens a new independent WebviewWindow streaming live logs for a pod.
+// LogWindowStream is one container whose logs a log window shows.
+type LogWindowStream struct {
+	Namespace     string `json:"namespace"`
+	PodName       string `json:"podName"`
+	ContainerName string `json:"containerName"`
+}
+
+// logWindowURL returns the address of a log window. DedicatedLogWindow.tsx reads its parameters.
+func logWindowURL(title string, streams []LogWindowStream, previous bool) (string, error) {
+	encoded, err := json.Marshal(streams)
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	q.Set("window", "log")
+	q.Set("title", title)
+	q.Set("streams", string(encoded))
+	q.Set("previous", strconv.FormatBool(previous))
+	return "/?" + q.Encode(), nil
+}
+
+// OpenLogWindow opens a new independent WebviewWindow with the logs of the given containers: live
+// ones, or those of the previous run.
 // Because log streaming is handled by Wails v3 event bus and client-go background streams,
 // it continues updating independently even when active context or namespace changes in the main window.
-func (a *App) OpenLogWindow(streamID, podName, namespace, containerName string) error {
+func (a *App) OpenLogWindow(title string, streams []LogWindowStream, previous bool) error {
+	if len(streams) == 0 {
+		return fmt.Errorf("no log streams to show")
+	}
 	app := application.Get()
 	if app == nil {
 		return fmt.Errorf("application not running")
 	}
 
 	seq := a.logWindowSeq.Add(1)
-	windowName := fmt.Sprintf("log-%d-%s", seq, podName)
+	windowName := fmt.Sprintf("log-%d-%s", seq, streams[0].PodName)
 
-	q := url.Values{}
-	q.Set("window", "log")
-	q.Set("streamId", streamID)
-	q.Set("podName", podName)
-	q.Set("namespace", namespace)
-	q.Set("container", containerName)
-	targetURL := "/?" + q.Encode()
+	targetURL, err := logWindowURL(title, streams, previous)
+	if err != nil {
+		return err
+	}
 
 	opts := application.WebviewWindowOptions{
 		Name:             windowName,
-		Title:            fmt.Sprintf("Logs: %s [%s]", podName, namespace),
+		Title:            fmt.Sprintf("Logs: %s [%s]", title, streams[0].Namespace),
 		Width:            960,
 		Height:           640,
 		MinWidth:         480,

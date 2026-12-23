@@ -135,7 +135,7 @@ func TestKubeBridge_GetPods_NeverNil(t *testing.T) {
 	}
 
 	bridge := NewKubeBridge(cm)
-	pods, _ := bridge.GetPods("nonexistent-namespace-xyz-123")
+	pods, _ := bridge.GetPods("nonexistent-namespace-xyz-123", false)
 	if pods == nil {
 		t.Fatalf("expected GetPods to return non-nil empty slice, got nil")
 	}
@@ -149,7 +149,7 @@ func TestKubeBridge_GetPods_AllNamespace(t *testing.T) {
 
 	bridge := NewKubeBridge(cm)
 	for _, ns := range []string{"all", "", "*"} {
-		pods, _ := bridge.GetPods(ns)
+		pods, _ := bridge.GetPods(ns, false)
 		if pods == nil {
 			t.Fatalf("expected GetPods(%q) to return non-nil slice, got nil", ns)
 		}

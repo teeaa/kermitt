@@ -10,10 +10,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { useNotifications, notificationStore, AppNotification } from "../../hooks/useNotificationStore";
+import { useCopy } from "../../hooks/useCopy";
 
 export const ErrorAlert: React.FC = () => {
   const notifications = useNotifications();
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy();
   const [expandedDetailsId, setExpandedDetailsId] = useState<string | null>(null);
 
   if (notifications.length === 0) {
@@ -30,9 +31,7 @@ export const ErrorAlert: React.FC = () => {
       .filter(Boolean)
       .join("\n");
 
-    navigator.clipboard.writeText(textToCopy);
-    setCopiedId(item.id);
-    setTimeout(() => setCopiedId(null), 2000);
+    copy(textToCopy, "", item.id);
   };
 
   const toggleDetails = (id: string) => {
@@ -60,7 +59,7 @@ export const ErrorAlert: React.FC = () => {
       )}
 
       {notifications.map((item) => {
-        const isCopied = copiedId === item.id;
+        const isCopied = copiedItem === item.id;
         const isExpanded = expandedDetailsId === item.id;
 
         return (

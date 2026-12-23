@@ -11,9 +11,6 @@ import {
   Boxes,
   XCircle,
   Sliders,
-  ChevronUp,
-  ChevronDown,
-  ArrowUpDown,
   Eye,
   EyeOff,
 } from "lucide-react";
@@ -30,11 +27,24 @@ import { ColumnVisibilityMenu } from "../Common/ColumnVisibilityMenu";
 import { HistoryInput } from "../Common/HistoryInput";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { useKeyboardNav } from "../../hooks/useKeyboardNav";
+import { ResizableTableHead } from "../Common/ResizableTableHead";
+import { useCopy } from "../../hooks/useCopy";
+import { menuPositionAt } from "../../hooks/useDismissableMenu";
+import { useVirtualRows } from "../../hooks/useVirtualRows";
 
 export function isCompletedPod(pod: ipc.PodSummary): boolean {
   const s = String(pod.status || "").toLowerCase();
   return s === "completed" || s === "succeeded";
 }
+
+// A pod's status is whatever reason Kubernetes gives, so the healthy ones are listed, not the bad ones
+const HEALTHY_STATUS = /^(Init:)?(Running|Pending|ContainerCreating|PodInitializing|Terminating)$/;
+
+function hasIssue(pod: ipc.PodSummary): boolean {
+  return !isCompletedPod(pod) && !HEALTHY_STATUS.test(pod.status);
+}
+
+const podKey = (pod: ipc.PodSummary) => `${pod.namespace}/${pod.name}`;
 
 const STORAGE_KEY_SHOW_COMPLETED = "kermitt:show-completed-pods";
 
@@ -219,6 +229,13 @@ interface PodTableProps {
   onCopyFiles?: (pod: ipc.PodSummary) => void;
 }
 
+/** Stands in for the rows outside the visible part of the list */
+const SpacerRow = ({ height }: { height: number }) => (
+  <tr aria-hidden="true">
+    <td style={{ height, padding: 0 }} />
+  </tr>
+);
+
 type StatusFilterType = "ALL" | "RUNNING" | "ISSUES" | "PENDING" | "COMPLETED";
 
 export const PodTable: React.FC<PodTableProps> = ({
@@ -257,7 +274,7 @@ export const PodTable: React.FC<PodTableProps> = ({
       return false;
     }
   });
-  const [copiedPodName, setCopiedPodName] = useState<string | null>(null);
+  const { copiedItem, copy } = useCopy(onToast);
 
   const toggleShowCompleted = () => {
     setShowCompleted((prev) => {
@@ -270,15 +287,15 @@ export const PodTable: React.FC<PodTableProps> = ({
   };
 
   // Multi-pod selection state
-  const [selectedPodNames, setSelectedPodNames] = useState<string[]>([]);
+  const [selectedPodKeys, setSelectedPodKeys] = useState<string[]>([]);
   const [lastClickedIndex, setLastClickedIndex] = useState<number | null>(null);
 
-  // Keep selectedPodNames in sync if single selectedPod prop is passed externally
+  // Keep selectedPodKeys in sync if single selectedPod prop is passed externally
   useEffect(() => {
     if (selectedPod) {
-      setSelectedPodNames((prev) => {
-        if (prev.includes(selectedPod.name)) return prev;
-        return [selectedPod.name];
+      setSelectedPodKeys((prev) => {
+        const key = podKey(selectedPod);
+        return prev.includes(key) ? prev : [key];
       });
     }
   }, [selectedPod]);
@@ -293,32 +310,15 @@ export const PodTable: React.FC<PodTableProps> = ({
 
   // Sorting State
   // Shared Table Columns & Resizing Hook
-  const {
-    columns: allColumns,
-    visibleColumns,
-    columnWidths,
-    columnVisibility,
-    sortConfig,
-    resizingColKey,
-    contextMenu,
-    contextMenuRef,
-    handleResizeStart,
-    handleAutoFitColumn: triggerAutoFit,
-    handleSortClick,
-    handleHeaderContextMenu,
-    toggleColumnVisibility,
-    resetToDefaults,
-    closeContextMenu,
-    setSortConfig,
-    setContextMenu,
-  } = useTableColumns<ColumnKey>({
+  const table = useTableColumns<ColumnKey>({
     resourceKey: "pods",
     columns: COLUMNS,
   });
+  const { visibleColumns, columnVisibility, sortConfig, setSortConfig } = table;
 
   // Handle Double-Click Column Auto-Fit
   const handleAutoFitColumn = (colKey: ColumnKey) => {
-    triggerAutoFit(colKey, safePods, (pod: ipc.PodSummary, key: ColumnKey) => {
+    table.handleAutoFitColumn(colKey, safePods, (pod: ipc.PodSummary, key: ColumnKey) => {
       switch (key) {
         case "status":
           return pod.status;
@@ -365,14 +365,6 @@ export const PodTable: React.FC<PodTableProps> = ({
     }
   };
 
-  const handleCopyName = (e: React.MouseEvent, name: string) => {
-    e.stopPropagation();
-    navigator.clipboard.writeText(name);
-    setCopiedPodName(name);
-    setTimeout(() => setCopiedPodName(null), 1500);
-  };
-
-
   // Filtered pods
   const filteredPods = useMemo(() => {
     return safePods.filter((pod) => {
@@ -394,12 +386,7 @@ export const PodTable: React.FC<PodTableProps> = ({
         return pod.status === "Running";
       }
       if (statusFilter === "ISSUES") {
-        return (
-          !isCompletedPod(pod) &&
-          (pod.status === "CrashLoopBackOff" ||
-            pod.status === "Failed" ||
-            pod.restartCount > 0)
-        );
+        return hasIssue(pod);
       }
       if (statusFilter === "PENDING") {
         return pod.status === "Pending";
@@ -467,18 +454,25 @@ export const PodTable: React.FC<PodTableProps> = ({
     return result;
   }, [filteredPods, sortConfig]);
 
-  const { densityClasses } = useTableDensity();
+  const { density, densityClasses } = useTableDensity();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
+
+  const rowKeys = useMemo(() => sortedAndFilteredPods.map(podKey), [sortedAndFilteredPods]);
+  const rows = useVirtualRows({
+    containerRef: tableContainerRef,
+    keys: rowKeys,
+    estimate: density === "compact" ? 32 : 44,
+  });
 
   const { focusedIndex } = useKeyboardNav<ipc.PodSummary>({
     items: sortedAndFilteredPods,
     onEnter: (pod) => {
-      setSelectedPodNames([pod.name]);
+      setSelectedPodKeys([podKey(pod)]);
       onSelectPod(pod);
     },
     onOpenLogs: (pod) => {
-      setSelectedPodNames([pod.name]);
+      setSelectedPodKeys([podKey(pod)]);
       onSelectPod(pod);
     },
     onInspect: (pod) => {
@@ -491,6 +485,7 @@ export const PodTable: React.FC<PodTableProps> = ({
     },
     searchInputRef,
     containerRef: tableContainerRef,
+    scrollToIndex: rows.scrollToIndex,
     disabled: contextMenuTarget?.isOpen,
   });
 
@@ -549,12 +544,7 @@ export const PodTable: React.FC<PodTableProps> = ({
         return;
       }
       if (p.status === "Running") running++;
-      if (
-        p.status === "CrashLoopBackOff" ||
-        p.status === "Failed" ||
-        p.restartCount > 0
-      )
-        issues++;
+      if (hasIssue(p)) issues++;
       if (p.status === "Pending") pending++;
     });
     const active = safePods.length - completed;
@@ -603,7 +593,7 @@ export const PodTable: React.FC<PodTableProps> = ({
               type="button"
               onClick={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect();
-                setContextMenu({ x: rect.left, y: rect.bottom + 5 });
+                table.setContextMenu({ x: rect.left, y: rect.bottom + 5 });
               }}
               title="Customize columns"
               className="p-1.5 rounded-md text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors border border-slate-700/60 cursor-pointer"
@@ -693,95 +683,7 @@ export const PodTable: React.FC<PodTableProps> = ({
       {/* Table Container with Horizontal Scroll Support */}
       <div ref={tableContainerRef} className="flex-1 overflow-auto">
         <table className="w-full text-left border-collapse table-fixed select-none">
-          {/* Colgroup matching configured pixel widths with bidirectional resizing */}
-          <colgroup>
-            {visibleColumns.map((col) => (
-              <col
-                key={col.key}
-                style={{
-                  width: `${columnWidths[col.key] || col.defaultWidth}px`,
-                  minWidth: `${col.minWidth}px`,
-                }}
-              />
-            ))}
-          </colgroup>
-
-          {/* Resizable & Sortable Table Header with Context Menu Trigger */}
-          <thead
-            onContextMenu={handleHeaderContextMenu}
-            className="bg-slate-900/95 text-[11px] font-semibold text-slate-400 uppercase tracking-wider sticky top-0 z-10 border-b border-slate-800 shadow-xs"
-          >
-            <tr>
-              {visibleColumns.map((col) => {
-                const isBeingResized = resizingColKey === col.key;
-                const isSorted = sortConfig?.column === col.key;
-
-                return (
-                  <th
-                    key={col.key}
-                    style={{
-                      width: `${columnWidths[col.key] || col.defaultWidth}px`,
-                      minWidth: `${col.minWidth}px`,
-                    }}
-                    onClick={() => handleSortClick(col)}
-                    className={`${densityClasses.headerPadding} ${
-                      col.key === "logs" ? "pr-6" : ""
-                    } relative group/th select-none ${
-                      col.sortable
-                        ? "cursor-pointer hover:text-slate-200 hover:bg-slate-800/60"
-                        : ""
-                    } ${col.align === "center" ? "text-center" : "text-left"} ${
-                      isBeingResized ? "bg-slate-800 text-cyan-300" : ""
-                    } transition-colors`}
-                  >
-                    <div
-                      className={`flex items-center space-x-1.5 min-w-0 ${
-                        col.align === "center" ? "justify-center" : "justify-start"
-                      }`}
-                    >
-                      <span className="truncate">{col.label}</span>
-                      {col.sortable && (
-                        <span className="inline-flex items-center flex-shrink-0">
-                          {isSorted ? (
-                            sortConfig?.direction === "asc" ? (
-                              <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
-                            )
-                          ) : (
-                            <ArrowUpDown className="w-3 h-3 text-slate-500 opacity-0 group-hover/th:opacity-60 transition-opacity" />
-                          )}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Permanent Visual Resize Divider & Double-Click Auto-Fit Handle */}
-                    {col.resizable && (
-                      <div
-                        onMouseDown={(e) => handleResizeStart(e, col)}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          handleAutoFitColumn(col.key);
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                        title="Drag to resize column (Double-click to auto-fit)"
-                        className="absolute right-0 top-0 bottom-0 w-3 -mr-1.5 flex items-center justify-center cursor-col-resize z-20 group/divider"
-                      >
-                        {/* Visual Divider Line */}
-                        <div
-                          className={`h-4/5 w-[1px] transition-colors ${
-                            isBeingResized
-                              ? "bg-cyan-400 w-[2px]"
-                              : "bg-slate-700/70 group-hover/divider:bg-sky-400 group-hover/divider:w-[2px]"
-                          }`}
-                        />
-                      </div>
-                    )}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
+          <ResizableTableHead table={table} onAutoFit={handleAutoFitColumn} />
 
           {/* Table Body */}
           <tbody className="divide-y divide-slate-800/60 text-xs select-text">
@@ -931,33 +833,37 @@ export const PodTable: React.FC<PodTableProps> = ({
               </tr>
             ) : (
               /* 4. Populated Pods Rows */
-              sortedAndFilteredPods.map((pod, index) => {
-                const isRowSelected = selectedPodNames.includes(pod.name) || selectedPod?.name === pod.name;
+              <>
+              {rows.padTop > 0 && <SpacerRow height={rows.padTop} />}
+              {sortedAndFilteredPods.slice(rows.start, rows.end).map((pod, i) => {
+                const index = rows.start + i;
+                const key = podKey(pod);
+                const isRowSelected =
+                  selectedPodKeys.includes(key) || (selectedPod !== null && podKey(selectedPod) === key);
                 const allReady = pod.readyContainers === pod.totalContainers;
 
                 return (
                   <tr
-                    key={`${pod.namespace}/${pod.name}`}
+                    key={key}
                     onClick={(e) => {
                       if (e.button !== 0) return;
                       if (contextMenuTarget?.isOpen) return;
 
                       if (e.metaKey || e.ctrlKey) {
                         // Cmd/Ctrl + Click: toggle selection
-                        setSelectedPodNames((prev) => {
-                          const exists = prev.includes(pod.name);
-                          return exists ? prev.filter((n) => n !== pod.name) : [...prev, pod.name];
+                        setSelectedPodKeys((prev) => {
+                          const exists = prev.includes(key);
+                          return exists ? prev.filter((k) => k !== key) : [...prev, key];
                         });
                         setLastClickedIndex(index);
                       } else if (e.shiftKey && lastClickedIndex !== null) {
                         // Shift + Click: range selection
                         const start = Math.min(lastClickedIndex, index);
                         const end = Math.max(lastClickedIndex, index);
-                        const rangeNames = sortedAndFilteredPods.slice(start, end + 1).map((p) => p.name);
-                        setSelectedPodNames(rangeNames);
+                        setSelectedPodKeys(rowKeys.slice(start, end + 1));
                       } else {
                         // Regular click: single selection
-                        setSelectedPodNames([pod.name]);
+                        setSelectedPodKeys([podKey(pod)]);
                         setLastClickedIndex(index);
                         onSelectPod(pod);
                       }
@@ -967,38 +873,26 @@ export const PodTable: React.FC<PodTableProps> = ({
                       e.stopPropagation();
 
                       let targetSelection: ipc.PodSummary[] = [];
-                      if (selectedPodNames.length > 1 && selectedPodNames.includes(pod.name)) {
+                      if (selectedPodKeys.length > 1 && selectedPodKeys.includes(key)) {
                         // Keep multi-selection active and pass all selected pods
-                        targetSelection = sortedAndFilteredPods.filter((p) => selectedPodNames.includes(p.name));
+                        targetSelection = sortedAndFilteredPods.filter((p) => selectedPodKeys.includes(podKey(p)));
                       } else {
                         // Reset selection to just this pod
-                        setSelectedPodNames([pod.name]);
+                        setSelectedPodKeys([podKey(pod)]);
                         setLastClickedIndex(index);
                         targetSelection = [pod];
                       }
 
-                      const MENU_WIDTH = 240;
-                      const MENU_HEIGHT = targetSelection.length > 1 ? 430 : 390;
-
-                      const x =
-                        e.clientX + MENU_WIDTH > window.innerWidth
-                          ? window.innerWidth - MENU_WIDTH - 8
-                          : e.clientX;
-                      const y =
-                        e.clientY + MENU_HEIGHT > window.innerHeight
-                          ? window.innerHeight - MENU_HEIGHT - 8
-                          : e.clientY;
-
                       setContextMenuTarget({
                         isOpen: true,
-                        position: { x, y },
+                        position: menuPositionAt(e, 240, targetSelection.length > 1 ? 430 : 390),
                         pod,
                         selectedPods: targetSelection,
                       });
                     }}
                     data-row-index={index}
                     className={`cursor-pointer transition-colors group select-none ${densityClasses.rowHeight} ${
-                      contextMenuTarget?.isOpen && contextMenuTarget.pod.name === pod.name
+                      contextMenuTarget?.isOpen && podKey(contextMenuTarget.pod) === key
                         ? "bg-slate-800/90 ring-1 ring-cyan-500/50"
                         : focusedIndex === index && isRowSelected
                         ? "bg-cyan-950/70 ring-1 ring-cyan-400 text-slate-100"
@@ -1027,11 +921,14 @@ export const PodTable: React.FC<PodTableProps> = ({
                           {/* Copy Name */}
                           <button
                             type="button"
-                            onClick={(e) => handleCopyName(e, pod.name)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              copy(pod.name, "", podKey(pod));
+                            }}
                             title="Copy pod name"
                             className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-slate-300 rounded transition-opacity flex-shrink-0 cursor-pointer"
                           >
-                            {copiedPodName === pod.name ? (
+                            {copiedItem === podKey(pod) ? (
                               <Check className="w-3 h-3 text-emerald-400" />
                             ) : (
                               <Copy className="w-3 h-3" />
@@ -1182,7 +1079,9 @@ export const PodTable: React.FC<PodTableProps> = ({
                     )}
                   </tr>
                 );
-              })
+              })}
+              {rows.padBottom > 0 && <SpacerRow height={rows.padBottom} />}
+              </>
             )}
           </tbody>
         </table>
@@ -1190,13 +1089,13 @@ export const PodTable: React.FC<PodTableProps> = ({
 
       {/* Header Context Menu Popover (Column Visibility) */}
       <ColumnVisibilityMenu
-        columns={allColumns}
+        columns={table.columns}
         columnVisibility={columnVisibility}
-        onToggleVisibility={toggleColumnVisibility}
-        onResetToDefaults={resetToDefaults}
-        onClose={closeContextMenu}
-        position={contextMenu}
-        menuRef={contextMenuRef}
+        onToggleVisibility={table.toggleColumnVisibility}
+        onResetToDefaults={table.resetToDefaults}
+        onClose={table.closeContextMenu}
+        position={table.contextMenu}
+        menuRef={table.contextMenuRef}
       />
 
       {/* Row Right-Click Context Menu */}
@@ -1226,22 +1125,17 @@ export const PodTable: React.FC<PodTableProps> = ({
               onInspectPod(pod, tab);
             }
           }}
-          onCopyName={(pod) => {
-            navigator.clipboard.writeText(pod.name);
-            onToast?.(`Copied pod name "${pod.name}" to clipboard.`);
-          }}
+          onCopyName={(pod) => copy(pod.name, `Copied pod name "${pod.name}" to clipboard.`)}
           onCopyIP={(pod) => {
             const ip = pod.ip || "Pending";
-            navigator.clipboard.writeText(ip);
-            onToast?.(`Copied pod IP "${ip}" to clipboard.`);
+            copy(ip, `Copied pod IP "${ip}" to clipboard.`);
           }}
           onCopyImage={async (pod) => {
             try {
               const details = await kubeApi.getContainerDetails(pod.namespace, pod.name);
               const img = details[0]?.image;
               if (!img) throw new Error("no container image found");
-              await navigator.clipboard.writeText(img);
-              onToast?.(`Copied container image "${img}" to clipboard.`);
+              copy(img, `Copied container image "${img}" to clipboard.`);
             } catch (err: any) {
               onToast?.(`Could not copy the image of pod "${pod.name}": ${err?.message || err}`);
             }

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/tools/remotecommand"
@@ -184,5 +186,34 @@ func TestStartSession_FallsBackOnlyWhenBashIsMissing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestChunkWriter_KeepsSplitCharactersWhole(t *testing.T) {
+	text := "pää €5 🐸!"
+	for size := 1; size <= 4; size++ {
+		var chunks []string
+		w := &chunkWriter{onChunk: func(s string) { chunks = append(chunks, s) }}
+		for part := range slices.Chunk([]byte(text), size) {
+			if n, err := w.Write(part); n != len(part) || err != nil {
+				t.Fatalf("Write returned %d, %v", n, err)
+			}
+		}
+		for _, c := range chunks {
+			if !utf8.ValidString(c) {
+				t.Errorf("size %d: broken chunk %q", size, c)
+			}
+		}
+		if got := strings.Join(chunks, ""); got != text {
+			t.Errorf("size %d: got %q, want %q", size, got, text)
+		}
+	}
+
+	// Output that isn't UTF-8 at all must still come through at once
+	var got string
+	w := &chunkWriter{onChunk: func(s string) { got += s }}
+	_, _ = w.Write([]byte("\xff\xff$ "))
+	if got != "\xff\xff$ " {
+		t.Errorf("got %q", got)
 	}
 }

@@ -12,7 +12,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   unsubscribe.mockReset();
   vi.mocked(kubeApi.subscribeToClusterRefresh).mockImplementation((callback) => {
-    clusterChanged = callback;
+    clusterChanged = () => callback(true);
     return unsubscribe;
   });
 });

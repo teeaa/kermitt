@@ -133,3 +133,32 @@ func TestInformerManager_PauseResume(t *testing.T) {
 		t.Fatal("expected stopped InformerManager not to start on Resume")
 	}
 }
+
+func TestInformerManager_ListPods(t *testing.T) {
+	pod := func(ns string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns}}
+	}
+	im := NewInformerManager(fake.NewSimpleClientset(pod("a"), pod("b")), nil)
+	if _, ok := im.ListPods(""); ok {
+		t.Fatal("expected no copy before the informers run")
+	}
+	im.Start()
+	defer im.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if all, ok := im.ListPods(""); ok {
+			if one, _ := im.ListPods("a"); len(all) != 2 || len(one) != 1 {
+				t.Fatalf("got %d pods in all namespaces and %d in a, want 2 and 1", len(all), len(one))
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("informer did not sync")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	im.Pause()
+	if _, ok := im.ListPods(""); ok {
+		t.Fatal("expected no copy while paused, since it could be out of date")
+	}
+}

@@ -32,6 +32,8 @@ const (
 type execCredentials struct {
 	token     string
 	cert      *tls.Certificate
+	certPEM   []byte
+	keyPEM    []byte
 	exp       time.Time
 	fetchedAt time.Time
 }
@@ -375,6 +377,8 @@ func parseExecCredentialOutput(stdout []byte, expectedAPIVersion string) (*execC
 			cert.Leaf = leaf
 		}
 		creds.cert = &cert
+		creds.certPEM = []byte(resp.Status.ClientCertificateData)
+		creds.keyPEM = []byte(resp.Status.ClientKeyData)
 	}
 	return creds, nil
 }

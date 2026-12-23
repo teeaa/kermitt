@@ -19,14 +19,15 @@ type AuthGateState struct {
 	Focused           bool
 	SystemAsleep      bool
 	ScreenAsleep      bool
+	ScreenLocked      bool
 	AuthInFlight      bool
 	AuthFailedPending bool
 	AwaitingResume    bool
 }
 
-// IsAsleep reports whether either the system or the display/screen is asleep or locked.
+// IsAsleep reports whether the system or the display is asleep, or the screen is locked.
 func (s AuthGateState) IsAsleep() bool {
-	return s.SystemAsleep || s.ScreenAsleep
+	return s.SystemAsleep || s.ScreenAsleep || s.ScreenLocked
 }
 
 // AuthGate coordinates interactive Kubernetes authentication (such as AWS SSO / EKS exec plugins)
@@ -38,6 +39,7 @@ type AuthGate struct {
 	focused           bool
 	systemAsleep      bool
 	screenAsleep      bool
+	screenLocked      bool
 	authInFlight      bool
 	authFailedPending bool
 	awaitingResume    bool
@@ -75,6 +77,7 @@ func (g *AuthGate) Snapshot() AuthGateState {
 		Focused:           g.focused,
 		SystemAsleep:      g.systemAsleep,
 		ScreenAsleep:      g.screenAsleep,
+		ScreenLocked:      g.screenLocked,
 		AuthInFlight:      g.authInFlight,
 		AuthFailedPending: g.authFailedPending,
 		AwaitingResume:    g.awaitingResume,
@@ -85,7 +88,11 @@ func (g *AuthGate) Snapshot() AuthGateState {
 func (g *AuthGate) IsAsleep() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.systemAsleep || g.screenAsleep
+	return g.asleepLocked()
+}
+
+func (g *AuthGate) asleepLocked() bool {
+	return g.systemAsleep || g.screenAsleep || g.screenLocked
 }
 
 // IsFocused reports whether the application currently has focus.
@@ -96,7 +103,7 @@ func (g *AuthGate) IsFocused() bool {
 }
 
 func (g *AuthGate) shouldPauseLocked() bool {
-	if g.systemAsleep || g.screenAsleep {
+	if g.asleepLocked() {
 		return true
 	}
 	if g.authInFlight {
@@ -117,7 +124,7 @@ func (g *AuthGate) TryBeginAuth() error {
 		g.mu.Unlock()
 		return ErrAuthInProgress
 	}
-	if g.systemAsleep || g.screenAsleep {
+	if g.asleepLocked() {
 		g.mu.Unlock()
 		return ErrAuthPaused
 	}
@@ -195,7 +202,7 @@ func (g *AuthGate) SetFocused(focused bool) {
 	g.focused = focused
 
 	shouldNotifyResume := false
-	if focused && !g.systemAsleep && !g.screenAsleep && !g.authInFlight && g.authFailedPending && g.awaitingResume {
+	if focused && !g.asleepLocked() && !g.authInFlight && g.authFailedPending && g.awaitingResume {
 		g.awaitingResume = false
 		shouldNotifyResume = true
 	}
@@ -218,11 +225,17 @@ func (g *AuthGate) SetSystemAsleep(asleep bool) {
 	g.setSleepFlag(&g.systemAsleep, asleep)
 }
 
-// SetScreenAsleep updates whether the host display/screen is asleep or locked.
+// SetScreenAsleep updates whether the host display is asleep.
 // Tracked separately from system sleep so macOS Dark Wake / Power Nap does not
 // accidentally unpause polling while the screen remains asleep or locked.
 func (g *AuthGate) SetScreenAsleep(asleep bool) {
 	g.setSleepFlag(&g.screenAsleep, asleep)
+}
+
+// SetScreenLocked updates whether the screen is locked. Tracked separately from display sleep,
+// because the display wakes before the user unlocks it.
+func (g *AuthGate) SetScreenLocked(locked bool) {
+	g.setSleepFlag(&g.screenLocked, locked)
 }
 
 func (g *AuthGate) setSleepFlag(flag *bool, asleep bool) {
@@ -234,9 +247,8 @@ func (g *AuthGate) setSleepFlag(flag *bool, asleep bool) {
 	prevPaused := g.shouldPauseLocked()
 	*flag = asleep
 
-	effectiveAsleep := g.systemAsleep || g.screenAsleep
 	shouldNotifyResume := false
-	if !effectiveAsleep && g.focused && !g.authInFlight {
+	if !g.asleepLocked() && g.focused && !g.authInFlight {
 		if g.authFailedPending && g.awaitingResume {
 			g.awaitingResume = false
 			shouldNotifyResume = true
@@ -264,7 +276,7 @@ func (g *AuthGate) setSleepFlag(flag *bool, asleep bool) {
 // If an authentication call is still in-flight, it remains blocked.
 func (g *AuthGate) AllowManualRetry() bool {
 	g.mu.Lock()
-	if g.authInFlight || g.systemAsleep || g.screenAsleep || !g.focused {
+	if g.authInFlight || g.asleepLocked() || !g.focused {
 		g.mu.Unlock()
 		return false
 	}

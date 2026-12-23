@@ -1,7 +1,11 @@
 package kube
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -46,5 +50,19 @@ func TestLogStreamManager_ConcurrentSafety(t *testing.T) {
 
 	if count := mgr.ActiveStreamCount(); count != 0 {
 		t.Fatalf("expected 0 active streams after StopAll, got %d", count)
+	}
+}
+
+func TestReadLogLine_LongLineDoesNotEndTheStream(t *testing.T) {
+	exact := strings.Repeat("x", maxLogLineBytes)
+	r := bufio.NewReaderSize(strings.NewReader("first\r\n"+exact+"\n"+exact+"yyy\n\nlast"), 4096)
+	for i, want := range []string{"first", exact, exact + truncatedLogNote, "", "last"} {
+		got, err := readLogLine(r)
+		if err != nil || got != want {
+			t.Fatalf("line %d: got %d bytes (%v), want %d", i, len(got), err, len(want))
+		}
+	}
+	if _, err := readLogLine(r); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF, got %v", err)
 	}
 }

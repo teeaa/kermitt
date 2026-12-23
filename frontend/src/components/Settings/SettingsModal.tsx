@@ -427,7 +427,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         fontSize: `${fontSize}px`,
                         lineHeight: "1.5",
                       }}
-                      className="p-3 bg-[var(--terminal-bg)] text-slate-200 overflow-x-auto select-text space-y-1"
+                      className="p-3 bg-terminal text-slate-200 overflow-x-auto select-text space-y-1"
                     >
                       <div className="flex items-center">
                         <span className="text-cyan-400 font-bold mr-2 select-none text-[10px]">[INFO]</span>

@@ -16,7 +16,9 @@ import (
 
 	"github.com/teeaa/kermitt/pkg/kube"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
 )
 
@@ -404,5 +406,77 @@ func TestGetResourceEvents_FiltersAndSortsNewestFirst(t *testing.T) {
 	req := api.find(http.MethodGet, "/api/v1/namespaces/shop/events")
 	if req == nil || !strings.Contains(req.Query, "involvedObject.name%3Dapi-1") || !strings.Contains(req.Query, "involvedObject.kind%3DPod") {
 		t.Errorf("expected events filtered to the pod, got %+v", req)
+	}
+}
+
+func TestRerunJob_NewJobShowsUpAtOnce(t *testing.T) {
+	job := `{"kind":"Job","apiVersion":"batch/v1","metadata":{"name":"backup","namespace":"shop"},"spec":{"template":{"spec":{"containers":[]}}}}`
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/jobs") && r.Method == http.MethodGet {
+			io.WriteString(w, `{"kind":"JobList","apiVersion":"batch/v1","items":[`+job+`]}`)
+			return
+		}
+		io.WriteString(w, job)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	_, _ = b.GetJobs("shop")
+	created, err := b.RerunJob("a", "shop", "backup")
+	if err != nil || created == nil {
+		t.Fatalf("rerun failed: %v", err)
+	}
+	_, _ = b.GetJobs("shop")
+	if n := api.count(http.MethodGet, "/apis/batch/v1/namespaces/shop/jobs"); n != 2 {
+		t.Fatalf("expected a live read after starting a job, got %d list calls", n)
+	}
+}
+
+func TestRestartPod_ExplainsMissingController(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"kind":"Pod","apiVersion":"v1","metadata":{"name":"solo","namespace":"shop"}}`)
+	})
+	err := newBridgeFor(t, apiContext{"a", api}).RestartPod("a", "shop", "solo")
+	var appErr *AppError
+	if !errors.As(err, &appErr) || appErr.Code != ErrCodeInvalidRequest || !strings.Contains(appErr.Message, "no controller") {
+		t.Fatalf("expected an explanation, got %v", err)
+	}
+}
+
+func TestGetPods_AnswersWatchEventsWithoutListingAgain(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[]}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	list := "/api/v1/namespaces/shop/pods"
+
+	if _, err := b.GetPods("shop", true); err != nil {
+		t.Fatal(err)
+	}
+	if n := api.count(http.MethodGet, list); n != 1 {
+		t.Fatalf("expected a live list while there is no watched copy, got %d list calls", n)
+	}
+
+	b.informerManager = kube.NewInformerManager(fake.NewSimpleClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop"},
+	}), nil)
+	b.informerManager.Start()
+	deadline := time.Now().Add(5 * time.Second)
+	for _, ok := b.informerManager.ListPods(""); !ok; _, ok = b.informerManager.ListPods("") {
+		if time.Now().After(deadline) {
+			t.Fatal("informer did not sync")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	pods, err := b.GetPods("shop", true)
+	if err != nil || len(pods) != 1 || pods[0].Name != "web" {
+		t.Fatalf("expected the watched pod, got %+v (%v)", pods, err)
+	}
+	if n := api.count(http.MethodGet, list); n != 1 {
+		t.Fatalf("expected no new list call, got %d", n)
+	}
+	if _, err := b.GetPods("shop", false); err != nil {
+		t.Fatal(err)
+	}
+	if n := api.count(http.MethodGet, list); n != 2 {
+		t.Fatalf("expected a user refresh to list live, got %d list calls", n)
 	}
 }

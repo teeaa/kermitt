@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -28,6 +29,7 @@ type InformerManager struct {
 	emitter        func(eventName string, optionalData ...interface{})
 	stopCh         chan struct{}
 	refreshCh      chan struct{}
+	pods           cache.SharedIndexInformer
 	running        bool
 	desiredRunning bool
 	paused         bool
@@ -73,6 +75,7 @@ func (im *InformerManager) startLocked() {
 
 	// 1. Pod Informer
 	podInformer := factory.Core().V1().Pods().Informer()
+	im.pods = podInformer
 	_, _ = podInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			pod, ok := obj.(*corev1.Pod)
@@ -199,6 +202,7 @@ func (im *InformerManager) stopLocked() {
 	}
 
 	im.running = false
+	im.pods = nil
 	if im.stopCh != nil {
 		close(im.stopCh)
 		im.stopCh = nil
@@ -266,6 +270,24 @@ func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface) {
 	} else {
 		im.desiredRunning = false
 	}
+}
+
+// ListPods returns the watched pods of namespace ("" for all). ok is false when there is no complete
+// copy, for example while starting up or without the right to watch pods in the whole cluster.
+// The pods are shared, so callers must not change them.
+func (im *InformerManager) ListPods(namespace string) (pods []*corev1.Pod, ok bool) {
+	im.mu.Lock()
+	informer := im.pods
+	im.mu.Unlock()
+	if informer == nil || !informer.HasSynced() {
+		return nil, false
+	}
+	_ = cache.ListAllByNamespace(informer.GetIndexer(), namespace, labels.Everything(), func(obj interface{}) {
+		if pod, isPod := obj.(*corev1.Pod); isPod {
+			pods = append(pods, pod)
+		}
+	})
+	return pods, true
 }
 
 func (im *InformerManager) emitResourceChange(event ResourceChangeEvent) {

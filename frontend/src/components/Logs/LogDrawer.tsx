@@ -1,81 +1,44 @@
-import React, {
-  useState,
-  useRef,
-  useEffect,
-  useMemo,
-  useCallback,
-  useDeferredValue,
-} from "react";
+import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import {
   SquareTerminal,
   FileText,
   X,
   Maximize2,
   Minimize2,
-  ChevronDown,
-  Check,
-  Search,
-  SlidersHorizontal,
-  ChevronUp,
   Pin,
-  Box,
   Layers,
   History,
   Radio,
-  Plus,
   AlertTriangle,
   FolderSync,
 } from "lucide-react";
 import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
 import { ipc } from "../../../wailsjs/go/models";
 import { kubeApi } from "../../services/kubeApi";
-import {
-  LogFilterRule,
-  LogHighlightRule,
-  LogFilterPreset,
-  extractFilterPatterns,
-  matchesCompiledFilters,
-  compileHighlightRules,
-} from "../../hooks/useLogFilters";
-import {
-  LogTimeRange,
-  LogExportFormat,
-  getTimeRangeOption,
-  formatLogsForExport,
-  buildExportFilename,
-  parseJumpTimestamp,
-  findNearestLogRowByTimestamp,
-} from "../../utils/logExportAndTime";
+import { LogRules, logRuleHandlers, presetRules } from "../../hooks/useLogFilters";
+import { LogTimeRange, getTimeRangeOption } from "../../utils/logExportAndTime";
 import { playLogContainerGoneBeep } from "../../utils/sound";
-import { copyText } from "../../utils/clipboard";
-import {
-  ProcessedLogLine,
-  createProcessedLogLine,
-} from "../../utils/logParser";
+import { ProcessedLogLine, createProcessedLogLine } from "../../utils/logParser";
+import { AddStreamButton, ContainerSelect, LogCounts, LogSearch, LogToast } from "./LogControls";
 import { LogFilterModal } from "./LogFilterModal";
-import { LogToolbarExtras, logToolbarButtonClass } from "./LogToolbarExtras";
-import { AddStreamPopover } from "./AddStreamPopover";
+import { STREAM_COLORS, getDeterministicColor } from "./LogLineItem";
+import { LogOutput } from "./LogOutput";
+import { LogToolbarExtras } from "./LogToolbarExtras";
+import { MAX_STREAMS, isPodGone, podCountLabel, podGoneLine, startLogStream } from "./logStreams";
 import { StreamChipBar } from "./StreamChipBar";
 import { ExecDrawerTab } from "./ExecDrawerTab";
-import { HistoryInput } from "../Common/HistoryInput";
-import {
-  LogLineItem,
-  STREAM_COLORS,
-  getDeterministicColor,
-  formatErrorMessage,
-} from "./LogLineItem";
-
-export { STREAM_COLORS, getDeterministicColor, formatErrorMessage };
+import { useLogView } from "./useLogView";
 
 const STORAGE_KEY_DRAWER_HEIGHT = "kermitt_log_drawer_height";
 const STORAGE_KEY_SHOW_TIMESTAMPS = "kermitt:log-show-timestamps";
 const STORAGE_KEY_WRAP_LINES = "kermitt:log-wrap-lines";
 
-export type LogLine = ProcessedLogLine;
+const MAX_BUFFER_LINES = 10000;
+const NO_LINES: ProcessedLogLine[] = [];
+const NO_RULES: LogRules = { filterRules: [], highlightRules: [] };
+const NO_PODS: string[] = [];
 
-export type FilterRule = LogFilterRule;
-
-export interface LogStreamTarget {
+interface LogStreamTarget {
   streamId: string;
   namespace: string;
   podName: string;
@@ -86,9 +49,7 @@ export interface LogStreamTarget {
   isTerminated?: boolean;
 }
 
-export type LogStream = LogStreamTarget;
-
-export interface LogTabSession {
+interface LogTabSession extends LogRules {
   id: string;
   title: string;
   isCustomTitle?: boolean; // Set to true only if the user explicitly renamed the tab
@@ -96,12 +57,9 @@ export interface LogTabSession {
   namespace: string;
   targetName: string;
   containerName?: string;
-  activeStreams: LogStream[];
-  lines: LogLine[];
+  activeStreams: LogStreamTarget[];
+  lines: ProcessedLogLine[];
   searchQuery: string;
-  filterRules: FilterRule[];
-  highlightRules: LogHighlightRule[];
-  activePresetName?: string | null;
   timeRange: LogTimeRange;
   autoScroll: boolean;
   showPrefixes: boolean;
@@ -111,7 +69,7 @@ export interface LogTabSession {
   isTerminated?: boolean;
 }
 
-export const deriveTabTitle = (streams: LogStreamTarget[]): string => {
+const deriveTabTitle = (streams: LogStreamTarget[]): string => {
   if (!streams || streams.length === 0) {
     return "Log Viewer";
   }
@@ -125,14 +83,14 @@ export const deriveTabTitle = (streams: LogStreamTarget[]): string => {
   return `${streams[0].podName || "Pod"} (${streams.length} containers)`;
 };
 
-export interface WorkloadTarget {
+interface WorkloadTarget {
   kind: string;
   name: string;
   namespace: string;
   title?: string;
 }
 
-export interface LogDrawerProps {
+interface LogDrawerProps {
   pod?: ipc.PodSummary | null;
   execPod?: ipc.PodSummary | null;
   execTimestamp?: number;
@@ -140,9 +98,6 @@ export interface LogDrawerProps {
   combinedPods?: ipc.PodSummary[] | null;
   allPods?: ipc.PodSummary[];
   activeContext?: string;
-  containers?: ipc.ContainerDetail[];
-  selectedContainer?: string;
-  onSelectContainer?: (containerName: string) => void;
   onClose: () => void;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -159,9 +114,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   combinedPods,
   allPods,
   activeContext,
-  containers: containersProp,
-  selectedContainer: selectedContainerProp,
-  onSelectContainer: onSelectContainerProp,
   onClose,
   isPinned = false,
   onTogglePin,
@@ -173,18 +125,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const [tabs, setTabs] = useState<LogTabSession[]>([]);
   const [activeTabId, setActiveTabId] = useState<string>("");
 
-  // Set of line IDs whose JSON is expanded in pretty-print multi-line view
-  const [expandedLines, setExpandedLines] = useState<Set<string>>(new Set());
-  const [copiedJsonLineId, setCopiedJsonLineId] = useState<string | null>(null);
-  const [drawerToast, setDrawerToast] = useState<string | null>(null);
-
   // Hidden pod names in multiplexed view per tab (allows toggling individual pods on/off)
   const [hiddenPodsByTab, setHiddenPodsByTab] = useState<Record<string, string[]>>({});
 
   // Single-pod container list state (for single pod tabs)
   const [podContainers, setPodContainers] = useState<Record<string, ipc.ContainerDetail[]>>({});
-  const [activeContainerOverride, setActiveContainerOverride] = useState<Record<string, string>>({});
-  const [containerDropdownOpen, setContainerDropdownOpen] = useState(false);
 
   // Global drawer settings (persisted across restarts)
   const [showTimestamps, setShowTimestamps] = useState<boolean>(() => {
@@ -203,10 +148,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       return false;
     }
   });
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [filterModalOpen, setFilterModalOpen] = useState(false);
-  const [jumpHighlightLineId, setJumpHighlightLineId] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -237,20 +179,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const [isDraggingHeight, setIsDraggingHeight] = useState(false);
   const dragHeightRef = useRef<{ startY: number; startHeight: number } | null>(null);
 
-  // Add stream popover state
-  const [addStreamOpen, setAddStreamOpen] = useState(false);
-
   // Tab title inline renaming state
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
   const isCancelingRenameRef = useRef(false);
-
-  // Refs for auto-scroll and elements
-  const logContainerRef = useRef<HTMLDivElement>(null);
-  const bottomAnchorRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Registry of all active stream subscriptions: streamId -> { unsubscribe, stop }
   const activeStreamsRegistryRef = useRef<
@@ -269,6 +202,36 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     return () => !mountedRef.current || tabSessionsRef.current.get(tabId) !== session;
   }, []);
 
+  // Shows a tab, and creates it first if it is not open. Reports whether it was created.
+  const openTab = useCallback(
+    (
+      tab: Pick<LogTabSession, "id" | "title" | "kind" | "namespace" | "targetName"> &
+        Partial<LogTabSession>
+    ): boolean => {
+      setActiveTabId(tab.id);
+      // Every open tab has a session until it is closed
+      if (tabSessionsRef.current.has(tab.id)) return false;
+      joinTabSession(tab.id);
+      setTabs((prev) => [
+        ...prev,
+        {
+          activeStreams: [],
+          lines: [],
+          searchQuery: "",
+          filterRules: [],
+          highlightRules: [],
+          timeRange: "default",
+          autoScroll: true,
+          showPrefixes: false,
+          status: "connecting",
+          ...tab,
+        },
+      ]);
+      return true;
+    },
+    [joinTabSession]
+  );
+
   // Streams explicitly stopped by user actions (tab close, container switch, time-range switch)
   // so they never trigger the container-gone audio beep.
   const manualStopStreamIdsRef = useRef<Set<string>>(new Set());
@@ -278,17 +241,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
   // Ingestion buffer queue to decouple high-frequency stream events from React render passes
   const incomingQueuesRef = useRef<Map<string, ProcessedLogLine[]>>(new Map());
-
-  // Close dropdowns on click outside
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setContainerDropdownOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
 
   // Persist drawer height
   useEffect(() => {
@@ -323,16 +275,9 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           if (!drained || drained.length === 0) return t;
 
           changed = true;
-          const combined = t.lines.concat(drained);
-          const MAX_BUFFER = 10000;
-          const capped =
-            combined.length > MAX_BUFFER
-              ? combined.slice(combined.length - MAX_BUFFER)
-              : combined;
-
           return {
             ...t,
-            lines: capped,
+            lines: t.lines.concat(drained).slice(-MAX_BUFFER_LINES),
             status: t.status === "connecting" ? "streaming" : t.status,
           };
         });
@@ -381,30 +326,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     });
   }, []);
 
-  // Helper to safely append an incoming log line to a tab session's buffer queue
-  const appendLogLine = useCallback((tabId: string, lineData: any) => {
-    const processed: ProcessedLogLine =
-      lineData && "lower" in lineData && "level" in lineData
-        ? (lineData as ProcessedLogLine)
-        : createProcessedLogLine({
-            id: lineData.id,
-            streamId: lineData.streamId,
-            namespace: lineData.namespace,
-            podName: lineData.podName,
-            containerName: lineData.containerName || "",
-            timestamp: lineData.timestamp,
-            line: lineData.line,
-            raw: lineData.raw,
-            isStderr: Boolean(lineData.isStderr),
-            color: lineData.color || "#38bdf8",
-          });
-
-    let queue = incomingQueuesRef.current.get(tabId);
-    if (!queue) {
-      queue = [];
-      incomingQueuesRef.current.set(tabId, queue);
-    }
-    queue.push(processed);
+  // Queues a line for a tab
+  const appendLogLine = useCallback((tabId: string, line: ProcessedLogLine) => {
+    const queue = incomingQueuesRef.current.get(tabId);
+    if (queue) queue.push(line);
+    else incomingQueuesRef.current.set(tabId, [line]);
   }, []);
 
   // Memoized callback for exec/log tab status changes
@@ -438,100 +364,70 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         )
       );
 
-      const rangeOpt = getTimeRangeOption(timeRange);
-
       try {
-        let resolvedStreamId = "";
         // A short stream can end before it is added to the tab
         let outcome: Pick<LogStreamTarget, "status" | "errorMessage"> = { status: "live" };
-        const { streamId, unsubscribe } = await kubeApi.startAndSubscribeLogStream(
-          new ipc.LogStreamRequest({
-            namespace,
-            podName,
-            containerName,
-            follow: !previous,
-            previous,
-            timestamps: true,
-            sinceSeconds: !previous && rangeOpt.sinceSeconds ? rangeOpt.sinceSeconds : undefined,
-            allLines: !previous && Boolean(rangeOpt.allLines),
-          }),
-          (payload) => {
-            if (isStale()) return;
-            const sid = payload.streamId || resolvedStreamId;
-            const line = createProcessedLogLine({
-              streamId: sid,
-              namespace,
-              podName,
-              containerName: payload.containerName || containerName,
-              timestamp: payload.timestamp,
-              line: payload.line,
-              raw: payload.line,
-              isStderr: payload.isStderr,
-              color,
-            });
-            appendLogLine(tabId, line);
-          },
-          (reason, sid) => {
-            const targetSid = sid || resolvedStreamId;
-            const wasManualStop = manualStopStreamIdsRef.current.has(targetSid);
-            if (wasManualStop) {
-              manualStopStreamIdsRef.current.delete(targetSid);
-            }
-            console.debug("[LOGS] Stream concluded:", { streamId: targetSid, reason, wasManualStop });
-            if (
-              !wasManualStop &&
-              !previous &&
-              reason === "eof" &&
-              activeTabInfoRef.current.id === tabId &&
-              activeTabInfoRef.current.kind !== "Exec"
-            ) {
-              playLogContainerGoneBeep();
-            }
-            if (isStale()) return;
-            outcome = { status: "ended" };
-            setTabs((prev) =>
-              prev.map((t) => {
-                if (t.id !== tabId) return t;
-                const activeStreams = t.activeStreams.map((s) =>
-                  s.streamId === targetSid ? { ...s, status: "ended" as const } : s
-                );
-                const anyLive = activeStreams.some((s) => s.status === "live");
-                return {
-                  ...t,
-                  status: !anyLive && t.lines.length > 0 ? "ended" : t.status,
-                  activeStreams,
-                };
-              })
-            );
-          },
-          (streamErr, sid) => {
-            const targetSid = sid || resolvedStreamId;
-            console.warn("[LOGS] Stream error event received:", {
-              streamId: targetSid,
-              streamErr,
-            });
-            const errMsg =
-              streamErr?.error || streamErr?.message || String(streamErr) || "Stream encountered an error";
-            if (isStale()) return;
-            outcome = { status: "error", errorMessage: errMsg };
-            setTabs((prev) =>
-              prev.map((t) => {
-                if (t.id !== tabId) return t;
-                return {
-                  ...t,
-                  status: "error",
-                  errorMessage: errMsg,
-                  activeStreams: t.activeStreams.map((s) =>
-                    s.streamId === targetSid
-                      ? { ...s, status: "error", errorMessage: errMsg }
-                      : s
-                  ),
-                };
-              })
-            );
+        const { streamId, unsubscribe } = await startLogStream(
+          { namespace, podName, containerName, color },
+          { previous, timeRange },
+          {
+            line: (line) => {
+              if (!isStale()) appendLogLine(tabId, line);
+            },
+            end: (reason, targetSid = "") => {
+              const wasManualStop = manualStopStreamIdsRef.current.has(targetSid);
+              if (wasManualStop) {
+                manualStopStreamIdsRef.current.delete(targetSid);
+              }
+              console.debug("[LOGS] Stream concluded:", { streamId: targetSid, reason, wasManualStop });
+              if (
+                !wasManualStop &&
+                !previous &&
+                reason === "eof" &&
+                activeTabInfoRef.current.id === tabId &&
+                activeTabInfoRef.current.kind !== "Exec"
+              ) {
+                playLogContainerGoneBeep();
+              }
+              if (isStale()) return;
+              outcome = { status: "ended" };
+              setTabs((prev) =>
+                prev.map((t) => {
+                  if (t.id !== tabId) return t;
+                  const activeStreams = t.activeStreams.map((s) =>
+                    s.streamId === targetSid ? { ...s, status: "ended" as const } : s
+                  );
+                  const anyLive = activeStreams.some((s) => s.status === "live");
+                  return {
+                    ...t,
+                    status: !anyLive && t.lines.length > 0 ? "ended" : t.status,
+                    activeStreams,
+                  };
+                })
+              );
+            },
+            error: (errMsg, targetSid) => {
+              console.warn("[LOGS] Stream error event received:", { streamId: targetSid, errMsg });
+              if (isStale()) return;
+              outcome = { status: "error", errorMessage: errMsg };
+              setTabs((prev) =>
+                prev.map((t) => {
+                  if (t.id !== tabId) return t;
+                  return {
+                    ...t,
+                    status: "error",
+                    errorMessage: errMsg,
+                    activeStreams: t.activeStreams.map((s) =>
+                      s.streamId === targetSid
+                        ? { ...s, status: "error", errorMessage: errMsg }
+                        : s
+                    ),
+                  };
+                })
+              );
+            },
           }
         );
-        resolvedStreamId = streamId;
 
         const stop = () => {
           kubeApi.stopLogStream(streamId).catch(() => {});
@@ -584,6 +480,16 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     [appendLogLine, joinTabSession]
   );
 
+  // Containers to choose from in a pod or shell tab
+  const loadContainers = useCallback((tabId: string, target: ipc.PodSummary) => {
+    kubeApi
+      .getContainerDetails(target.namespace, target.name)
+      .then((details) => {
+        setPodContainers((prev) => ({ ...prev, [tabId]: details || [] }));
+      })
+      .catch(() => {});
+  }, []);
+
   // Create or switch to Pod tab session when `pod` prop changes
   useEffect(() => {
     if (!pod) return;
@@ -592,83 +498,35 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
     const tabId = `pod-${pod.namespace}-${pod.name}${initialPrevious ? "-prev" : ""}`;
 
-    const chosenContainer =
-      selectedContainerProp ||
-      activeContainerOverride[tabId] ||
-      pod.containers?.[0] ||
-      "";
-
-    let shouldStart = false;
-
-    setTabs((currentTabs) => {
-      const existing = currentTabs.find((t) => t.id === tabId);
-      if (existing) {
-        return currentTabs;
-      }
-
-      shouldStart = true;
-
-      const newSession: LogTabSession = {
-        id: tabId,
-        title: pod.name,
-        isCustomTitle: false,
-        kind: "Pod",
-        namespace: pod.namespace,
-        targetName: pod.name,
-        activeStreams: [],
-        lines: [],
-        searchQuery: "",
-        filterRules: [],
-        highlightRules: [],
-        timeRange: "default",
-        autoScroll: !initialPrevious,
-        showPrefixes: false,
-        isPrevious: initialPrevious,
-        status: "connecting",
-      };
-
-      return currentTabs.length === 0 ? [newSession] : [...currentTabs, newSession];
+    const containerName = pod.containers?.[0] || "";
+    const isNew = openTab({
+      id: tabId,
+      title: pod.name,
+      kind: "Pod",
+      namespace: pod.namespace,
+      targetName: pod.name,
+      containerName,
+      autoScroll: !initialPrevious,
+      isPrevious: initialPrevious,
     });
-
-    setActiveTabId(tabId);
-
-    if (shouldStart) {
-      // Async start streaming for pod
+    if (isNew) {
       startStreamForPod(
         tabId,
         pod.namespace,
         pod.name,
-        chosenContainer,
+        containerName,
         getDeterministicColor(pod.name),
         initialPrevious
       );
     }
-
-    // Async fetch container details if not provided
-    if (!containersProp || containersProp.length === 0) {
-      kubeApi
-        .getContainerDetails(pod.namespace, pod.name)
-        .then((details) => {
-          setPodContainers((prev) => ({ ...prev, [tabId]: details || [] }));
-        })
-        .catch(() => {});
-    } else {
-      setPodContainers((prev) => ({ ...prev, [tabId]: containersProp }));
-    }
-  }, [pod, initialPrevious, selectedContainerProp, startStreamForPod, containersProp, activeContainerOverride, combinedPods]);
+    loadContainers(tabId, pod);
+  }, [pod, initialPrevious, startStreamForPod, combinedPods, openTab, loadContainers]);
 
   // Listen for real-time pod lifecycle terminations via Informers (k8s:resource:changed)
   useEffect(() => {
     const unsub = kubeApi.subscribeToResourceChanges((event) => {
-      if (event.resourceType !== "pod") return;
-      const { action, name: podName, namespace, phase } = event;
-      const isTerminated =
-        action === "delete" ||
-        phase === "Terminated" ||
-        phase === "Failed" ||
-        phase === "Completed";
-
-      if (!isTerminated) return;
+      if (!isPodGone(event)) return;
+      const { name: podName, namespace } = event;
 
       setTabs((prevTabs) => {
         let anyModified = false;
@@ -709,20 +567,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             }
           });
 
-          const nowIso = new Date().toISOString();
-          const systemNoticeLine = createProcessedLogLine({
-            streamId: matchingStreams[0]?.streamId || "system",
-            namespace: namespace || tab.namespace,
-            podName: podName,
-            containerName: matchingStreams[0]?.containerName || "system",
-            timestamp: nowIso,
-            line: `[SYSTEM] Pod "${podName}" terminated / deleted from cluster. Log stream disconnected at ${nowIso}.`,
-            raw: `[SYSTEM] Pod "${podName}" terminated / deleted from cluster. Log stream disconnected at ${nowIso}.`,
-            isStderr: false,
-            color: "#f59e0b",
-            isSystemBanner: true,
-          });
-
           const activeStreams = tab.activeStreams.map((s) =>
             matchingStreams.includes(s) ? { ...s, status: "ended" as const, isTerminated: true } : s
           );
@@ -730,7 +574,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           return {
             ...tab,
             ...(!anyLive && { isTerminated: true, status: "ended" as const, autoScroll: false }),
-            lines: [...tab.lines, systemNoticeLine],
+            lines: [...tab.lines, podGoneLine(namespace || tab.namespace, podName, matchingStreams[0])],
             activeStreams,
           };
         });
@@ -749,54 +593,17 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     if (!execPod) return;
 
     const tabId = `exec-${execPod.namespace}-${execPod.name}`;
-    const chosenContainer =
-      selectedContainerProp ||
-      activeContainerOverride[tabId] ||
-      execPod.containers?.[0] ||
-      "";
-
-    setTabs((currentTabs) => {
-      const existing = currentTabs.find((t) => t.id === tabId);
-      if (existing) {
-        return currentTabs;
-      }
-
-      const newSession: LogTabSession = {
-        id: tabId,
-        title: `>_ sh: ${execPod.name}`,
-        isCustomTitle: false,
-        kind: "Exec",
-        namespace: execPod.namespace,
-        targetName: execPod.name,
-        containerName: chosenContainer,
-        activeStreams: [],
-        lines: [],
-        searchQuery: "",
-        filterRules: [],
-        highlightRules: [],
-        timeRange: "default",
-        autoScroll: false,
-        showPrefixes: false,
-        status: "connecting",
-      };
-
-      return currentTabs.length === 0 ? [newSession] : [...currentTabs, newSession];
+    openTab({
+      id: tabId,
+      title: `>_ sh: ${execPod.name}`,
+      kind: "Exec",
+      namespace: execPod.namespace,
+      targetName: execPod.name,
+      containerName: execPod.containers?.[0] || "",
+      autoScroll: false,
     });
-
-    setActiveTabId(tabId);
-
-    // Fetch container details for container selector
-    if (!containersProp || containersProp.length === 0) {
-      kubeApi
-        .getContainerDetails(execPod.namespace, execPod.name)
-        .then((details) => {
-          setPodContainers((prev) => ({ ...prev, [tabId]: details || [] }));
-        })
-        .catch(() => {});
-    } else {
-      setPodContainers((prev) => ({ ...prev, [tabId]: containersProp }));
-    }
-  }, [execPod, execTimestamp, selectedContainerProp, containersProp, activeContainerOverride]);
+    loadContainers(tabId, execPod);
+  }, [execPod, execTimestamp, openTab, loadContainers]);
 
   // Create or switch to Controller tab session when `workload` prop changes
   useEffect(() => {
@@ -805,39 +612,26 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
     const tabId = `workload-${workload.kind.toLowerCase()}-${workload.namespace}-${workload.name}`;
 
-    let shouldFetch = false;
-
-    setTabs((currentTabs) => {
-      const existing = currentTabs.find((t) => t.id === tabId);
-      if (existing) {
-        return currentTabs;
-      }
-
-      shouldFetch = true;
-
-      const newSession: LogTabSession = {
-        id: tabId,
-        title: `${workload.name} (${workload.kind})`,
-        isCustomTitle: false,
-        kind: workload.kind,
-        namespace: workload.namespace,
-        targetName: workload.name,
-        activeStreams: [],
-        lines: [],
-        searchQuery: "",
-        filterRules: [],
-        highlightRules: [],
-        timeRange: "default",
-        autoScroll: true,
-        showPrefixes: true,
-      };
-
-      return currentTabs.length === 0 ? [newSession] : [...currentTabs, newSession];
+    const isNew = openTab({
+      id: tabId,
+      title: `${workload.name} (${workload.kind})`,
+      kind: workload.kind,
+      namespace: workload.namespace,
+      targetName: workload.name,
+      showPrefixes: true,
     });
 
-    setActiveTabId(tabId);
-
-    if (shouldFetch) {
+    if (isNew) {
+      const controllerLine = (line: string, isStderr: boolean, color: string) =>
+        createProcessedLogLine({
+          streamId: "system",
+          namespace: workload.namespace,
+          podName: workload.name,
+          containerName: "controller",
+          line,
+          isStderr,
+          color,
+        });
       const isStale = joinTabSession(tabId);
       // Resolve controller pods and stream simultaneously
       kubeApi
@@ -845,16 +639,14 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         .then((resolvedPods) => {
           if (isStale()) return;
           if (!resolvedPods || resolvedPods.length === 0) {
-            appendLogLine(tabId, {
-              id: `sys-${Date.now()}`,
-              streamId: "system",
-              namespace: workload.namespace,
-              podName: workload.name,
-              containerName: "controller",
-              line: `[INFO] No active pods currently found matching ${workload.kind} "${workload.name}" in namespace "${workload.namespace}".`,
-              isStderr: false,
-              color: "#94a3b8",
-            });
+            appendLogLine(
+              tabId,
+              controllerLine(
+                `[INFO] No active pods currently found matching ${workload.kind} "${workload.name}" in namespace "${workload.namespace}".`,
+                false,
+                "#94a3b8"
+              )
+            );
             return;
           }
 
@@ -866,16 +658,13 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                     ...t,
                     title: t.isCustomTitle
                       ? t.title
-                      : `${workload.name} (${resolvedPods.length} ${
-                          resolvedPods.length === 1 ? "pod" : "pods"
-                        })`,
+                      : `${workload.name} (${podCountLabel(resolvedPods.length)})`,
                   }
                 : t
             )
           );
 
-          // Stream up to 25 pods concurrently
-          resolvedPods.slice(0, 25).forEach((p, idx) => {
+          resolvedPods.slice(0, MAX_STREAMS).forEach((p, idx) => {
             const color = STREAM_COLORS[idx % STREAM_COLORS.length];
             const defaultCont = p.containers?.[0] || "";
             startStreamForPod(tabId, p.namespace, p.name, defaultCont, color, false);
@@ -884,83 +673,44 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         .catch((err) => {
           console.error("[LOGS] Failed to resolve controller pods:", err);
           if (isStale()) return;
-          appendLogLine(tabId, {
-            id: `sys-${Date.now()}`,
-            streamId: "system",
-            namespace: workload.namespace,
-            podName: workload.name,
-            containerName: "controller",
-            line: `[ERROR] Failed to resolve pods for ${workload.kind} "${workload.name}": ${err?.message || err}`,
-            isStderr: true,
-            color: "#f87171",
-          });
+          appendLogLine(
+            tabId,
+            controllerLine(
+              `[ERROR] Failed to resolve pods for ${workload.kind} "${workload.name}": ${err?.message || err}`,
+              true,
+              "#f87171"
+            )
+          );
         });
     }
-  }, [workload, startStreamForPod, appendLogLine, joinTabSession, combinedPods]);
-
-  // Track opened combined signatures to avoid re-creating on re-renders
-  const lastOpenedCombinedSigRef = useRef<string>("");
+  }, [workload, startStreamForPod, appendLogLine, joinTabSession, combinedPods, openTab]);
 
   // Create or switch to Combined Pods tab session when `combinedPods` prop changes
   useEffect(() => {
     if (!combinedPods || combinedPods.length === 0) return;
 
-    const signature = combinedPods
-      .map((p) => p.name)
+    const tabId = `combined-${combinedPods
+      .map((p) => `${p.namespace}/${p.name}`)
       .sort()
-      .join("-");
-    const tabId = `combined-${signature}`;
+      .join(",")}`;
+    const title = `Combined (${podCountLabel(combinedPods.length)})`;
 
-    // If this combined session was already opened, just focus it
-    if (lastOpenedCombinedSigRef.current === signature) {
-      setActiveTabId(tabId);
-      return;
-    }
-    lastOpenedCombinedSigRef.current = signature;
-
-    const title = `Combined (${combinedPods.length} pods)`;
-    const namespace = combinedPods[0]?.namespace || "";
-
-    const newSession: LogTabSession = {
+    const isNew = openTab({
       id: tabId,
       title,
-      isCustomTitle: false,
       kind: "Combined",
-      namespace,
+      namespace: combinedPods[0].namespace,
       targetName: title,
-      activeStreams: [],
-      lines: [],
-      searchQuery: "",
-      filterRules: [],
-      highlightRules: [],
-      timeRange: "default",
-      autoScroll: true,
       showPrefixes: true,
-    };
-
-    let shouldStart = false;
-
-    // Atomically set new tab: replace empty state or append cleanly without triggering single-pod openers
-    setTabs((prev) => {
-      const existing = prev.find((t) => t.id === tabId);
-      if (existing) {
-        return prev;
-      }
-      shouldStart = true;
-      return prev.length === 0 ? [newSession] : [...prev, newSession];
     });
-
-    setActiveTabId(tabId);
-
-    if (shouldStart) {
-      // Concurrently stream all pods in combinedPods (up to 25 pods)
-      combinedPods.slice(0, 25).forEach((p, idx) => {
+    if (isNew) {
+      combinedPods.slice(0, MAX_STREAMS).forEach((p, idx) => {
         const color = STREAM_COLORS[idx % STREAM_COLORS.length];
         const defaultCont = p.containers?.[0] || p.name;
         startStreamForPod(tabId, p.namespace, p.name, defaultCont, color, false);
       });
     }
-  }, [combinedPods, startStreamForPod]);
+  }, [combinedPods, startStreamForPod, openTab]);
 
   // Active Tab reference
   const activeTab = useMemo(() => {
@@ -977,20 +727,15 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       e.stopPropagation();
 
       stopTabStreams(tabIdToClose);
-      setTabs((prev) => {
-        const remaining = prev.filter((t) => t.id !== tabIdToClose);
-        if (remaining.length === 0) {
-          onClose();
-          return [];
-        }
-        if (activeTabId === tabIdToClose) {
-          const nextActive = remaining[remaining.length - 1];
-          setActiveTabId(nextActive.id);
-        }
-        return remaining;
-      });
+      const remaining = tabs.filter((t) => t.id !== tabIdToClose);
+      setTabs((prev) => prev.filter((t) => t.id !== tabIdToClose));
+      if (remaining.length === 0) {
+        onClose();
+      } else if (activeTabId === tabIdToClose) {
+        setActiveTabId(remaining[remaining.length - 1].id);
+      }
     },
-    [activeTabId, onClose, stopTabStreams]
+    [activeTabId, onClose, stopTabStreams, tabs]
   );
 
   // Close entire drawer and all open streams
@@ -1087,7 +832,6 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const handleAddStream = useCallback(
     async (targetPod: ipc.PodSummary) => {
       if (!activeTab) return;
-      setAddStreamOpen(false);
 
       // Pick a distinct color not currently in use if possible
       const usedColors = new Set(activeTab.activeStreams.map((s) => s.color));
@@ -1120,16 +864,8 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const handleSelectContainer = useCallback(
     async (containerName: string) => {
       if (!activeTab || (activeTab.kind !== "Pod" && activeTab.kind !== "Exec")) return;
-      setActiveContainerOverride((prev) => ({
-        ...prev,
-        [activeTab.id]: containerName,
-      }));
-      onSelectContainerProp?.(containerName);
-
-      if (activeTab.kind === "Exec") {
-        updateActiveTab((t) => ({ ...t, containerName }));
-        return;
-      }
+      updateActiveTab((t) => ({ ...t, containerName }));
+      if (activeTab.kind === "Exec") return;
 
       // Stop old stream
       stopTabStreams(activeTab.id);
@@ -1146,7 +882,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         activeTab.timeRange
       );
     },
-    [activeTab, onSelectContainerProp, startStreamForPod, stopTabStreams, updateActiveTab]
+    [activeTab, startStreamForPod, stopTabStreams, updateActiveTab]
   );
 
   // Quick action: switch active tab from previous logs to live logs
@@ -1168,11 +904,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     }));
 
     const targetContainer =
-      activeContainerOverride[activeTab.id] ||
-      activeTab.activeStreams[0]?.containerName ||
-      (podContainers[activeTab.id]?.[0]?.name) ||
-      selectedContainerProp ||
-      "";
+      activeTab.containerName || podContainers[activeTab.id]?.[0]?.name || "";
 
     const started = await startStreamForPod(
       activeTab.id,
@@ -1186,9 +918,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     if (started) updateActiveTab((t) => ({ ...t, status: "streaming" }));
   }, [
     activeTab,
-    activeContainerOverride,
     podContainers,
-    selectedContainerProp,
     startStreamForPod,
     stopTabStreams,
     updateActiveTab,
@@ -1264,94 +994,26 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     }
   };
 
-  // Local immediate state for search input to decouple keystroke typing from background filtering
-  const [searchInput, setSearchInput] = useState("");
-  const deferredQuery = useDeferredValue(searchInput);
-
-  // Virtualized list scroll tracking
-  const [scrollTop, setScrollTop] = useState(0);
-  const scrollRafRef = useRef<number | null>(null);
-
-  // Synchronize local searchInput when switching active tab
-  useEffect(() => {
-    setSearchInput(activeTab?.searchQuery || "");
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- only on tab switch; searchQuery lags behind typing and would overwrite it
-  }, [activeTab?.id]);
-
-  // Keep activeTab.searchQuery updated with deferredQuery
-  useEffect(() => {
-    if (activeTab && activeTab.searchQuery !== deferredQuery) {
-      updateActiveTab((t) => ({ ...t, searchQuery: deferredQuery }));
-    }
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- activeTab changes with every batch of log lines
-  }, [deferredQuery, activeTab?.id, updateActiveTab]);
-
-  // Line indices matching the search query
-  const filteredIndices = useMemo<number[] | null>(() => {
-    if (!activeTab || !isSearchOpen) return null;
-    const q = deferredQuery.trim().toLowerCase();
-    if (!q) return null;
-
-    const matches: number[] = [];
-    const lines = activeTab.lines;
-    const len = lines.length;
-    for (let i = 0; i < len; i++) {
-      if (lines[i].lower.includes(q)) {
-        matches.push(i);
-      }
-    }
-    return matches;
-  }, [activeTab, isSearchOpen, deferredQuery]);
-
-  // Visible lines: zero-allocation evaluation of hidden pods and compiled substring/regex filter rules
-  const visibleLines = useMemo<ProcessedLogLine[]>(() => {
-    if (!activeTab) return [];
-    const hiddenList = hiddenPodsByTab[activeTab.id] || [];
-    const compiledFilters = extractFilterPatterns(activeTab.filterRules || []);
-    const hasHidden = hiddenList.length > 0;
-
-    const allLines = activeTab.lines;
-    const result: ProcessedLogLine[] = [];
-
-    if (filteredIndices !== null) {
-      for (let k = 0; k < filteredIndices.length; k++) {
-        const line = allLines[filteredIndices[k]];
-        if (!line) continue;
-        if (hasHidden && hiddenList.includes(line.podName)) continue;
-        if (compiledFilters.hasAny && !matchesCompiledFilters(line.raw ?? line.line, line.lower, compiledFilters)) {
-          continue;
-        }
-        result.push(line);
-      }
-    } else {
-      for (let i = 0; i < allLines.length; i++) {
-        const line = allLines[i];
-        if (hasHidden && hiddenList.includes(line.podName)) continue;
-        if (compiledFilters.hasAny && !matchesCompiledFilters(line.raw ?? line.line, line.lower, compiledFilters)) {
-          continue;
-        }
-        result.push(line);
-      }
-    }
-
-    return result;
-  }, [activeTab, hiddenPodsByTab, filteredIndices]);
-
-  // Pre-compile active color-coded highlight rules for the active tab
-  const compiledHighlights = useMemo(
-    () => compileHighlightRules(activeTab?.highlightRules || []),
-    [activeTab?.highlightRules]
-  );
-
-  // Helper to show a brief drawer toast
-  const showDrawerToast = useCallback(
-    (msg: string) => {
-      setDrawerToast(msg);
-      onToast?.(msg);
-      setTimeout(() => setDrawerToast(null), 3000);
-    },
-    [onToast]
-  );
+  const hiddenPods = (activeTab && hiddenPodsByTab[activeTab.id]) || NO_PODS;
+  const rules: LogRules = activeTab ?? NO_RULES;
+  const view = useLogView({
+    lines: activeTab?.lines ?? NO_LINES,
+    hiddenPods,
+    filterRules: rules.filterRules,
+    highlightRules: rules.highlightRules,
+    searchInput: activeTab?.searchQuery ?? "",
+    onSearchInputChange: (searchQuery) => updateActiveTab((t) => ({ ...t, searchQuery })),
+    following: Boolean(activeTab?.autoScroll),
+    onFollowingChange: (autoScroll) => updateActiveTab((t) => ({ ...t, autoScroll })),
+    showPrefixes: Boolean(activeTab?.showPrefixes),
+    showTimestamps,
+    wrapLines,
+    exportName: activeTab?.targetName || activeTab?.title || "",
+    exportPrefixes: (activeTab?.activeStreams.length ?? 0) > 1,
+    onToast,
+    enabled: Boolean(activeTab) && activeTab?.kind !== "Exec",
+  });
+  const { showToast } = view;
 
   // Restart active tab streams with a new quick time-range (Last 5m / 15m / 1h / Since restart)
   const handleSelectTimeRange = useCallback(
@@ -1380,10 +1042,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
                 namespace: activeTab.namespace,
                 podName: activeTab.targetName,
                 containerName:
-                  activeContainerOverride[activeTab.id] ||
-                  activeTab.containerName ||
-                  podContainers[activeTab.id]?.[0]?.name ||
-                  "",
+                  activeTab.containerName || podContainers[activeTab.id]?.[0]?.name || "",
                 color: getDeterministicColor(activeTab.targetName),
               },
             ];
@@ -1402,311 +1061,64 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         )
       );
       if (restarted.includes(true)) updateActiveTab((t) => ({ ...t, status: "streaming" }));
-      showDrawerToast(`Time range set to ${getTimeRangeOption(nextRange).label}`);
+      showToast(`Time range set to ${getTimeRangeOption(nextRange).label}`);
     },
     [
       activeTab,
-      activeContainerOverride,
       podContainers,
       startStreamForPod,
       stopTabStreams,
       updateActiveTab,
-      showDrawerToast,
+      showToast,
     ]
-  );
-
-  // Jump-to-timestamp handler
-  const handleJumpToTimestamp = useCallback(
-    (rawInput: string) => {
-      if (!activeTab || visibleLines.length === 0) {
-        showDrawerToast("No log lines available to jump to");
-        return;
-      }
-      const targetMs = parseJumpTimestamp(rawInput, visibleLines);
-      if (targetMs === null) {
-        showDrawerToast(`Could not parse timestamp "${rawInput}" (try 14:32:05 or -5m)`);
-        return;
-      }
-      const rowIdx = findNearestLogRowByTimestamp(visibleLines, targetMs);
-      if (rowIdx < 0) {
-        showDrawerToast("No timestamped log lines found in current view");
-        return;
-      }
-      const matchedLine = visibleLines[rowIdx];
-      updateActiveTab((t) => ({ ...t, autoScroll: false }));
-      setJumpHighlightLineId(matchedLine.id);
-      setTimeout(() => {
-        setJumpHighlightLineId((cur) => (cur === matchedLine.id ? null : cur));
-      }, 2800);
-
-      if (logContainerRef.current) {
-        const targetScrollTop = Math.max(
-          0,
-          rowIdx * 26 - logContainerRef.current.clientHeight / 2
-        );
-        logContainerRef.current.scrollTo({ top: targetScrollTop, behavior: "smooth" });
-      }
-      showDrawerToast(
-        `Jumped to line ${rowIdx + 1}${matchedLine.timestamp ? ` (${matchedLine.timestamp})` : ""}`
-      );
-    },
-    [activeTab, visibleLines, updateActiveTab, showDrawerToast]
-  );
-
-  // Export current filtered/multiplexed log view to .log / .json / .txt
-  const handleExportLogs = useCallback(
-    async (format: LogExportFormat) => {
-      if (!activeTab || visibleLines.length === 0) return;
-      try {
-        const content = formatLogsForExport(visibleLines, format, {
-          showPrefixes: activeTab.showPrefixes || activeTab.activeStreams.length > 1,
-          showTimestamps,
-        });
-        const defaultName = buildExportFilename(activeTab.targetName || activeTab.title, format);
-        const savedPath = await kubeApi.exportLogsToFile(defaultName, format, content);
-        if (savedPath) {
-          const shortName = savedPath.split(/[\\/]/).pop() || savedPath;
-          showDrawerToast(`Exported ${visibleLines.length} lines to ${shortName}`);
-        }
-      } catch (err: any) {
-        showDrawerToast(`Export failed: ${err?.message || err}`);
-      }
-    },
-    [activeTab, visibleLines, showTimestamps, showDrawerToast]
   );
 
   // Apply a saved preset to the active log tab
   const handleApplyPreset = useCallback(
-    (preset: LogFilterPreset) => {
+    (preset: Parameters<typeof presetRules>[0]) => {
       updateActiveTab((t) => ({
         ...t,
-        filterRules: preset.filterRules.map((r) => ({ ...r })),
-        highlightRules: preset.highlightRules.map((h) => ({ ...h })),
-        activePresetName: preset.name,
+        ...presetRules(preset),
       }));
-      showDrawerToast(`Applied preset "${preset.name}"`);
+      showToast(`Applied preset "${preset.name}"`);
     },
-    [updateActiveTab, showDrawerToast]
+    [updateActiveTab, showToast]
   );
 
-  // Count search matches in visible lines and build match-to-row index map
-  const { totalSearchMatches, matchRowIndices } = useMemo(() => {
-    if (!activeTab || !isSearchOpen) return { totalSearchMatches: 0, matchRowIndices: [] };
-    const q = deferredQuery.trim().toLowerCase();
-    if (!q) return { totalSearchMatches: 0, matchRowIndices: [] };
-
-    let count = 0;
-    const rowIndices: number[] = [];
-    const len = visibleLines.length;
-    for (let r = 0; r < len; r++) {
-      const lineLower = visibleLines[r].lower;
-      let pos = 0;
-      while ((pos = lineLower.indexOf(q, pos)) !== -1) {
-        rowIndices.push(r);
-        count++;
-        pos += q.length;
-      }
-    }
-    return { totalSearchMatches: count, matchRowIndices: rowIndices };
-  }, [activeTab, isSearchOpen, deferredQuery, visibleLines]);
-
-  useEffect(() => {
-    if (activeMatchIndex >= totalSearchMatches && totalSearchMatches > 0) {
-      setActiveMatchIndex(totalSearchMatches - 1);
-    }
-  }, [totalSearchMatches, activeMatchIndex]);
-
-  useEffect(() => {
-    if (isSearchOpen) {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }, 50);
-    }
-  }, [isSearchOpen]);
-
-  // Auto-scroll to active search match using virtual row position
-  useEffect(() => {
-    if (isSearchOpen && totalSearchMatches > 0 && matchRowIndices.length > 0) {
-      const targetRow = matchRowIndices[activeMatchIndex];
-      if (targetRow !== undefined && logContainerRef.current) {
-        const rowHeight = 26;
-        const targetScrollTop = Math.max(
-          0,
-          targetRow * rowHeight - logContainerRef.current.clientHeight / 2
-        );
-        logContainerRef.current.scrollTo({ top: targetScrollTop, behavior: "smooth" });
-      }
-    }
-  }, [activeMatchIndex, isSearchOpen, totalSearchMatches, matchRowIndices]);
-
-  // Determine which row and occurrence within that row is the active match
-  const activeMatchRow = matchRowIndices[activeMatchIndex];
-  const activeMatchOccurrenceInRow = useMemo(() => {
-    if (activeMatchRow === undefined) return -1;
-    let occurrence = 0;
-    for (let i = 0; i < activeMatchIndex; i++) {
-      if (matchRowIndices[i] === activeMatchRow) {
-        occurrence++;
-      }
-    }
-    return occurrence;
-  }, [activeMatchRow, activeMatchIndex, matchRowIndices]);
-
-  // Auto-scroll to bottom for new incoming log lines
-  useEffect(() => {
-    if (activeTab?.autoScroll && !isSearchOpen && logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
-  }, [visibleLines, activeTab?.autoScroll, isSearchOpen]);
-
-  // Scroll detection to toggle auto-scroll and update virtualizer scroll top
-  const handleContainerScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    const target = e.currentTarget;
-    const currentScrollTop = target.scrollTop;
-
-    if (scrollRafRef.current !== null) {
-      cancelAnimationFrame(scrollRafRef.current);
-    }
-    scrollRafRef.current = requestAnimationFrame(() => {
-      setScrollTop(currentScrollTop);
-    });
-
+  const handlePopoutWindow = async () => {
     if (!activeTab) return;
-    const isAtBottom = target.scrollHeight - currentScrollTop - target.clientHeight < 40;
-    if (!isAtBottom && activeTab.autoScroll) {
-      updateActiveTab((t) => ({ ...t, autoScroll: false }));
-    } else if (isAtBottom && !activeTab.autoScroll) {
-      updateActiveTab((t) => ({ ...t, autoScroll: true }));
+    // Pods that are gone have no more logs, unless there is nothing else to show
+    const present = activeTab.activeStreams.filter((s) => !s.isTerminated);
+    const streams = present.length > 0 ? present : activeTab.activeStreams;
+    if (streams.length === 0) {
+      showToast("There are no log streams to open in a new window");
+      return;
     }
-  }, [activeTab, updateActiveTab]);
-
-  const handleJumpToBottom = () => {
-    updateActiveTab((t) => ({ ...t, autoScroll: true }));
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
-  };
-
-  const handlePopoutWindow = useCallback(async () => {
-    if (!activeTab || activeTab.kind === "Exec") return;
     try {
-      const activeStream = activeTab.activeStreams[0];
-      const streamIdToUse = activeStream?.streamId || `tab-${activeTab.id}`;
-      const podNameToUse = activeStream?.podName || activeTab.targetName;
-      const namespaceToUse = activeStream?.namespace || activeTab.namespace;
-      const containerToUse = activeStream?.containerName || activeTab.containerName || "";
-
       await AppService.OpenLogWindow(
-        streamIdToUse,
-        podNameToUse,
-        namespaceToUse,
-        containerToUse
+        activeTab.title,
+        streams.map(({ namespace, podName, containerName }) => ({ namespace, podName, containerName })),
+        Boolean(activeTab.isPrevious)
       );
-    } catch (err) {
+    } catch (err: any) {
       console.error("[LOGS] Failed to open dedicated log window:", err);
-    }
-  }, [activeTab]);
-
-  const handleCopyAllLogs = async () => {
-    if (!activeTab || visibleLines.length === 0) return;
-    const filteredLines = visibleLines;
-    const text = filteredLines.map((l) => l.raw ?? l.line).join("\n");
-    const success = await copyText(text);
-    if (success) {
-      const msg = `Copied ${filteredLines.length} lines to clipboard`;
-      setDrawerToast(msg);
-      if (onToast) {
-        onToast(msg);
-      }
-      setTimeout(() => setDrawerToast(null), 3000);
+      showToast(`Could not open a log window: ${err?.message || err}`);
     }
   };
-
-  const toggleLineExpanded = useCallback((lineId: string) => {
-    setExpandedLines((prev) => {
-      const next = new Set(prev);
-      if (next.has(lineId)) {
-        next.delete(lineId);
-      } else {
-        next.add(lineId);
-      }
-      return next;
-    });
-  }, []);
-
-  const handleCopyJson = useCallback(async (lineId: string, jsonStr: string) => {
-    const success = await copyText(jsonStr);
-    if (success) {
-      setCopiedJsonLineId(lineId);
-      setDrawerToast("Copied JSON to clipboard");
-      if (onToast) {
-        onToast("Copied JSON to clipboard");
-      }
-      setTimeout(() => setCopiedJsonLineId(null), 2000);
-      setTimeout(() => setDrawerToast(null), 3000);
-    }
-  }, [onToast]);
-
-  const handleNextMatch = () => {
-    if (totalSearchMatches === 0) return;
-    setActiveMatchIndex((prev) => (prev + 1) % totalSearchMatches);
-  };
-
-  const handlePrevMatch = () => {
-    if (totalSearchMatches === 0) return;
-    setActiveMatchIndex((prev) => (prev - 1 + totalSearchMatches) % totalSearchMatches);
-  };
-
-  const handleCloseSearch = useCallback(() => {
-    setIsSearchOpen(false);
-    setSearchInput("");
-    updateActiveTab((t) => ({ ...t, searchQuery: "" }));
-    setActiveMatchIndex(0);
-  }, [updateActiveTab]);
-
-  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (e.shiftKey) {
-        handlePrevMatch();
-      } else {
-        handleNextMatch();
-      }
-    } else if (e.key === "Escape") {
-      handleCloseSearch();
-    }
-  };
-
-  // Keyboard shortcut: Ctrl+F or Cmd+F opens search
-  useEffect(() => {
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
-        if (activeTab && activeTab.kind !== "Exec") {
-          e.preventDefault();
-          setIsSearchOpen(true);
-          setTimeout(() => {
-            searchInputRef.current?.focus();
-            searchInputRef.current?.select();
-          }, 50);
-        }
-      }
-    };
-    window.addEventListener("keydown", handleGlobalKeyDown);
-    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [activeTab]);
 
   if (!tabs || tabs.length === 0 || !activeTab) return null;
 
-  const currentContainers = (activeTab && podContainers[activeTab.id]) || [];
+  const currentContainers = podContainers[activeTab.id] || [];
   const selectedContainer =
-    (activeTab && activeContainerOverride[activeTab.id]) ||
-    selectedContainerProp ||
-    activeTab?.activeStreams[0]?.containerName ||
-    "";
-
-  const isAnyStreamLive = activeTab?.activeStreams.some((s) => s.status === "live");
-  const hiddenPods = (activeTab && hiddenPodsByTab[activeTab.id]) || [];
+    activeTab.containerName || activeTab.activeStreams[0]?.containerName || "";
+  const isAnyStreamLive = activeTab.activeStreams.some((s) => s.status === "live");
+  const presetTarget = {
+    activeContext,
+    activeNamespace: activeTab.namespace,
+    workloadName: activeTab.targetName,
+    workloadKind: activeTab.kind,
+    onApplyPreset: handleApplyPreset,
+  };
 
   return (
     <div
@@ -1714,13 +1126,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
       style={{ height: `${drawerHeightPx}px` }}
       className="log-container border-t border-slate-800 bg-slate-950 flex flex-col shadow-2xl relative z-30 flex-shrink-0 font-sans"
     >
-      {/* Floating Visual Toast Notification Banner */}
-      {drawerToast && (
-        <div className="absolute top-12 right-6 z-50 px-3 py-1.5 rounded-md bg-slate-900/95 border border-cyan-500/50 text-cyan-300 text-xs shadow-xl flex items-center space-x-2 animate-in fade-in zoom-in-95 duration-150 pointer-events-none">
-          <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
-          <span className="font-medium">{drawerToast}</span>
-        </div>
-      )}
+      <LogToast message={view.toast} />
       {/* Draggable Vertical Height Resizer Handle */}
       <div
         onMouseDown={handleHeightResizeStart}
@@ -1942,51 +1348,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
           {/* Container Selector for single-pod or exec session */}
           {(activeTab.kind === "Pod" || activeTab.kind === "Exec") && currentContainers.length > 0 && (
-            <div className="relative flex-shrink-0" ref={dropdownRef}>
-              <button
-                type="button"
-                onClick={() => setContainerDropdownOpen(!containerDropdownOpen)}
-                className={`${logToolbarButtonClass()} font-mono`}
-                title="Select container"
-              >
-                <Box className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-                <span className="font-medium text-cyan-300">{selectedContainer || "Select..."}</span>
-                <ChevronDown className="w-3 h-3 text-slate-400" />
-              </button>
-
-              {containerDropdownOpen && (
-                <div className="absolute top-full left-0 mt-1 bg-slate-900 border border-slate-700 rounded shadow-xl z-50 py-1 min-w-[160px]">
-                  <div className="px-2 py-1 text-[10px] text-slate-400 uppercase font-semibold border-b border-slate-800">
-                    Containers ({currentContainers.length})
-                  </div>
-                  {currentContainers.map((c) => {
-                    const isSelected = c.name === selectedContainer;
-                    return (
-                      <button
-                        key={c.name}
-                        type="button"
-                        onClick={() => {
-                          handleSelectContainer(c.name);
-                          setContainerDropdownOpen(false);
-                        }}
-                        className={`w-full text-left px-2.5 py-1.5 text-xs flex items-center justify-between hover:bg-slate-800 font-mono ${
-                          isSelected ? "bg-cyan-950 text-cyan-300 font-medium" : "text-slate-300"
-                        }`}
-                      >
-                        <div className="flex items-center space-x-1.5 truncate">
-                          <span>{c.name}</span>
-                        </div>
-                        {c.ready || c.state?.status === "running" ? (
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 flex-shrink-0" />
-                        ) : (
-                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 flex-shrink-0" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            <ContainerSelect
+              containers={currentContainers}
+              selected={selectedContainer}
+              onSelect={handleSelectContainer}
+            />
           )}
 
           {/* Interactive Multiplexed Pod Stream Chips with Full Names & Overflow Popover (Log tabs only) */}
@@ -1999,29 +1365,12 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               canRemove={true}
               namedElsewhere={activeTab.title}
               trailing={
-                <div className="relative">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setAddStreamOpen((prev) => !prev);
-                    }}
-                    className={logToolbarButtonClass()}
-                    title="Add another pod stream to this tab"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Stream</span>
-                  </button>
-
-                  <AddStreamPopover
-                    isOpen={addStreamOpen}
-                    onClose={() => setAddStreamOpen(false)}
-                    allPods={allPods || []}
-                    activeStreams={activeTab.activeStreams}
-                    activeNamespace={activeTab.namespace}
-                    onSelectPod={handleAddStream}
-                  />
-                </div>
+                <AddStreamButton
+                  allPods={allPods || []}
+                  activeStreams={activeTab.activeStreams}
+                  activeNamespace={activeTab.namespace}
+                  onSelectPod={handleAddStream}
+                />
               }
             />
           )}
@@ -2057,94 +1406,31 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           </div>
         ) : (
           <div className="flex items-center space-x-1 flex-shrink-0">
-          {/* Search Bar */}
-          {isSearchOpen ? (
-            <div className="flex items-center bg-slate-950 border border-cyan-500/70 rounded px-2 py-0.5 text-xs space-x-1 shadow-sm">
-              <Search className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-              <HistoryInput
-                ref={searchInputRef}
-                historyKey="log-search"
-                value={searchInput}
-                onChange={(val) => {
-                  setSearchInput(val);
-                  setActiveMatchIndex(0);
-                }}
-                onKeyDown={handleSearchKeyDown}
-                placeholder="Find in logs..."
-                className="bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none w-28 sm:w-40 font-mono"
-              />
-              <span className="text-[10px] font-mono text-slate-400 px-1 select-none flex-shrink-0">
-                {searchInput.trim() === ""
-                  ? ""
-                  : totalSearchMatches === 0
-                  ? "No matches"
-                  : `${activeMatchIndex + 1}/${totalSearchMatches}`}
-              </span>
-              <button
-                type="button"
-                onClick={handlePrevMatch}
-                disabled={totalSearchMatches === 0}
-                title="Previous match (Shift + Enter)"
-                className="p-0.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 rounded hover:bg-slate-800"
-              >
-                <ChevronUp className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={handleNextMatch}
-                disabled={totalSearchMatches === 0}
-                title="Next match (Enter)"
-                className="p-0.5 text-slate-400 hover:text-slate-100 disabled:opacity-30 rounded hover:bg-slate-800"
-              >
-                <ChevronDown className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={handleCloseSearch}
-                title="Close search (Esc)"
-                className="p-0.5 text-slate-400 hover:text-rose-400 rounded hover:bg-slate-800"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setIsSearchOpen(true)}
-              title="Search logs (Ctrl+F)"
-              className={logToolbarButtonClass()}
-            >
-              <Search className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <LogSearch view={view} />
 
           {/* Filter, Time Range, Follow & More menus */}
           <LogToolbarExtras
+            {...presetTarget}
             ruleCount={activeTab.filterRules.length + activeTab.highlightRules.length}
-            activeContext={activeContext}
-            activeNamespace={activeTab.namespace}
-            workloadName={activeTab.targetName}
-            workloadKind={activeTab.kind}
             activePresetName={activeTab.activePresetName}
-            onApplyPreset={handleApplyPreset}
             onOpenFilterModal={() => setFilterModalOpen(true)}
             timeRange={activeTab.timeRange}
             onSelectTimeRange={handleSelectTimeRange}
             disableTimeRange={Boolean(activeTab.isPrevious)}
-            onJumpToTimestamp={handleJumpToTimestamp}
+            onJumpToTimestamp={view.jumpToTimestamp}
             following={activeTab.autoScroll}
             ended={Boolean(activeTab.isPrevious || activeTab.isTerminated)}
             onStopFollowing={toggleAutoScroll}
-            onJumpToBottom={handleJumpToBottom}
+            onJumpToBottom={view.jumpToEnd}
             showTimestamps={showTimestamps}
             onToggleTimestamps={() => setShowTimestamps(!showTimestamps)}
             wrapLines={wrapLines}
             onToggleWrapLines={() => setWrapLines(!wrapLines)}
             showPrefixes={activeTab.showPrefixes}
             onTogglePrefixes={togglePrefixes}
-            visibleLineCount={visibleLines.length}
-            onExportLogs={handleExportLogs}
-            onCopyLogs={handleCopyAllLogs}
+            visibleLineCount={view.visibleLines.length}
+            onExportLogs={view.exportLogs}
+            onCopyLogs={view.copyLogs}
             onClearLogs={handleClearActiveTabLogs}
             onPopout={handlePopoutWindow}
           />
@@ -2158,14 +1444,14 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         .map((t) => (
           <div
             key={t.id}
-            className={`flex-1 w-full h-full min-h-0 bg-[var(--terminal-bg)] relative ${
+            className={`flex-1 w-full h-full min-h-0 bg-terminal relative ${
               t.id === activeTabId ? "flex flex-col" : "hidden"
             }`}
           >
             <ExecDrawerTab
               namespace={t.namespace}
               podName={t.targetName}
-              containerName={activeContainerOverride[t.id] || t.containerName}
+              containerName={t.containerName}
               isActive={t.id === activeTabId}
               onStatusChange={(status, errMsg) => handleTabStatusChange(t.id, status, errMsg)}
             />
@@ -2174,160 +1460,35 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
       {/* 3. Terminal Multiplexed Output Area (Log tabs) */}
       {activeTab.kind !== "Exec" && (
-        <div
-          ref={logContainerRef}
-          data-log-drawer="true"
-          onScroll={handleContainerScroll}
-          style={{
-            fontFamily: "var(--log-font-family, ui-monospace, monospace)",
-            fontSize: "var(--log-font-size, 12px)",
-          }}
-          className="log-container flex-1 bg-[var(--terminal-bg)] text-slate-100 overflow-y-auto p-3 leading-5 select-text relative"
-        >
-          {visibleLines.length === 0 ? (
-            <div className="h-full flex items-center justify-center text-slate-500 text-xs p-4">
-              {activeTab.lines.length === 0 ? (
-                activeTab.status === "error" || activeTab.errorMessage ? (
-                  <div className="max-w-xl w-full p-4 rounded-lg bg-rose-950/20 border border-rose-900/50 text-left space-y-3 animate-in fade-in duration-150">
-                    <div className="flex items-start space-x-2.5">
-                      <AlertTriangle className="w-4 h-4 text-rose-400 mt-0.5 flex-shrink-0" />
-                      <div className="space-y-1 min-w-0 flex-1">
-                        <div className="text-rose-400 font-semibold text-xs tracking-wide">
-                          [STREAM ERROR] Unable to open log stream for pod {activeTab.namespace}/{activeTab.targetName}:
-                        </div>
-                        <div
-                          style={{
-                            fontFamily: "var(--log-font-family, ui-monospace, monospace)",
-                            fontSize: "var(--log-font-size, 12px)",
-                          }}
-                          className="text-slate-300 leading-relaxed break-words bg-black/40 p-2.5 rounded border border-rose-950/80 select-text"
-                        >
-                          {formatErrorMessage(activeTab.errorMessage)}
-                        </div>
-                      </div>
-                    </div>
-
-                    {(activeTab.isPrevious ||
-                      /previous terminated container .* not found/i.test(activeTab.errorMessage || "")) && (
-                      <div className="pt-2 border-t border-rose-900/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                        <div className="text-amber-300/90 text-[11px] flex items-center space-x-1.5 font-sans">
-                          <History className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-                          <span>
-                            This container has not restarted yet, so no previous execution history is available.
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleSwitchToLiveLogs}
-                          className="px-3 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-sans text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-sm shadow-cyan-950/50 cursor-pointer flex-shrink-0"
-                        >
-                          <Radio className="w-3.5 h-3.5" />
-                          <span>Switch to Live Logs</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex items-center space-x-2">
-                    <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
-                    <span>Connecting to log stream session for {activeTab.title}...</span>
-                  </div>
-                )
-              ) : (
-                <div className="flex flex-col items-center space-y-2">
-                  <SlidersHorizontal className="w-5 h-5 text-slate-600" />
-                  <span>All {activeTab.lines.length} lines hidden by active filters or pod toggles.</span>
-                  <button
-                    type="button"
-                    onClick={() => setFilterModalOpen(true)}
-                    className="text-cyan-400 hover:underline text-xs cursor-pointer"
-                  >
-                    Adjust filter rules ({activeTab.filterRules.length} configured)
-                  </button>
+        <LogOutput
+          key={activeTab.id}
+          view={view}
+          errorMessage={activeTab.errorMessage}
+          target={`${activeTab.namespace}/${activeTab.targetName}`}
+          waitingText={`Connecting to log stream session for ${activeTab.title}...`}
+          onAdjustFilters={() => setFilterModalOpen(true)}
+          errorAction={
+            (activeTab.isPrevious ||
+              /previous terminated container .* not found/i.test(activeTab.errorMessage || "")) && (
+              <div className="pt-2 border-t border-rose-900/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="text-amber-300/90 text-[11px] flex items-center space-x-1.5 font-sans">
+                  <History className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                  <span>
+                    This container has not restarted yet, so no previous execution history is available.
+                  </span>
                 </div>
-              )}
-            </div>
-          ) : (
-            (() => {
-              const ROW_HEIGHT = 26;
-              const OVERSCAN = 40;
-              const totalCount = visibleLines.length;
-              const shouldVirtualize =
-                totalCount > 1000 && !wrapLines && expandedLines.size === 0;
-
-              let startIndex = 0;
-              let endIndex = totalCount;
-              let topPadding = 0;
-              let bottomPadding = 0;
-
-              if (shouldVirtualize) {
-                const visibleCount = Math.ceil(
-                  Math.max(200, drawerHeightPx - 88) / ROW_HEIGHT
-                );
-                if (activeTab.autoScroll && !isSearchOpen) {
-                  endIndex = totalCount;
-                  startIndex = Math.max(0, totalCount - visibleCount - 2 * OVERSCAN);
-                } else {
-                  const rawStart = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-                  const maxStart = Math.max(0, totalCount - visibleCount - OVERSCAN);
-                  startIndex = Math.min(rawStart, maxStart);
-                  endIndex = Math.min(totalCount, startIndex + visibleCount + 2 * OVERSCAN);
-                }
-                topPadding = startIndex * ROW_HEIGHT;
-                bottomPadding = Math.max(0, (totalCount - endIndex) * ROW_HEIGHT);
-              }
-
-              const renderedLines = visibleLines.slice(startIndex, endIndex);
-
-              return (
-                <div
-                  className="space-y-0.5"
-                  style={{
-                    paddingTop: `${topPadding}px`,
-                    paddingBottom: `${bottomPadding}px`,
-                  }}
+                <button
+                  type="button"
+                  onClick={handleSwitchToLiveLogs}
+                  className="px-3 py-1.5 rounded bg-cyan-600 hover:bg-cyan-500 text-white font-sans text-xs font-medium flex items-center space-x-1.5 transition-colors shadow-sm shadow-cyan-950/50 cursor-pointer flex-shrink-0"
                 >
-                  {renderedLines.map((entry, localIdx) => {
-                    const actualIndex = startIndex + localIdx;
-                    const activeOccurrence =
-                      actualIndex === activeMatchRow ? activeMatchOccurrenceInRow : -1;
-
-                    return (
-                      <LogLineItem
-                        key={entry.id}
-                        entry={entry}
-                        searchQuery={isSearchOpen ? deferredQuery.trim().toLowerCase() : ""}
-                        activeOccurrence={activeOccurrence}
-                        compiledHighlights={compiledHighlights}
-                        isJumpTarget={jumpHighlightLineId === entry.id}
-                        showPrefixes={activeTab.showPrefixes}
-                        showTimestamps={showTimestamps}
-                        wrapLines={wrapLines}
-                        isExpanded={expandedLines.has(entry.id)}
-                        isJsonCopied={copiedJsonLineId === entry.id}
-                        onToggleExpand={toggleLineExpanded}
-                        onCopyJson={handleCopyJson}
-                      />
-                    );
-                  })}
-                  {activeTab.status === "error" && activeTab.errorMessage && (
-                    <div
-                      style={{
-                        fontFamily: "var(--log-font-family, ui-monospace, monospace)",
-                        fontSize: "var(--log-font-size, 12px)",
-                      }}
-                      className="mt-2 p-2 rounded bg-rose-950/40 border border-rose-800/80 text-rose-300 flex items-center space-x-2"
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" />
-                      <span>[STREAM ERROR] {formatErrorMessage(activeTab.errorMessage)}</span>
-                    </div>
-                  )}
-                  <div ref={bottomAnchorRef} />
-                </div>
-              );
-            })()
-          )}
-        </div>
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>Switch to Live Logs</span>
+                </button>
+              </div>
+            )
+          }
+        />
       )}
 
       {/* 4. Drawer Footer Status Bar */}
@@ -2340,27 +1501,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               </span>
               <span className="text-slate-500 mx-2">•</span>
               <span className="text-slate-400 font-mono">
-                Container: <strong className="text-cyan-300">{activeContainerOverride[activeTab.id] || activeTab.containerName || "default"}</strong>
+                Container: <strong className="text-cyan-300">{activeTab.containerName || "default"}</strong>
               </span>
             </div>
           ) : (
-            <>
-              <div>
-                <span>Lines: </span>
-                <span className="text-slate-200 font-mono">{visibleLines.length}</span>
-                {activeTab.lines.length !== visibleLines.length && (
-                  <span className="text-slate-500">
-                    {" "}
-                    (filtered from {activeTab.lines.length})
-                  </span>
-                )}
-              </div>
-              {isSearchOpen && searchInput.trim() !== "" && (
-                <div className="text-cyan-400">
-                  Matches: <span className="font-mono">{totalSearchMatches}</span>
-                </div>
-              )}
-            </>
+            <LogCounts view={view} />
           )}
         </div>
 
@@ -2387,88 +1532,12 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
       {/* Log Filter, Highlight & Preset Engine Modal */}
       <LogFilterModal
+        {...presetTarget}
+        {...logRuleHandlers((change) => updateActiveTab((t) => ({ ...t, ...change(t) })))}
         isOpen={filterModalOpen}
         onClose={() => setFilterModalOpen(false)}
         rules={activeTab.filterRules}
-        onAddRule={(type, pattern, isRegex = false) => {
-          const newRule: FilterRule = {
-            id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            type,
-            pattern,
-            isRegex,
-            active: true,
-          };
-          updateActiveTab((t) => ({
-            ...t,
-            filterRules: [...t.filterRules, newRule],
-            activePresetName: null,
-          }));
-        }}
-        onUpdateRule={(id, updates) => {
-          updateActiveTab((t) => ({
-            ...t,
-            filterRules: t.filterRules.map((r) => (r.id === id ? { ...r, ...updates } : r)),
-            activePresetName: null,
-          }));
-        }}
-        onToggleRule={(id) => {
-          updateActiveTab((t) => ({
-            ...t,
-            filterRules: t.filterRules.map((r) => (r.id === id ? { ...r, active: !r.active } : r)),
-          }));
-        }}
-        onDeleteRule={(id) => {
-          updateActiveTab((t) => ({
-            ...t,
-            filterRules: t.filterRules.filter((r) => r.id !== id),
-            activePresetName: null,
-          }));
-        }}
-        onClearRules={() => {
-          updateActiveTab((t) => ({ ...t, filterRules: [], activePresetName: null }));
-        }}
         highlightRules={activeTab.highlightRules}
-        onAddHighlightRule={(rule) => {
-          const newRule: LogHighlightRule = {
-            ...rule,
-            id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          };
-          updateActiveTab((t) => ({
-            ...t,
-            highlightRules: [...t.highlightRules, newRule],
-            activePresetName: null,
-          }));
-        }}
-        onUpdateHighlightRule={(id, updates) => {
-          updateActiveTab((t) => ({
-            ...t,
-            highlightRules: t.highlightRules.map((r) => (r.id === id ? { ...r, ...updates } : r)),
-            activePresetName: null,
-          }));
-        }}
-        onToggleHighlightRule={(id) => {
-          updateActiveTab((t) => ({
-            ...t,
-            highlightRules: t.highlightRules.map((r) =>
-              r.id === id ? { ...r, active: !r.active } : r
-            ),
-          }));
-        }}
-        onDeleteHighlightRule={(id) => {
-          updateActiveTab((t) => ({
-            ...t,
-            highlightRules: t.highlightRules.filter((r) => r.id !== id),
-            activePresetName: null,
-          }));
-        }}
-        onClearHighlightRules={() => {
-          updateActiveTab((t) => ({ ...t, highlightRules: [], activePresetName: null }));
-        }}
-        onApplyPreset={handleApplyPreset}
-        activeContext={activeContext}
-        activeNamespace={activeTab.namespace}
-        workloadName={activeTab.targetName}
-        workloadKind={activeTab.kind}
       />
     </div>
   );

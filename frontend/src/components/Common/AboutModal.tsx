@@ -107,7 +107,7 @@ export function AboutModal({
       onClick={handleClose}
     >
       <div
-        className="bg-[#111827] border border-slate-700/60 rounded-xl p-6 w-[380px] max-w-full text-center shadow-2xl relative animate-in zoom-in-95 duration-150 select-none"
+        className="bg-slate-900 border border-slate-700/60 rounded-xl p-6 w-[380px] max-w-full text-center shadow-2xl relative animate-in zoom-in-95 duration-150 select-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Close Button */}
@@ -133,7 +133,7 @@ export function AboutModal({
         {/* Title & Subtitle */}
         <h2
           id="about-modal-title"
-          className="text-xl font-bold text-white tracking-tight"
+          className="text-xl font-bold text-slate-100 tracking-tight"
         >
           Kermitt
         </h2>

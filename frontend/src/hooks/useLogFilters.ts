@@ -100,6 +100,59 @@ export interface LogHighlightRule {
   active: boolean;
 }
 
+export interface LogRules {
+  filterRules: LogFilterRule[];
+  highlightRules: LogHighlightRule[];
+  /** The preset the rules come from, until one is edited */
+  activePresetName?: string | null;
+}
+
+/** The rule handlers of LogFilterModal, for rules kept wherever `update` puts them */
+export function logRuleHandlers(update: (change: (rules: LogRules) => Partial<LogRules>) => void) {
+  const newId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const edit = (change: (rules: LogRules) => Partial<LogRules>) =>
+    update((rules) => ({ ...change(rules), activePresetName: null }));
+
+  return {
+    onAddRule: (type: LogFilterRule["type"], pattern: string, isRegex = false) => {
+      const rule = { id: newId("rule"), type, pattern, isRegex, active: true };
+      edit((s) => ({ filterRules: [...s.filterRules, rule] }));
+    },
+    onUpdateRule: (id: string, updates: Partial<LogFilterRule>) =>
+      edit((s) => ({ filterRules: s.filterRules.map((r) => (r.id === id ? { ...r, ...updates } : r)) })),
+    onToggleRule: (id: string) =>
+      update((s) => ({
+        filterRules: s.filterRules.map((r) => (r.id === id ? { ...r, active: !r.active } : r)),
+      })),
+    onDeleteRule: (id: string) => edit((s) => ({ filterRules: s.filterRules.filter((r) => r.id !== id) })),
+    onClearRules: () => edit(() => ({ filterRules: [] })),
+    onAddHighlightRule: (rule: Omit<LogHighlightRule, "id">) => {
+      const added = { ...rule, id: newId("hl") };
+      edit((s) => ({ highlightRules: [...s.highlightRules, added] }));
+    },
+    onUpdateHighlightRule: (id: string, updates: Partial<LogHighlightRule>) =>
+      edit((s) => ({
+        highlightRules: s.highlightRules.map((r) => (r.id === id ? { ...r, ...updates } : r)),
+      })),
+    onToggleHighlightRule: (id: string) =>
+      update((s) => ({
+        highlightRules: s.highlightRules.map((r) => (r.id === id ? { ...r, active: !r.active } : r)),
+      })),
+    onDeleteHighlightRule: (id: string) =>
+      edit((s) => ({ highlightRules: s.highlightRules.filter((r) => r.id !== id) })),
+    onClearHighlightRules: () => edit(() => ({ highlightRules: [] })),
+  };
+}
+
+/** The rules of a preset, copied so that editing them leaves the preset alone */
+export function presetRules(preset: LogFilterPreset): LogRules {
+  return {
+    filterRules: preset.filterRules.map((r) => ({ ...r })),
+    highlightRules: preset.highlightRules.map((h) => ({ ...h })),
+    activePresetName: preset.name,
+  };
+}
+
 export interface CompiledHighlightRule {
   id: string;
   name?: string;

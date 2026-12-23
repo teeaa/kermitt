@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -70,18 +71,34 @@ func (q *terminalSizeQueue) resize(cols, rows uint16) {
 	}
 }
 
-// chunkWriter routes raw stdout/stderr bytes directly to an event callback.
+// chunkWriter routes shell output to an event callback as text. A character split over two writes is
+// held back until it is complete.
 type chunkWriter struct {
-	onChunk func(data []byte)
+	onChunk func(text string)
+	partial []byte
 }
 
 func (w *chunkWriter) Write(p []byte) (n int, err error) {
-	if len(p) > 0 && w.onChunk != nil {
-		cp := make([]byte, len(p))
-		copy(cp, p)
-		w.onChunk(cp)
+	data := append(w.partial, p...)
+	end := completeUTF8Len(data)
+	if end > 0 {
+		w.onChunk(string(data[:end]))
 	}
+	w.partial = append([]byte(nil), data[end:]...)
 	return len(p), nil
+}
+
+// completeUTF8Len returns the length of b without a character that is cut off at its end.
+func completeUTF8Len(b []byte) int {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return i
+			}
+			break
+		}
+	}
+	return len(b)
 }
 
 // shellMissing reports whether an exec attempt failed because the container lacks that shell. A shell
@@ -254,8 +271,7 @@ func (m *ExecSessionManager) StartSession(
 
 			var firstOutput atomic.Pointer[string]
 			stdoutWriter := &chunkWriter{
-				onChunk: func(chunk []byte) {
-					text := string(chunk)
+				onChunk: func(text string) {
 					firstOutput.CompareAndSwap(nil, &text)
 					if onStdout != nil {
 						onStdout(sessionID, text)

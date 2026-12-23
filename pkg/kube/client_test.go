@@ -1,10 +1,24 @@
 package kube
 
 import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
+
+	"k8s.io/client-go/rest"
 )
 
 func TestNewClientManager(t *testing.T) {
@@ -92,5 +106,66 @@ users:
 	}
 	if cm.GetCurrentContext() != "good" || login == nil || cm.execAuth != login || login.closed.Load() {
 		t.Errorf("expected the previous context's login helper to keep working, context=%q", cm.GetCurrentContext())
+	}
+}
+
+// Shells and file copy connect with this config directly, not through the clientsets' transport.
+func TestGetRestConfig_IncludesCertificateFromLoginPlugin(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := json.Marshal(map[string]any{
+		"apiVersion": "client.authentication.k8s.io/v1",
+		"kind":       "ExecCredential",
+		"status": map[string]string{
+			"clientCertificateData": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})),
+			"clientKeyData":         string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	credentialPath, path := filepath.Join(dir, "credential.json"), filepath.Join(dir, "config")
+	kubeconfig := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: c
+clusters: [{name: c, cluster: {server: "https://127.0.0.1:1"}}]
+contexts: [{name: c, context: {cluster: c, user: u}}]
+users: [{name: u, user: {exec: {apiVersion: client.authentication.k8s.io/v1, command: cat, args: [%q], interactiveMode: Never}}}]
+`, credentialPath)
+	for file, content := range map[string][]byte{credentialPath: credential, path: []byte(kubeconfig)} {
+		if err := os.WriteFile(file, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("KUBECONFIG", path)
+	cm, err := NewClientManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cm.Close()
+
+	config, err := cm.GetRestConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsConfig, err := rest.TLSConfigFor(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := tlsConfig.GetClientCertificate(&tls.CertificateRequestInfo{})
+	if err != nil || len(cert.Certificate) != 1 || !bytes.Equal(cert.Certificate[0], certDER) {
+		t.Fatalf("the plugin's certificate is not used: %v", err)
 	}
 }

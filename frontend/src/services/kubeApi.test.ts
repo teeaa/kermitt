@@ -7,6 +7,7 @@ const listeners = vi.hoisted(() => new Map<string, Set<(data: unknown) => void>>
 vi.mock("../../wailsjs/go/ipc/KubeBridge", () => ({
   StartLogStream: vi.fn(),
   DeletePod: vi.fn(),
+  ExecWrite: vi.fn(),
 }));
 
 vi.mock("../../wailsjs/runtime/runtime", () => ({
@@ -18,7 +19,7 @@ vi.mock("../../wailsjs/runtime/runtime", () => ({
 }));
 
 const emit = (name: string, data: unknown) => listeners.get(name)?.forEach((callback) => callback(data));
-const emitLine = (streamId: string, line: string) => emit("k8s:log:data", { streamId, line });
+const emitLine = (streamId: string, line: string) => emit("k8s:log:data", [{ streamId, line }]);
 const listenerCount = () => [...listeners.values()].reduce((n, set) => n + set.size, 0);
 
 const startLogStream = KubeBridge.StartLogStream as unknown as Mock<() => Promise<string>>;
@@ -100,5 +101,24 @@ describe("deletePod", () => {
   it("surfaces failures instead of swallowing them", async () => {
     vi.mocked(KubeBridge.DeletePod).mockRejectedValue(new Error("forbidden"));
     await expect(kubeApi.deletePod("prod", "ns", "api-0")).rejects.toThrow("forbidden");
+  });
+});
+
+describe("execWrite", () => {
+  it("sends the next input only after the previous one arrived, even if that one failed", async () => {
+    vi.mocked(KubeBridge.ExecWrite).mockReset();
+    let rejectFirst!: (err: Error) => void;
+    (KubeBridge.ExecWrite as unknown as Mock<() => Promise<void>>)
+      .mockReturnValueOnce(new Promise((_, reject) => (rejectFirst = reject)))
+      .mockResolvedValue(undefined);
+    const first = kubeApi.execWrite("e1", "l");
+    const second = kubeApi.execWrite("e1", "s");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(KubeBridge.ExecWrite).toHaveBeenCalledTimes(1);
+    rejectFirst(new Error("closed"));
+    await expect(first).rejects.toThrow("closed");
+    await second;
+    expect(vi.mocked(KubeBridge.ExecWrite).mock.calls).toEqual([["e1", "l"], ["e1", "s"]]);
   });
 });

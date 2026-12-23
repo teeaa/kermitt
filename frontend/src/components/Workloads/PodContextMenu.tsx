@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import { createPortal } from "react-dom";
 import {
   Pin,
@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import * as AppService from "../../../bindings/github.com/teeaa/kermitt/app";
 import { ipc } from "../../../wailsjs/go/models";
+import { useDismissableMenu } from "../../hooks/useDismissableMenu";
 
 export interface PodContextMenuProps {
   pod: ipc.PodSummary | null;
@@ -59,48 +60,7 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
   selectedPods,
   onViewCombinedLogs,
 }) => {
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  // Dismiss on outside click, escape key, or scroll (excluding log container scroll)
-  useEffect(() => {
-    if (!position) return;
-
-    const handleOutsideClick = (e: MouseEvent | PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    const handleScroll = (e: Event) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        typeof target.closest === "function" &&
-        (target.closest('[data-log-drawer="true"]') ||
-          target.closest('.log-container') ||
-          target.closest('[data-log-container="true"]'))
-      ) {
-        return; // Do not dismiss menu when scrolling inside log drawer
-      }
-      onClose();
-    };
-
-    document.addEventListener("pointerdown", handleOutsideClick);
-    document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleScroll, true);
-
-    return () => {
-      document.removeEventListener("pointerdown", handleOutsideClick);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [position, onClose]);
+  const menuRef = useDismissableMenu(position !== null, onClose);
 
   if (!position || !pod) return null;
 
@@ -194,8 +154,11 @@ export const PodContextMenu: React.FC<PodContextMenuProps> = ({
         <button
           type="button"
           onClick={() => {
-            const streamId = `stream-${pod.namespace}-${pod.name}-${Date.now()}`;
-            AppService.OpenLogWindow(streamId, pod.name, pod.namespace, "");
+            AppService.OpenLogWindow(
+              pod.name,
+              [{ namespace: pod.namespace, podName: pod.name, containerName: "" }],
+              false
+            );
             onClose();
           }}
           className="w-full px-3 py-1.5 text-left flex items-center space-x-2 hover:bg-zinc-800 hover:text-cyan-300 transition-colors cursor-pointer"

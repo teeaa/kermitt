@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import { createPortal } from "react-dom";
 import {
   Terminal,
@@ -13,6 +13,7 @@ import {
   Clock,
   Box,
 } from "lucide-react";
+import { useDismissableMenu } from "../../hooks/useDismissableMenu";
 import { JobItem, CronJobItem } from "./JobsView";
 
 export interface JobContextMenuProps {
@@ -40,47 +41,7 @@ export const JobContextMenu: React.FC<JobContextMenuProps> = ({
   onDeleteJob,
   mutationsDisabled = false,
 }) => {
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!position) return;
-
-    const handleOutsideClick = (e: MouseEvent | PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    const handleScroll = (e: Event) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        typeof target.closest === "function" &&
-        (target.closest('[data-log-drawer="true"]') ||
-          target.closest('.log-container') ||
-          target.closest('[data-log-container="true"]'))
-      ) {
-        return; // Do not dismiss menu when scrolling inside log drawer
-      }
-      onClose();
-    };
-
-    document.addEventListener("pointerdown", handleOutsideClick);
-    document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleScroll, true);
-
-    return () => {
-      document.removeEventListener("pointerdown", handleOutsideClick);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [position, onClose]);
+  const menuRef = useDismissableMenu(position !== null, onClose);
 
   if (!position || !job) return null;
 
@@ -245,47 +206,7 @@ export const CronJobContextMenu: React.FC<CronJobContextMenuProps> = ({
   onDeleteCronJob,
   mutationsDisabled = false,
 }) => {
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!position) return;
-
-    const handleOutsideClick = (e: MouseEvent | PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    const handleScroll = (e: Event) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        typeof target.closest === "function" &&
-        (target.closest('[data-log-drawer="true"]') ||
-          target.closest('.log-container') ||
-          target.closest('[data-log-container="true"]'))
-      ) {
-        return; // Do not dismiss menu when scrolling inside log drawer
-      }
-      onClose();
-    };
-
-    document.addEventListener("pointerdown", handleOutsideClick);
-    document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleScroll, true);
-
-    return () => {
-      document.removeEventListener("pointerdown", handleOutsideClick);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("scroll", handleScroll, true);
-    };
-  }, [position, onClose]);
+  const menuRef = useDismissableMenu(position !== null, onClose);
 
   if (!position || !cronJob) return null;
 

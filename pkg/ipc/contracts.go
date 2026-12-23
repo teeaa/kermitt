@@ -10,8 +10,8 @@ import (
 // ============================================================================
 
 const (
-	// EventLogStreamData is fired when a new log line arrives for a stream session.
-	// Payload: LogPayload
+	// EventLogStreamData delivers new log lines, grouped over a short interval and possibly from several streams.
+	// Payload: []LogPayload
 	EventLogStreamData = "k8s:log:data"
 
 	// EventLogStreamError is fired when a log stream encounters a non-recoverable error.
@@ -43,6 +43,8 @@ const (
 	EventResourceChanged = "k8s:resource:changed"
 
 	// EventClusterRefresh is a debounced signal fired when cluster state changes and views should refresh.
+	// Payload: RefreshFromWatch when a watched resource changed, nil when everything may have changed
+	// (e.g. after a context switch or login).
 	EventClusterRefresh = "k8s:cluster:refresh"
 
 	// EventNamespaceChanged is fired when the active namespace is switched in session memory.
@@ -54,6 +56,9 @@ const (
 	// EventExecExitPrefix is the prefix for exec exit events: "k8s:exec:exit:" + sessionID
 	EventExecExitPrefix = "k8s:exec:exit:"
 )
+
+// RefreshFromWatch is the EventClusterRefresh payload sent for informer changes.
+const RefreshFromWatch = "watch"
 
 // ResourceChangeEvent represents a real-time event dispatched when a Kubernetes resource changes.
 type ResourceChangeEvent struct {
@@ -464,6 +469,12 @@ type SecretSummary struct {
 	Age       string `json:"age"`
 }
 
+// ConfigData holds the entries of a ConfigMap or Secret.
+type ConfigData struct {
+	Values     map[string]string `json:"values"`
+	BinaryKeys []string          `json:"binaryKeys"` // keys whose value isn't text and is given as base64
+}
+
 // ClusterConfigCounts holds live dynamic counts for cluster & config resources.
 type ClusterConfigCounts struct {
 	NodeCount      int `json:"nodeCount"`
@@ -499,7 +510,8 @@ type KubeBridgeContract interface {
 	GetNamespaces() ([]Namespace, error)
 
 	// GetPods returns a stripped list of pods for a given namespace (or "" for all namespaces).
-	GetPods(namespace string) ([]PodSummary, error)
+	// fromWatch allows answering from the informer's copy; pass it only in response to a watch event.
+	GetPods(namespace string, fromWatch bool) ([]PodSummary, error)
 
 	// GetDeployments returns all deployments in the specified namespace (or all if namespace is empty or "all").
 	GetDeployments(namespace string) ([]DeploymentSummary, error)
@@ -593,10 +605,10 @@ type KubeBridgeContract interface {
 	SetCronJobSuspend(contextName, namespace, name string, suspend bool) error
 
 	// GetConfigMapData returns all key-value entries for a configmap.
-	GetConfigMapData(namespace, name string) (map[string]string, error)
+	GetConfigMapData(namespace, name string) (*ConfigData, error)
 
 	// GetSecretData returns all decoded key-value entries for a secret.
-	GetSecretData(namespace, name string) (map[string]string, error)
+	GetSecretData(namespace, name string) (*ConfigData, error)
 
 	// DeleteConfigMap deletes a configmap by name in the specified namespace.
 	DeleteConfigMap(contextName, namespace, name string) error

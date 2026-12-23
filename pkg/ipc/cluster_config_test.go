@@ -1,6 +1,8 @@
 package ipc
 
 import (
+	"bytes"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -160,5 +162,19 @@ func TestWorkloadCache_ClusterListsExpire(t *testing.T) {
 	_, ingresses := c.GetIngresses("shop")
 	if nodes || services || ingresses {
 		t.Errorf("expected expired lists to miss: nodes=%v services=%v ingresses=%v", nodes, services, ingresses)
+	}
+}
+
+func TestNewConfigData_KeepsBinaryValuesIntact(t *testing.T) {
+	binary := []byte{0x1f, 0x8b, 0xff, 0x00}
+	got := newConfigData(map[string][]byte{"text": []byte("pää"), "gz": binary})
+	if got.Values["text"] != "pää" {
+		t.Errorf("text changed to %q", got.Values["text"])
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(got.Values["gz"]); err != nil || !bytes.Equal(decoded, binary) {
+		t.Errorf("binary value changed to %q (%v)", got.Values["gz"], err)
+	}
+	if len(got.BinaryKeys) != 1 || got.BinaryKeys[0] != "gz" {
+		t.Errorf("expected only gz to be marked binary, got %v", got.BinaryKeys)
 	}
 }

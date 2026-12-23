@@ -61,7 +61,7 @@ Event names are constants in `contracts.go` and string literals in the frontend,
 
 `GetInitialState` returns only the active context, namespace and pods, for a fast first paint. It then triggers a one-time background warm-up (`Bootstrapper` in `pkg/ipc/bootstrap.go`) that loads contexts, namespaces and the other workloads, and starts informers only after those lists finish.
 
-Informers watch only pods and namespaces. They emit `k8s:resource:changed` and a debounced `k8s:cluster:refresh`; other workload views re-list on that refresh through `useWorkloadRefresh`. Its delay is deliberately longer than the backend's `workloadCacheTTL`, so change the two together.
+Informers watch only pods and namespaces. They emit `k8s:resource:changed` and a debounced `k8s:cluster:refresh` with the payload `"watch"`, for which `App.tsx` re-reads at most every 30 seconds what the watch does not deliver itself; other workload views re-list on that refresh through `useWorkloadRefresh`. Its delay is deliberately longer than the backend's `workloadCacheTTL`, so change the two together.
 
 Results written to `WorkloadCache` must not outlive a context switch or mutation: capture `Generation()` before querying and store through `IfCurrent`. Workload mutations (scale, restart, delete, suspend) go through `mutateWorkload`, which invalidates the cache. Every cluster mutation takes the context name the UI is showing as its first argument and gets its client from `clientsetForMutation`, which refuses if another context is active.
 
@@ -75,7 +75,8 @@ Exec credential plugins (AWS SSO/EKS, for example) can open browser tabs, so `Au
 
 - Cluster, namespace and pod state lives in `App.tsx` and is passed down as props; the workload views load their own lists. There is no state library.
 - Preferences are plain `localStorage` writes. `utils/persistentStorage.ts` patches `localStorage` to mirror keys starting with `kermitt:` or `kermitt_` into the backend's `settings.json`, and restores them before React mounts. A key without one of those prefixes won't be persisted there.
-- Pop-out log windows load the same bundle with `?window=log&...`; `App.tsx` renders `DedicatedLogWindow` for them. Each window has its own JavaScript state.
+- Pop-out log windows load the same bundle with `?window=log&...` (built by `logWindowURL` in `app.go`); `App.tsx` renders `DedicatedLogWindow` for them. It shares search, filters and line drawing with `LogDrawer` through `useLogView`, `LogOutput` and `LogControls`, so change those rather than one of the two. Each window has its own JavaScript state.
+- Long lists (pods, log lines) draw only the visible rows through `useVirtualRows`; keep `data-row-index` on every row.
 - `kubeApi.ts` buffers log events that arrive while a stream is still starting, so the first lines aren't lost. Subscribe through it rather than listening to `k8s:log:*` directly.
 
 ## Tests

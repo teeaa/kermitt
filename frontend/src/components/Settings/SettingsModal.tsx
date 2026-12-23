@@ -1,7 +1,7 @@
 import React, { useId, useState } from "react";
 import { ArrowDown, ArrowUp, Minus, Plus } from "lucide-react";
 import { AlertSettings, useAlertSettings } from "../../hooks/useAlertSettings";
-import { useTheme } from "../../hooks/useTheme";
+import { MAX_CONTRAST, useTheme } from "../../hooks/useTheme";
 import { useQuickTools } from "../../hooks/useQuickTools";
 import { useTableDensity } from "../../context/TableDensityContext";
 import { useLogTypography, MIN_LOG_FONT_SIZE, MAX_LOG_FONT_SIZE } from "../../hooks/useLogTypography";
@@ -82,11 +82,12 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
 };
 
 const Appearance: React.FC = () => {
-  const { mode, setMode, preset, setPreset, presets } = useTheme();
+  const { mode, setMode, preset, setPreset, presets, contrast, setContrast } = useTheme();
   const { density, setDensity } = useTableDensity();
   const { fontId, setFontId, fontFamily, fontSize, increaseFontSize, decreaseFontSize, resetTypography, availableFonts } =
     useLogTypography();
   const fontSelectId = useId();
+  const contrastId = useId();
 
   return (
     <>
@@ -128,6 +129,18 @@ const Appearance: React.FC = () => {
             ))}
           </div>
         </fieldset>
+        <Row label="Extra contrast" htmlFor={contrastId}>
+          <input
+            id={contrastId}
+            type="range"
+            min={0}
+            max={MAX_CONTRAST}
+            step={5}
+            value={contrast}
+            onChange={(e) => setContrast(Number(e.target.value))}
+            className="w-48"
+          />
+        </Row>
       </Section>
 
       <Section title="Tables">

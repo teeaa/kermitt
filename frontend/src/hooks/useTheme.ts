@@ -57,6 +57,10 @@ export const THEME_PRESETS: ThemeOption[] = [
 
 const STORAGE_KEY_MODE = "kermitt_theme_mode";
 const STORAGE_KEY_PRESET = "kermitt_theme_preset";
+const STORAGE_KEY_CONTRAST = "kermitt_theme_contrast";
+
+/** Percent of white or black blended into the theme's colours; more would make them all look the same */
+export const MAX_CONTRAST = 40;
 
 export function useTheme() {
   const [mode, setMode] = useState<ThemeMode>(() => {
@@ -79,6 +83,14 @@ export function useTheme() {
       }
     } catch {}
     return "kermitt";
+  });
+
+  const [contrast, setContrast] = useState<number>(() => {
+    try {
+      const stored = Number(localStorage.getItem(STORAGE_KEY_CONTRAST));
+      if (stored >= 0 && stored <= MAX_CONTRAST) return stored;
+    } catch {}
+    return 0;
   });
 
   // Apply data-theme and data-mode attributes to document root element
@@ -115,6 +127,13 @@ export function useTheme() {
     } catch {}
   }, [mode, preset, applyTheme]);
 
+  useEffect(() => {
+    document.documentElement.style.setProperty("--contrast", `${contrast}%`);
+    try {
+      localStorage.setItem(STORAGE_KEY_CONTRAST, String(contrast));
+    } catch {}
+  }, [contrast]);
+
   // Listen for OS system theme change if mode === 'system'
   useEffect(() => {
     if (mode !== "system") return;
@@ -129,6 +148,8 @@ export function useTheme() {
     setMode,
     preset,
     setPreset,
+    contrast,
+    setContrast,
     presets: THEME_PRESETS,
   };
 }

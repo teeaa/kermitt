@@ -33,7 +33,7 @@ npx vitest run src/utils/logParser.test.ts      # one file (add -t "name" for on
 npm run build                                   # type check (tsc) and production build
 ```
 
-- CI runs `go test ./...`, `npm run build` and `npm test`, but not the linters.
+- CI runs `go test ./...`, `npm run build`, `npm test` and both linters. The golangci-lint version is in `Taskfile.yml` and `test.yml`, so change both.
 - `main.go` embeds `frontend/dist`, which is gitignored. In a fresh checkout the root package won't compile until that directory contains a file: run a frontend build, or `mkdir -p frontend/dist && touch frontend/dist/index.html`.
 - `scripts/kermitt-test-pods.sh up|down|status|restart` manages log-producing test workloads in a real cluster. Pass `--context <name>`, otherwise it acts on the current kubectl context.
 - The CI job names in `.github/workflows/test.yml` are required checks in the `main` branch ruleset, so renaming one means updating the ruleset. Don't add `paths` filters there.
@@ -61,9 +61,9 @@ Event names are constants in `contracts.go` and string literals in the frontend,
 
 `GetInitialState` returns only the active context, namespace and pods, for a fast first paint. It then triggers a one-time background warm-up (`Bootstrapper` in `pkg/ipc/bootstrap.go`) that loads contexts, namespaces and the other workloads, and starts informers only after those lists finish.
 
-Informers watch only pods and namespaces. They emit `k8s:resource:changed` and a debounced `k8s:cluster:refresh` with the payload `"watch"`, for which `App.tsx` re-reads at most every 30 seconds what the watch does not deliver itself; other workload views re-list on that refresh through `useWorkloadRefresh`. Its delay is deliberately longer than the backend's `workloadCacheTTL`, so change the two together.
+Informers watch only pods and namespaces. Without the right to watch all pods, they watch those of the namespace on screen. They emit `k8s:resource:changed` and a debounced `k8s:cluster:refresh` with the payload `"watch"`, for which `useClusterRefresh` re-reads at most every 30 seconds what the watch does not deliver itself; other workload views re-list on that refresh through `useWorkloadRefresh`. Its delay is deliberately longer than the backend's `workloadCacheTTL`, so change the two together.
 
-Results written to `WorkloadCache` must not outlive a context switch or mutation: capture `Generation()` before querying and store through `IfCurrent`. Workload mutations (scale, restart, delete, suspend) go through `mutateWorkload`, which invalidates the cache. Every cluster mutation takes the context name the UI is showing as its first argument and gets its client from `clientsetForMutation`, which refuses if another context is active.
+Results written to `WorkloadCache` must not outlive a context switch or mutation: capture `Generation()` before querying and store through `IfCurrent`. Workload mutations (scale, restart, delete, suspend) go through `mutateWorkload`, which invalidates the cache. Every cluster mutation takes the context name the UI is showing as its first argument and gets its client from `clientsetForMutation`, which refuses if another context is active. Shells and file copies do the same through `execClientFor`.
 
 Switching context stops exec sessions but intentionally leaves log streams running, because pop-out log windows must keep streaming. The namespace value `"all"` means all namespaces and is translated to `metav1.NamespaceAll` before calling Kubernetes.
 

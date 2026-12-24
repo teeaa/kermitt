@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/teeaa/kermitt/pkg/kube"
@@ -363,6 +364,20 @@ func TestMapPodToSummary_Containers(t *testing.T) {
 	}
 	if len(summary.InitContainers) != 1 || summary.InitContainers[0] != "wait-for-db" {
 		t.Errorf("unexpected initContainers: %v", summary.InitContainers)
+	}
+}
+
+func TestMapPodToSummary_DefaultContainerFirst(t *testing.T) {
+	pod := corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "istio-proxy"}, {Name: "metrics"}, {Name: "app"}}}}
+	for named, want := range map[string]string{
+		"":     "istio-proxy metrics app",
+		"app":  "app istio-proxy metrics",
+		"gone": "istio-proxy metrics app",
+	} {
+		pod.Annotations = map[string]string{"kubectl.kubernetes.io/default-container": named}
+		if got := strings.Join(mapPodToSummary(pod).Containers, " "); got != want {
+			t.Errorf("default container %q: got %q, want %q", named, got, want)
+		}
 	}
 }
 

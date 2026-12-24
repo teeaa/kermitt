@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { LogPayload } from "../services/kubeApi";
 
 export interface LogFilterRule {
@@ -219,7 +219,6 @@ export const STARTER_FILTER_BUNDLES: Array<{
   },
 ];
 
-const STORAGE_KEY_RULES = "kermitt:log-filter-rules";
 const STORAGE_KEY_PRESETS = "kermitt:log-filter-presets";
 const PRESETS_UPDATED_EVENT = "kermitt:log-presets-updated";
 
@@ -495,90 +494,5 @@ export function useLogFilterPresets() {
     presets,
     savePreset,
     deletePreset,
-  };
-}
-
-export function useLogFilters() {
-  const [rules, setRules] = useState<LogFilterRule[]>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY_RULES);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch (e) {
-      console.warn("Failed to load log filter rules:", e);
-    }
-    return [];
-  });
-
-  const saveRules = useCallback((newRules: LogFilterRule[]) => {
-    setRules(newRules);
-    try {
-      localStorage.setItem(STORAGE_KEY_RULES, JSON.stringify(newRules));
-    } catch (e) {
-      console.warn("Failed to save log filter rules:", e);
-    }
-  }, []);
-
-  const addRule = useCallback(
-    (type: "include" | "exclude", pattern: string, isRegex = false) => {
-      const trimmed = pattern.trim();
-      if (!trimmed) return;
-      const newRule: LogFilterRule = {
-        id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        type,
-        pattern: trimmed,
-        isRegex,
-        active: true,
-      };
-      saveRules([...rules, newRule]);
-    },
-    [rules, saveRules]
-  );
-
-  const updateRule = useCallback(
-    (id: string, updates: Partial<LogFilterRule>) => {
-      saveRules(
-        rules.map((rule) => (rule.id === id ? { ...rule, ...updates } : rule))
-      );
-    },
-    [rules, saveRules]
-  );
-
-  const toggleRule = useCallback(
-    (id: string) => {
-      saveRules(
-        rules.map((rule) =>
-          rule.id === id ? { ...rule, active: !rule.active } : rule
-        )
-      );
-    },
-    [rules, saveRules]
-  );
-
-  const deleteRule = useCallback(
-    (id: string) => {
-      saveRules(rules.filter((rule) => rule.id !== id));
-    },
-    [rules, saveRules]
-  );
-
-  const clearRules = useCallback(() => {
-    saveRules([]);
-  }, [saveRules]);
-
-  const activeRulesCount = useMemo(() => {
-    return rules.filter((r) => r.active && r.pattern.trim() !== "").length;
-  }, [rules]);
-
-  return {
-    rules,
-    addRule,
-    updateRule,
-    toggleRule,
-    deleteRule,
-    clearRules,
-    activeRulesCount,
   };
 }

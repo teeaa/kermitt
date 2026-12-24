@@ -6,6 +6,7 @@ import { kubeApi } from "../../services/kubeApi";
 import { TriangleAlert } from "lucide-react";
 
 export interface ExecDrawerTabProps {
+  contextName: string;
   namespace: string;
   podName: string;
   containerName?: string;
@@ -14,6 +15,7 @@ export interface ExecDrawerTabProps {
 }
 
 export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
+  contextName,
   namespace,
   podName,
   containerName,
@@ -124,6 +126,7 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
     const init = async () => {
       try {
         const id = await kubeApi.startPodExec({
+          contextName,
           namespace,
           podName,
           containerName,
@@ -240,7 +243,7 @@ export const ExecDrawerTab: React.FC<ExecDrawerTabProps> = ({
       termInstanceRef.current = null;
       fitAddonRef.current = null;
     };
-  }, [namespace, podName, containerName, sessionRestartCounter, getThemeOptions]);
+  }, [contextName, namespace, podName, containerName, sessionRestartCounter, getThemeOptions]);
 
   // Focus and refit when tab becomes active
   useEffect(() => {

@@ -14,7 +14,7 @@ import { SegmentedFilter, ViewToolbar } from "../Common/ViewToolbar";
 export interface JobItem {
   name: string;
   namespace: string;
-  status: "Completed" | "Running" | "Failed";
+  status: "Completed" | "Running" | "Suspended" | "Failed";
   completions: string;
   duration: string;
   age: string;
@@ -184,7 +184,12 @@ export const CRONJOB_COLUMNS: ColumnDefinition<CronJobColumnKey>[] = [
   },
 ];
 
-const JOB_TONES: Record<JobItem["status"], StatusTone> = { Completed: "ok", Running: "busy", Failed: "bad" };
+const JOB_TONES: Record<JobItem["status"], StatusTone> = {
+  Completed: "ok",
+  Running: "busy",
+  Suspended: "idle",
+  Failed: "bad",
+};
 
 // Text of the cells that show something else than the field with the column's name
 const cronJobCellText = (cron: CronJobItem, key: CronJobColumnKey) => {
@@ -230,7 +235,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
         setJobsList(
           (data || []).map((j) => ({
             ...j,
-            status: (j.status as "Completed" | "Running" | "Failed") || "Running",
+            status: (j.status as JobItem["status"]) || "Running",
           }))
         );
       } else {
@@ -267,7 +272,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
       setJobsList(
         (jobsResult.value || []).map((j) => ({
           ...j,
-          status: (j.status as "Completed" | "Running" | "Failed") || "Running",
+          status: (j.status as JobItem["status"]) || "Running",
         }))
       );
     }
@@ -455,7 +460,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               label="Status"
               options={[
                 { value: "ALL", label: "All" },
-                ...["Completed", "Running", "Failed"].map((status) => ({
+                ...Object.keys(JOB_TONES).map((status) => ({
                   value: status,
                   label: status,
                   count: foundJobs.filter((job) => job.status === status).length,

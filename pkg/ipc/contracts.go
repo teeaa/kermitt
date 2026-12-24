@@ -67,6 +67,7 @@ type ResourceChangeEvent struct {
 	Name         string `json:"name"`
 	Namespace    string `json:"namespace"`
 	Phase        string `json:"phase,omitempty"`
+	Context      string `json:"context"` // the cluster it happened in
 }
 
 // ============================================================================
@@ -311,6 +312,8 @@ type AppSettingsDTO struct {
 
 // LogStreamRequest defines the parameters required to establish an event-driven log stream.
 type LogStreamRequest struct {
+	// ContextName is the context the pod is in. The request is refused if another one is active.
+	ContextName   string `json:"contextName"`
 	Namespace     string `json:"namespace"`
 	PodName       string `json:"podName"`
 	ContainerName string `json:"containerName"`
@@ -324,6 +327,7 @@ type LogStreamRequest struct {
 
 // CopyToPodRequest specifies parameters for uploading a local file/directory to a container.
 type CopyToPodRequest struct {
+	ContextName   string `json:"contextName"`
 	Namespace     string `json:"namespace"`
 	PodName       string `json:"podName"`
 	ContainerName string `json:"containerName,omitempty"`
@@ -333,6 +337,7 @@ type CopyToPodRequest struct {
 
 // CopyFromPodRequest specifies parameters for downloading a file/directory from a container.
 type CopyFromPodRequest struct {
+	ContextName   string `json:"contextName"`
 	Namespace     string `json:"namespace"`
 	PodName       string `json:"podName"`
 	ContainerName string `json:"containerName,omitempty"`
@@ -346,6 +351,7 @@ type CopyFileResult struct {
 	RemotePath       string `json:"remotePath"`
 	BytesTransferred int64  `json:"bytesTransferred"`
 	FilesCount       int    `json:"filesCount"`
+	SkippedLinks     int    `json:"skippedLinks"` // counted for uploads only
 	DurationMs       int64  `json:"durationMs"`
 }
 
@@ -383,6 +389,7 @@ type StreamEndPayload struct {
 
 // ExecRequest defines the parameters required to establish an interactive pod exec session.
 type ExecRequest struct {
+	ContextName   string `json:"contextName"`
 	Namespace     string `json:"namespace"`
 	PodName       string `json:"podName"`
 	ContainerName string `json:"containerName,omitempty"`
@@ -400,13 +407,11 @@ type ExecExitPayload struct {
 
 // ClusterOverview provides a high-level summary of the connected cluster.
 type ClusterOverview struct {
-	ContextName    string `json:"contextName"`
-	NodeCount      int    `json:"nodeCount"`
-	NamespaceCount int    `json:"namespaceCount"`
-	PodCount       int    `json:"podCount"`
-	RunningPods    int    `json:"runningPods"`
-	PendingPods    int    `json:"pendingPods"`
-	FailedPods     int    `json:"failedPods"`
+	ContextName string `json:"contextName"`
+	PodCount    int    `json:"podCount"`
+	RunningPods int    `json:"runningPods"`
+	PendingPods int    `json:"pendingPods"`
+	FailedPods  int    `json:"failedPods"`
 }
 
 // ClusterHealthInfo provides detailed connectivity, latency, and identity metadata for the active context.
@@ -475,13 +480,17 @@ type ConfigData struct {
 	BinaryKeys []string          `json:"binaryKeys"` // keys whose value isn't text and is given as base64
 }
 
-// ClusterConfigCounts holds live dynamic counts for cluster & config resources.
+// ClusterConfigCounts holds the totals beside the views in the sidebar, except for pods.
 type ClusterConfigCounts struct {
-	NodeCount      int `json:"nodeCount"`
-	ServiceCount   int `json:"serviceCount"`
-	IngressCount   int `json:"ingressCount"`
-	ConfigMapCount int `json:"configMapCount"`
-	SecretCount    int `json:"secretCount"`
+	DeploymentCount  int `json:"deploymentCount"`
+	StatefulSetCount int `json:"statefulSetCount"`
+	JobCount         int `json:"jobCount"`
+	CronJobCount     int `json:"cronJobCount"`
+	NodeCount        int `json:"nodeCount"`
+	ServiceCount     int `json:"serviceCount"`
+	IngressCount     int `json:"ingressCount"`
+	ConfigMapCount   int `json:"configMapCount"`
+	SecretCount      int `json:"secretCount"`
 }
 
 // ============================================================================
@@ -580,7 +589,7 @@ type KubeBridgeContract interface {
 	// GetSecrets returns all secrets in the specified namespace (or all if namespace is "all" or "").
 	GetSecrets(namespace string) ([]SecretSummary, error)
 
-	// GetClusterConfigCounts returns live dynamic counts for cluster & config resources.
+	// GetClusterConfigCounts returns the totals for the sidebar.
 	GetClusterConfigCounts(namespace string) (ClusterConfigCounts, error)
 
 	// GetResourceYAML fetches a resource by kind, namespace, and name, returning its authentic YAML manifest.
@@ -656,7 +665,7 @@ type KubeBridgeContract interface {
 	CopyFileFromPod(req CopyFromPodRequest) (*CopyFileResult, error)
 
 	// ListPodFiles lists entries inside a directory of a running container.
-	ListPodFiles(namespace, podName, containerName, dirPath string) ([]PodFileEntry, error)
+	ListPodFiles(contextName, namespace, podName, containerName, dirPath string) ([]PodFileEntry, error)
 }
 
 // ============================================================================

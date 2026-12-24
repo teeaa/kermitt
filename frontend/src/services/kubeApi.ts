@@ -18,6 +18,8 @@ export interface ResourceChangeEvent {
   name: string;
   namespace: string;
   phase?: string;
+  /** The cluster it happened in */
+  context: string;
 }
 
 // ============================================================================
@@ -285,6 +287,10 @@ export const kubeApi = {
   subscribeToClusterRefresh: (callback: (fromWatch: boolean) => void): (() => void) =>
     EventsOn("k8s:cluster:refresh", (reason: unknown) => callback(reason === "watch")),
 
+  /** Tells which context is active after a switch, also in the log windows */
+  subscribeToContextChanges: (callback: (contextName: string) => void): (() => void) =>
+    EventsOn("k8s:context:changed", (context: ipc.KubeContext) => callback(context.name)),
+
   /**
    * Subscribes to individual resource lifecycle events (add, update, delete)
    */
@@ -329,9 +335,13 @@ export const kubeApi = {
 
   clearApplicationLogs: () => call("ClearApplicationLogs").catch(() => {}),
 
-  /** Item counts for the cluster and config resources; zeros when they cannot be read */
+  /** The totals for the sidebar; zeros when they cannot be read */
   getClusterConfigCounts: (namespace: string): Promise<ipc.ClusterConfigCounts> =>
     call("GetClusterConfigCounts", namespace).catch(() => ({
+      deploymentCount: 0,
+      statefulSetCount: 0,
+      jobCount: 0,
+      cronJobCount: 0,
       nodeCount: 0,
       serviceCount: 0,
       ingressCount: 0,
@@ -381,6 +391,7 @@ export const kubeApi = {
 
   /** Starts an interactive PTY exec session for a pod container and returns its session id */
   startPodExec: (req: {
+    contextName: string;
     namespace: string;
     podName: string;
     containerName?: string;
@@ -391,6 +402,7 @@ export const kubeApi = {
     call(
       "StartPodExec",
       new ipc.ExecRequest({
+        contextName: req.contextName,
         namespace: req.namespace,
         podName: req.podName,
         containerName: req.containerName || "",
@@ -605,12 +617,13 @@ export const kubeApi = {
    * Lists directory contents inside a running container.
    */
   listPodFiles: async (
+    contextName: string,
     namespace: string,
     podName: string,
     containerName: string,
     dirPath: string
   ): Promise<ipc.PodFileEntry[]> => {
-    const res = await KubeBridge.ListPodFiles(namespace, podName, containerName, dirPath);
+    const res = await KubeBridge.ListPodFiles(contextName, namespace, podName, containerName, dirPath);
     return Array.isArray(res) ? res : [];
   },
 };

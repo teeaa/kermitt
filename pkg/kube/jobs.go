@@ -36,6 +36,15 @@ func TriggerCronJob(ctx context.Context, clientset kubernetes.Interface, namespa
 				"cronjob.kubernetes.io/instantiate": "manual",
 			},
 			Labels: make(map[string]string),
+			// Makes Kubernetes count the job in the history limits and delete it with the CronJob.
+			// Not metav1.NewControllerRef: its BlockOwnerDeletion can need extra rights in the cluster.
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: batchv1.SchemeGroupVersion.String(),
+				Kind:       "CronJob",
+				Name:       cronJob.Name,
+				UID:        cronJob.UID,
+				Controller: new(true),
+			}},
 		},
 		Spec: *cronJob.Spec.JobTemplate.Spec.DeepCopy(),
 	}

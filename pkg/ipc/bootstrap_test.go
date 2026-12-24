@@ -422,6 +422,15 @@ func TestMapJobToSummary_Status(t *testing.T) {
 			}
 		})
 	}
+
+	suspended := batchv1.JobSpec{Suspend: new(true)}
+	if got := MapJobToSummary(batchv1.Job{Spec: suspended}).Status; got != "Suspended" {
+		t.Errorf("suspended job: status = %q", got)
+	}
+	failed := batchv1.JobStatus{Conditions: condition(batchv1.JobFailed)}
+	if got := MapJobToSummary(batchv1.Job{Spec: suspended, Status: failed}).Status; got != "Failed" {
+		t.Errorf("failed job that is also suspended: status = %q", got)
+	}
 }
 
 func TestDeterminePodStatus_FinishedContainers(t *testing.T) {

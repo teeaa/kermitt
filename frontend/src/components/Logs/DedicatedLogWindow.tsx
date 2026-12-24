@@ -21,7 +21,7 @@ interface WindowStream extends LogSource {
 
 const MAX_BUFFER_LINES = 10000;
 
-/** What App.OpenLogWindow put in the address: the title, the streams, and which logs to show */
+/** What App.OpenLogWindow put in the address: the context the logs are in, the title, the streams, and which logs to show */
 function readWindowParams() {
   const params = new URLSearchParams(window.location.search);
   let sources: LogSource[] = [];
@@ -36,15 +36,21 @@ function readWindowParams() {
   }
   return {
     sources,
+    contextName: params.get("context") || "",
     title: params.get("title") || sources[0]?.podName || "Logs",
     previous: params.get("previous") === "true",
   };
 }
 
 export function DedicatedLogWindow() {
-  const { sources, title, previous } = useMemo(() => readWindowParams(), []);
+  const { sources, contextName, title, previous } = useMemo(() => readWindowParams(), []);
   const namespace = sources[0]?.namespace || "default";
   const isSinglePodWindow = sources.length === 1;
+
+  // The backend starts streams only in the active context, which the main window can switch
+  const [activeContext, setActiveContext] = useState(contextName);
+  const isAway = activeContext !== contextName;
+  useEffect(() => kubeApi.subscribeToContextChanges(setActiveContext), []);
 
   // Streams & lines state
   const [activeStreams, setActiveStreams] = useState<WindowStream[]>([]);
@@ -131,7 +137,7 @@ export function DedicatedLogWindow() {
       try {
         const { streamId, unsubscribe } = await startLogStream(
           source,
-          { previous, timeRange: range },
+          { contextName, previous, timeRange: range },
           {
             line: (line) => {
               if (!isStale()) incomingQueueRef.current.push(line);
@@ -167,7 +173,7 @@ export function DedicatedLogWindow() {
         return null;
       }
     },
-    [previous]
+    [contextName, previous]
   );
 
   const stopStream = useCallback((streamId: string) => {
@@ -228,7 +234,8 @@ export function DedicatedLogWindow() {
   useEffect(
     () =>
       kubeApi.subscribeToResourceChanges((event) => {
-        if (!isPodGone(event)) return;
+        // Another cluster can have a pod with the same name
+        if (event.context !== contextName || !isPodGone(event)) return;
         const gone = activeStreamsRef.current.filter(
           (s) =>
             s.podName === event.name &&
@@ -245,10 +252,17 @@ export function DedicatedLogWindow() {
           prev.map((s) => (goneIds.includes(s.streamId) ? { ...s, status: "ended" } : s))
         );
       }),
-    [stopStream]
+    [contextName, stopStream]
   );
 
+  /** Restarting would end the streams that still run, and the backend would refuse the new ones */
+  const refuseWhileAway = () => {
+    if (isAway) showToast(`These logs are in the context "${contextName}". Switch to it in the main window first.`);
+    return isAway;
+  };
+
   const handleSelectContainer = (containerName: string) => {
+    if (refuseWhileAway()) return;
     setSelectedContainer(containerName);
     restart([{ ...sources[0], containerName }], timeRange);
   };
@@ -281,6 +295,7 @@ export function DedicatedLogWindow() {
     );
 
   const handleSelectTimeRange = async (nextRange: LogTimeRange) => {
+    if (refuseWhileAway()) return;
     setTimeRange(nextRange);
     setFollowing(true);
     const targets =
@@ -351,7 +366,8 @@ export function DedicatedLogWindow() {
             canRemove={activeStreams.length > 1}
             namedElsewhere={title}
             trailing={
-              <AddStreamButton activeStreams={activeStreams} onSelectPod={handleAddStream} />
+              // It lists the pods of the active context
+              !isAway && <AddStreamButton activeStreams={activeStreams} onSelectPod={handleAddStream} />
             }
           />
         </div>
@@ -398,7 +414,9 @@ export function DedicatedLogWindow() {
 
       <footer className="px-3 h-7 bg-slate-900 border-t border-slate-800 text-[11px] text-slate-400 flex items-center justify-between flex-shrink-0">
         <LogCounts view={view} />
-        <span>Namespace: {namespace}</span>
+        <span className="truncate" title={contextName}>
+          Context: {contextName} · Namespace: {namespace}
+        </span>
       </footer>
 
       {filterModalOpen && (

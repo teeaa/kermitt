@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 const mutationTimeout = 15 * time.Second
@@ -22,13 +23,36 @@ func (b *KubeBridge) clientsetForMutation(contextName string) (kubernetes.Interf
 		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
 	}
 	cs, err := b.clientManager.GetClientsetForContext(contextName)
-	if errors.Is(err, kube.ErrContextChanged) {
-		return nil, NewAppError(ErrCodeInvalidRequest, "The active context changed, so nothing was done.", err.Error(), false)
-	}
 	if err != nil {
-		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		return nil, clientError(err)
 	}
 	return cs, nil
+}
+
+// execClientFor returns what shells and file copies connect with, refusing if the UI acted on another
+// context. It waits a while if a login is needed.
+func (b *KubeBridge) execClientFor(contextName string) (kubernetes.Interface, *rest.Config, error) {
+	if b.clientManager == nil {
+		return nil, nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
+	}
+	cs, err := b.clientManager.GetStreamingClientsetForContext(contextName)
+	if err != nil {
+		return nil, nil, clientError(err)
+	}
+	ctx, cancel := context.WithTimeout(b.getContext(), 10*time.Second)
+	defer cancel()
+	config, err := b.clientManager.GetRestConfig(ctx, contextName)
+	if err != nil {
+		return nil, nil, clientError(err)
+	}
+	return cs, config, nil
+}
+
+func clientError(err error) error {
+	if errors.Is(err, kube.ErrContextChanged) {
+		return NewAppError(ErrCodeInvalidRequest, "The active context changed, so nothing was done.", err.Error(), false)
+	}
+	return NewAppError(ErrCodeConnectionRefused, "unable to connect to the cluster", err.Error(), false)
 }
 
 // mutateWorkload runs a cluster mutation against contextName and, whatever the outcome,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -396,9 +397,9 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 	}
 	b.cm.SetActiveNamespace(currentNamespace)
 
-	k8sNamespace := currentNamespace
-	if k8sNamespace == "all" || k8sNamespace == "*" {
-		k8sNamespace = metav1.NamespaceAll
+	k8sNamespace := toK8sNamespace(currentNamespace)
+	if b.informers != nil {
+		b.informers.SetNamespace(k8sNamespace)
 	}
 
 	// 2. Initialize Scoped Clientset strictly for active context
@@ -797,8 +798,13 @@ func MapPodToSummary(pod corev1.Pod) PodSummary {
 
 	totalContainers := len(pod.Spec.Containers)
 	containers := make([]string, 0, totalContainers)
+	defaultContainer := kube.DefaultContainer(&pod)
 	for _, c := range pod.Spec.Containers {
-		containers = append(containers, c.Name)
+		if c.Name == defaultContainer {
+			containers = slices.Insert(containers, 0, c.Name) // the UI opens the first one
+		} else {
+			containers = append(containers, c.Name)
+		}
 	}
 
 	var initContainers []string
@@ -967,6 +973,9 @@ func MapStatefulSetToSummary(s appsv1.StatefulSet) StatefulSetSummary {
 func MapJobToSummary(j batchv1.Job) JobSummary {
 	// Only the conditions say a job is over: the counters also move while it still runs or retries
 	status := "Running"
+	if j.Spec.Suspend != nil && *j.Spec.Suspend {
+		status = "Suspended"
+	}
 	finishedAt := j.Status.CompletionTime
 	for _, c := range j.Status.Conditions {
 		if c.Status != corev1.ConditionTrue {

@@ -72,6 +72,7 @@ func TestTriggerCronJob(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "nightly-sync",
 			Namespace: "default",
+			UID:       "cron-uid",
 		},
 		Spec: batchv1.CronJobSpec{
 			Schedule: "0 0 * * *",
@@ -129,6 +130,12 @@ func TestTriggerCronJob(t *testing.T) {
 	fetched, err := clientset.BatchV1().Jobs("default").Get(ctx, job.Name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("expected job %q to exist in fake clientset: %v", job.Name, err)
+	}
+	owner := metav1.GetControllerOf(fetched)
+	if owner == nil || owner.APIVersion != "batch/v1" || owner.Kind != "CronJob" || owner.Name != "nightly-sync" || owner.UID != "cron-uid" {
+		t.Errorf("expected the cronjob as the controlling owner, got %+v", owner)
+	} else if owner.BlockOwnerDeletion != nil {
+		t.Error("BlockOwnerDeletion can need extra rights in the cluster")
 	}
 	if fetched.Spec.Template.Spec.Containers[0].Image != "sync:v1.2" {
 		t.Errorf("expected container image sync:v1.2, got %q", fetched.Spec.Template.Spec.Containers[0].Image)

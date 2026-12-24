@@ -29,7 +29,7 @@ func TestGetAppVersion(t *testing.T) {
 
 func TestLogWindowURLKeepsAllStreams(t *testing.T) {
 	want := []LogWindowStream{{"shop", "web-1", "app"}, {"shop & co", "web-2", ""}}
-	address, err := logWindowURL("Combined (2 pods)", want, true)
+	address, err := logWindowURL("staging/eu", "Combined (2 pods)", want, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestLogWindowURLKeepsAllStreams(t *testing.T) {
 	if err := json.Unmarshal([]byte(q.Get("streams")), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, want) || q.Get("window") != "log" || q.Get("title") != "Combined (2 pods)" || q.Get("previous") != "true" {
+	if !slices.Equal(got, want) || q.Get("window") != "log" || q.Get("context") != "staging/eu" || q.Get("title") != "Combined (2 pods)" || q.Get("previous") != "true" {
 		t.Fatalf("unexpected window address %q", address)
 	}
 }

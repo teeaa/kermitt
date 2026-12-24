@@ -1,11 +1,14 @@
 package kube
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -19,6 +22,7 @@ type ResourceChangeEvent struct {
 	Name         string `json:"name"`
 	Namespace    string `json:"namespace"`
 	Phase        string `json:"phase,omitempty"`
+	Context      string `json:"context"` // the cluster it happened in
 }
 
 // InformerManager manages client-go SharedInformerFactory, registers event handlers
@@ -26,6 +30,7 @@ type ResourceChangeEvent struct {
 type InformerManager struct {
 	mu             sync.Mutex
 	clientset      kubernetes.Interface
+	contextName    string
 	emitter        func(eventName string, optionalData ...interface{})
 	stopCh         chan struct{}
 	refreshCh      chan struct{}
@@ -33,13 +38,19 @@ type InformerManager struct {
 	running        bool
 	desiredRunning bool
 	paused         bool
+
+	namespace        string // the one on screen, "" for all
+	clusterForbidden bool   // pods can't be watched in the whole cluster, so only namespace is watched
+	podsNamespace    string // what pods covers, "" for all
 }
 
-// NewInformerManager creates a new InformerManager.
-func NewInformerManager(clientset kubernetes.Interface, emitter func(eventName string, optionalData ...interface{})) *InformerManager {
+// NewInformerManager creates a new InformerManager. The clientset must have no request timeout, or
+// each watch is cut off when it runs out. contextName is the context the clientset belongs to.
+func NewInformerManager(clientset kubernetes.Interface, contextName string, emitter func(eventName string, optionalData ...interface{})) *InformerManager {
 	return &InformerManager{
-		clientset: clientset,
-		emitter:   emitter,
+		clientset:   clientset,
+		contextName: contextName,
+		emitter:     emitter,
 	}
 }
 
@@ -71,18 +82,36 @@ func (im *InformerManager) startLocked() {
 	im.refreshCh = make(chan struct{}, 1)
 	im.running = true
 
-	factory := informers.NewSharedInformerFactory(im.clientset, 30*time.Second)
+	im.podsNamespace = metav1.NamespaceAll
+	if im.clusterForbidden {
+		im.podsNamespace = im.namespace
+	}
+	factory := informers.NewSharedInformerFactoryWithOptions(im.clientset, 30*time.Second, informers.WithNamespace(im.podsNamespace))
+
+	// A stopped informer can still deliver events after a switch, so the context is fixed here
+	contextName := im.contextName
+	emitResourceChange := func(event ResourceChangeEvent) {
+		event.Context = contextName
+		im.emitResourceChange(event)
+	}
 
 	// 1. Pod Informer
 	podInformer := factory.Core().V1().Pods().Informer()
 	im.pods = podInformer
+	stopCh := im.stopCh
+	_ = podInformer.SetWatchErrorHandlerWithContext(func(ctx context.Context, r *cache.Reflector, err error) {
+		cache.DefaultWatchErrorHandler(ctx, r, err)
+		if apierrors.IsForbidden(err) {
+			im.podsForbidden(stopCh)
+		}
+	})
 	_, _ = podInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			pod, ok := obj.(*corev1.Pod)
 			if !ok || pod == nil {
 				return
 			}
-			im.emitResourceChange(ResourceChangeEvent{
+			emitResourceChange(ResourceChangeEvent{
 				ResourceType: "pod",
 				Action:       "add",
 				Name:         pod.Name,
@@ -105,7 +134,7 @@ func (im *InformerManager) startLocked() {
 				if newPod.DeletionTimestamp != nil {
 					phase = "Terminating"
 				}
-				im.emitResourceChange(ResourceChangeEvent{
+				emitResourceChange(ResourceChangeEvent{
 					ResourceType: "pod",
 					Action:       "update",
 					Name:         newPod.Name,
@@ -128,7 +157,7 @@ func (im *InformerManager) startLocked() {
 			if pod == nil {
 				return
 			}
-			im.emitResourceChange(ResourceChangeEvent{
+			emitResourceChange(ResourceChangeEvent{
 				ResourceType: "pod",
 				Action:       "delete",
 				Name:         pod.Name,
@@ -147,7 +176,7 @@ func (im *InformerManager) startLocked() {
 			if !ok || ns == nil {
 				return
 			}
-			im.emitResourceChange(ResourceChangeEvent{
+			emitResourceChange(ResourceChangeEvent{
 				ResourceType: "namespace",
 				Action:       "add",
 				Name:         ns.Name,
@@ -168,7 +197,7 @@ func (im *InformerManager) startLocked() {
 			if ns == nil {
 				return
 			}
-			im.emitResourceChange(ResourceChangeEvent{
+			emitResourceChange(ResourceChangeEvent{
 				ResourceType: "namespace",
 				Action:       "delete",
 				Name:         ns.Name,
@@ -185,6 +214,34 @@ func (im *InformerManager) startLocked() {
 	go im.debounceLoop(im.stopCh, im.refreshCh)
 
 	slog.Info("[INFORMER] Started SharedInformerFactory for active cluster")
+}
+
+// podsForbidden narrows the pod watch to the namespace on screen, which the user may still have access to.
+// stopCh tells which run was refused, as that one can be over by now.
+func (im *InformerManager) podsForbidden(stopCh chan struct{}) {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	if im.clusterForbidden || im.stopCh != stopCh {
+		return
+	}
+	slog.Info("[INFORMER] Not allowed to watch all pods; watching the chosen namespace", "namespace", im.namespace)
+	im.clusterForbidden = true
+	im.restartForNamespaceLocked()
+}
+
+// SetNamespace tells which namespace is on screen ("" for all).
+func (im *InformerManager) SetNamespace(namespace string) {
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	im.namespace = namespace
+	im.restartForNamespaceLocked()
+}
+
+func (im *InformerManager) restartForNamespaceLocked() {
+	if im.running && im.clusterForbidden && im.podsNamespace != im.namespace {
+		im.stopLocked()
+		im.startLocked()
+	}
 }
 
 // Stop terminates all running informers and cleanup channels.
@@ -255,13 +312,17 @@ func (im *InformerManager) IsPaused() bool {
 	return im.paused
 }
 
-// UpdateClientset swaps the clientset, restarting informers if not paused.
-func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface) {
+// UpdateClientset moves to another cluster and the namespace on screen there, restarting informers if not
+// paused. See NewInformerManager and SetNamespace.
+func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface, contextName, namespace string) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
 
 	im.stopLocked()
 	im.clientset = newClientset
+	im.contextName = contextName
+	im.namespace = namespace
+	im.clusterForbidden = false
 	if newClientset != nil {
 		im.desiredRunning = true
 		if !im.paused {
@@ -273,13 +334,13 @@ func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface) {
 }
 
 // ListPods returns the watched pods of namespace ("" for all). ok is false when there is no complete
-// copy, for example while starting up or without the right to watch pods in the whole cluster.
+// copy, for example while starting up or when only another namespace is watched.
 // The pods are shared, so callers must not change them.
 func (im *InformerManager) ListPods(namespace string) (pods []*corev1.Pod, ok bool) {
 	im.mu.Lock()
-	informer := im.pods
+	informer, covered := im.pods, im.podsNamespace
 	im.mu.Unlock()
-	if informer == nil || !informer.HasSynced() {
+	if informer == nil || !informer.HasSynced() || (covered != metav1.NamespaceAll && covered != namespace) {
 		return nil, false
 	}
 	_ = cache.ListAllByNamespace(informer.GetIndexer(), namespace, labels.Everything(), func(obj interface{}) {

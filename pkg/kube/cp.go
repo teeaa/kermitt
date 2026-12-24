@@ -49,6 +49,7 @@ type CopyTransferResult struct {
 	RemotePath       string
 	BytesTransferred int64
 	FilesCount       int
+	SkippedLinks     int // counted for uploads only
 	DurationMs       int64
 }
 
@@ -73,7 +74,22 @@ func resolveContainerName(ctx context.Context, clientset kubernetes.Interface, n
 	if len(pod.Spec.Containers) == 0 {
 		return "", fmt.Errorf("pod %s/%s has no containers", namespace, podName)
 	}
-	return pod.Spec.Containers[0].Name, nil
+	return DefaultContainer(pod), nil
+}
+
+// DefaultContainer returns the container to open when none is chosen: the one the pod names for that, as
+// kubectl does, or else the first. It is empty for a pod without containers.
+func DefaultContainer(pod *corev1.Pod) string {
+	named := pod.Annotations["kubectl.kubernetes.io/default-container"]
+	for _, c := range pod.Spec.Containers {
+		if c.Name == named {
+			return named
+		}
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return ""
+	}
+	return pod.Spec.Containers[0].Name
 }
 
 func runExecCommand(
@@ -130,18 +146,24 @@ func isTarNotFound(err error, stderr string) bool {
 }
 
 // makeTarFromLocalPath writes a tar archive of localPath to w.
-// When localPath is a single file and targetName is non-empty, the tar entry uses targetName.
-func makeTarFromLocalPath(localPath string, targetName string, w io.Writer) (int64, int, error) {
+// When targetName is non-empty, the file or folder is called that in the archive.
+// It returns the bytes and files written, and how many links inside a folder were left out.
+func makeTarFromLocalPath(localPath string, targetName string, w io.Writer) (int64, int, int, error) {
+	// A linked folder would otherwise be left out as a link itself
+	localPath, err := filepath.EvalSymlinks(localPath)
+	if err != nil {
+		return 0, 0, 0, err
+	}
 	info, err := os.Stat(localPath)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 
 	tw := tar.NewWriter(w)
 	defer tw.Close()
 
 	var totalBytes int64
-	var filesCount int
+	var filesCount, skippedLinks int
 
 	if !info.IsDir() {
 		name := targetName
@@ -150,22 +172,22 @@ func makeTarFromLocalPath(localPath string, targetName string, w io.Writer) (int
 		}
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		header.Name = path.Clean(name)
 		if err := tw.WriteHeader(header); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		f, err := os.Open(localPath)
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 		n, copyErr := io.Copy(tw, f)
 		_ = f.Close()
 		if copyErr != nil {
-			return 0, 0, copyErr
+			return 0, 0, 0, copyErr
 		}
-		return n, 1, tw.Close()
+		return n, 1, 0, tw.Close()
 	}
 
 	baseDir := filepath.Dir(filepath.Clean(localPath))
@@ -177,8 +199,9 @@ func makeTarFromLocalPath(localPath string, targetName string, w io.Writer) (int
 		if err != nil {
 			return err
 		}
-		// Skip symlinks or non-regular/non-dir entries safely
+		// Links are not followed: they can loop or lead out of the folder
 		if fi.Mode()&os.ModeSymlink != 0 {
+			skippedLinks++
 			return nil
 		}
 		rel, err := filepath.Rel(baseDir, p)
@@ -222,12 +245,12 @@ func makeTarFromLocalPath(localPath string, targetName string, w io.Writer) (int
 		return nil
 	})
 	if walkErr != nil {
-		return totalBytes, filesCount, walkErr
+		return totalBytes, filesCount, skippedLinks, walkErr
 	}
 	if err := tw.Close(); err != nil {
-		return totalBytes, filesCount, err
+		return totalBytes, filesCount, skippedLinks, err
 	}
-	return totalBytes, filesCount, nil
+	return totalBytes, filesCount, skippedLinks, nil
 }
 
 // sanitizeTarEntryPath prevents zip-slip / tar path traversal outside destDir.
@@ -415,12 +438,12 @@ func CopyToPod(
 
 	pr, pw := io.Pipe()
 	var bytesWritten int64
-	var filesCount int
+	var filesCount, skippedLinks int
 	var tarErr error
 	tarDone := make(chan struct{})
 	go func() {
 		defer close(tarDone)
-		bytesWritten, filesCount, tarErr = makeTarFromLocalPath(opts.LocalPath, targetName, pw)
+		bytesWritten, filesCount, skippedLinks, tarErr = makeTarFromLocalPath(opts.LocalPath, targetName, pw)
 		_ = pw.CloseWithError(tarErr)
 	}()
 
@@ -500,6 +523,7 @@ func CopyToPod(
 		RemotePath:       opts.RemotePath,
 		BytesTransferred: bytesWritten,
 		FilesCount:       filesCount,
+		SkippedLinks:     skippedLinks,
 		DurationMs:       time.Since(start).Milliseconds(),
 	}, nil
 }

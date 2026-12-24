@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,7 +80,7 @@ type chunkWriter struct {
 }
 
 func (w *chunkWriter) Write(p []byte) (n int, err error) {
-	data := append(w.partial, p...)
+	data := slices.Concat(w.partial, p)
 	end := completeUTF8Len(data)
 	if end > 0 {
 		w.onChunk(string(data[:end]))
@@ -176,11 +177,11 @@ func (m *ExecSessionManager) StartSession(
 		return "", fmt.Errorf("podName is required")
 	}
 
-	// Auto-resolve first container if not explicitly specified
+	// Auto-resolve the default container if not explicitly specified
 	if containerName == "" {
 		pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
-		if err == nil && len(pod.Spec.Containers) > 0 {
-			containerName = pod.Spec.Containers[0].Name
+		if err == nil {
+			containerName = DefaultContainer(pod)
 		}
 	}
 

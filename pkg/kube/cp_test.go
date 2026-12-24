@@ -19,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 	"k8s.io/streaming/pkg/httpstream"
 	"k8s.io/streaming/pkg/httpstream/spdy"
@@ -33,7 +34,7 @@ func TestTarRoundTripSingleFile(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	written, count, err := makeTarFromLocalPath(srcFile, "renamed.yaml", &buf)
+	written, count, _, err := makeTarFromLocalPath(srcFile, "renamed.yaml", &buf)
 	if err != nil {
 		t.Fatalf("makeTarFromLocalPath failed: %v", err)
 	}
@@ -292,6 +293,42 @@ func TestCopyToPod_ReportsWhyTheContainerRefused(t *testing.T) {
 	}
 }
 
+func TestCopyToPod_LinkedFolder(t *testing.T) {
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("tar is not installed")
+	}
+	local, remote := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(local, "v2", "sub", "app.yaml"), "from laptop")
+	for link, target := range map[string]string{"current": "v2", "v2/latest.yaml": "sub/app.yaml", "v2/loop": "."} {
+		if err := os.Symlink(target, filepath.Join(local, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// error, stdin, stdout and stderr
+	clientset, cfg := newExecStreamServer(t, 4, func(cmd []string, streams map[string]httpstream.Stream) int {
+		c := exec.Command(cmd[0], cmd[1:]...)
+		c.Stdin, c.Stderr = streams[corev1.StreamTypeStdin], streams[corev1.StreamTypeStderr]
+		if c.Run() != nil {
+			return 1
+		}
+		return 0
+	})
+
+	res, err := CopyToPod(context.Background(), clientset, cfg, CopyToPodOptions{
+		Namespace: "ns", PodName: "p", ContainerName: "c", LocalPath: filepath.Join(local, "current"), RemotePath: remote,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.FilesCount != 1 || res.SkippedLinks != 2 {
+		t.Errorf("expected 1 file and 2 skipped links, got %+v", res)
+	}
+	// It keeps the name that was picked, not the name of the folder behind the link
+	if got, err := os.ReadFile(filepath.Join(remote, "current", "sub", "app.yaml")); string(got) != "from laptop" {
+		t.Errorf("the folder's content did not arrive: %q, %v", got, err)
+	}
+}
+
 func TestListContainerFiles_LinksAndSpaces(t *testing.T) {
 	if _, err := exec.LookPath("ls"); err != nil {
 		t.Skip("ls is not installed")
@@ -325,5 +362,17 @@ func TestListContainerFiles_LinksAndSpaces(t *testing.T) {
 	}
 	if got := list(filepath.Join(dir, "to-dir")); got != "inside.txt" {
 		t.Errorf("expected the linked folder's content, got %q", got)
+	}
+}
+
+func TestResolveContainerName(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns", Annotations: map[string]string{"kubectl.kubernetes.io/default-container": "app"}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "istio-proxy"}, {Name: "app"}}},
+	})
+	for chosen, want := range map[string]string{"": "app", "istio-proxy": "istio-proxy"} {
+		if got, err := resolveContainerName(t.Context(), client, "ns", "p", chosen); err != nil || got != want {
+			t.Errorf("chosen %q: got %q, %v, want %q", chosen, got, err, want)
+		}
 	}
 }

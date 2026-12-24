@@ -116,8 +116,8 @@ export function GetApplicationLogs(): $CancellablePromise<string[] | null> {
 }
 
 /**
- * GetClusterConfigCounts returns counts for dynamic sidebar badges.
- * GetClusterConfigCounts queries nodes, services, ingresses, configmaps, and secrets counts.
+ * GetClusterConfigCounts returns the totals for the sidebar. What can't be counted, for example without the
+ * right to list it, is 0.
  */
 export function GetClusterConfigCounts($namespace: string): $CancellablePromise<$models.ClusterConfigCounts> {
     return $Call.ByID(415152881, $namespace);
@@ -132,8 +132,8 @@ export function GetClusterHealthInfo(): $CancellablePromise<$models.ClusterHealt
 }
 
 /**
- * GetClusterOverview returns aggregate cluster metrics.
- * GetClusterOverview queries live nodes, namespaces, and pods from the cluster.
+ * GetClusterOverview counts the pods of the whole cluster by state. It counts the informer's copy when there
+ * is one: listing every pod again is slow on a big cluster, and this runs up to every 30 seconds.
  */
 export function GetClusterOverview(): $CancellablePromise<$models.ClusterOverview> {
     return $Call.ByID(1230797148);
@@ -149,7 +149,6 @@ export function GetConfigMapData($namespace: string, name: string): $Cancellable
 
 /**
  * GetConfigMaps returns all configmaps in the specified namespace.
- * GetConfigMaps queries CoreV1().ConfigMaps().List().
  */
 export function GetConfigMaps($namespace: string): $CancellablePromise<$models.ConfigMapSummary[] | null> {
     return $Call.ByID(353836370, $namespace);
@@ -289,7 +288,6 @@ export function GetSecretData($namespace: string, name: string): $CancellablePro
 
 /**
  * GetSecrets returns all secrets in the specified namespace.
- * GetSecrets queries CoreV1().Secrets().List().
  */
 export function GetSecrets($namespace: string): $CancellablePromise<$models.SecretSummary[] | null> {
     return $Call.ByID(4256085320, $namespace);
@@ -314,8 +312,8 @@ export function GetStatefulSets($namespace: string): $CancellablePromise<$models
 /**
  * ListPodFiles lists files and directories inside a running container path.
  */
-export function ListPodFiles($namespace: string, podName: string, containerName: string, dirPath: string): $CancellablePromise<$models.PodFileEntry[] | null> {
-    return $Call.ByID(68077883, $namespace, podName, containerName, dirPath);
+export function ListPodFiles(contextName: string, $namespace: string, podName: string, containerName: string, dirPath: string): $CancellablePromise<$models.PodFileEntry[] | null> {
+    return $Call.ByID(68077883, contextName, $namespace, podName, containerName, dirPath);
 }
 
 /**

@@ -45,6 +45,7 @@ export namespace ipc {
     }
 
     export class LogStreamRequest implements models.LogStreamRequest {
+        contextName: string = "";
         namespace: string = "";
         podName: string = "";
         containerName: string = "";
@@ -70,8 +71,6 @@ export namespace ipc {
 
     export class ClusterOverview implements models.ClusterOverview {
         contextName: string = "";
-        nodeCount: number = 0;
-        namespaceCount: number = 0;
         podCount: number = 0;
         runningPods: number = 0;
         pendingPods: number = 0;
@@ -94,6 +93,7 @@ export namespace ipc {
     }
 
     export class ExecRequest implements models.ExecRequest {
+        contextName: string = "";
         namespace: string = "";
         podName: string = "";
         containerName?: string = "";

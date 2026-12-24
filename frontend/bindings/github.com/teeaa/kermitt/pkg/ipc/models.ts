@@ -12,9 +12,13 @@ export interface AppSettingsDTO {
 }
 
 /**
- * ClusterConfigCounts holds live dynamic counts for cluster & config resources.
+ * ClusterConfigCounts holds the totals beside the views in the sidebar, except for pods.
  */
 export interface ClusterConfigCounts {
+    "deploymentCount": number;
+    "statefulSetCount": number;
+    "jobCount": number;
+    "cronJobCount": number;
     "nodeCount": number;
     "serviceCount": number;
     "ingressCount": number;
@@ -43,8 +47,6 @@ export interface ClusterHealthInfo {
  */
 export interface ClusterOverview {
     "contextName": string;
-    "nodeCount": number;
-    "namespaceCount": number;
     "podCount": number;
     "runningPods": number;
     "pendingPods": number;
@@ -138,6 +140,11 @@ export interface CopyFileResult {
     "remotePath": string;
     "bytesTransferred": number;
     "filesCount": number;
+
+    /**
+     * counted for uploads only
+     */
+    "skippedLinks": number;
     "durationMs": number;
 }
 
@@ -145,6 +152,7 @@ export interface CopyFileResult {
  * CopyFromPodRequest specifies parameters for downloading a file/directory from a container.
  */
 export interface CopyFromPodRequest {
+    "contextName": string;
     "namespace": string;
     "podName": string;
     "containerName"?: string;
@@ -156,6 +164,7 @@ export interface CopyFromPodRequest {
  * CopyToPodRequest specifies parameters for uploading a local file/directory to a container.
  */
 export interface CopyToPodRequest {
+    "contextName": string;
     "namespace": string;
     "podName": string;
     "containerName"?: string;
@@ -197,6 +206,7 @@ export interface DeploymentSummary {
  * ExecRequest defines the parameters required to establish an interactive pod exec session.
  */
 export interface ExecRequest {
+    "contextName": string;
     "namespace": string;
     "podName": string;
     "containerName"?: string;
@@ -254,6 +264,10 @@ export interface KubeContext {
  * LogStreamRequest defines the parameters required to establish an event-driven log stream.
  */
 export interface LogStreamRequest {
+    /**
+     * ContextName is the context the pod is in. The request is refused if another one is active.
+     */
+    "contextName": string;
     "namespace": string;
     "podName": string;
     "containerName": string;

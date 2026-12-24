@@ -62,19 +62,43 @@ func TestGetWindowConfigPath(t *testing.T) {
 	}
 }
 
-func TestLoginShellPath(t *testing.T) {
+func TestLoginShellEnv(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a shell script")
 	}
 	shell := filepath.Join(t.TempDir(), "shell")
-	script := "#!/bin/sh\necho 'welcome from the profile'\nPATH=/home/me/google-cloud-sdk/bin:/usr/bin:/bin\nexport PATH\nexec sh -c \"$2\"\n"
+	script := `#!/bin/sh
+echo 'welcome from the profile'
+export PATH=/home/me/google-cloud-sdk/bin:/usr/bin:/bin KUBECONFIG=/home/me/a:/home/me/b=c AWS_PROFILE=shell AWS_REGION=eu-west-1 OTHER=x
+exec sh -c "$2"
+`
 	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := loginShellPath(shell), "/home/me/google-cloud-sdk/bin:/usr/bin:/bin"; got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	// Setenv restores the variables after the test, also the ones it unsets here
+	for _, name := range []string{"KUBECONFIG", "AWS_REGION", "OTHER"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
 	}
-	if got := loginShellPath("/no/such/shell"); got != "" {
-		t.Fatalf("expected no PATH from a missing shell, got %q", got)
+	t.Setenv("AWS_PROFILE", "own")
+
+	env := loginShellEnv(shell)
+	if got, want := env["PATH"], "/home/me/google-cloud-sdk/bin:/usr/bin:/bin"; got != want {
+		t.Errorf("PATH: got %q, want %q", got, want)
+	}
+	addClusterEnv(env)
+	for name, want := range map[string]string{
+		"KUBECONFIG":  "/home/me/a:/home/me/b=c",
+		"AWS_REGION":  "eu-west-1",
+		"AWS_PROFILE": "own", // what the app was started with wins
+		"OTHER":       "",
+	} {
+		if got := os.Getenv(name); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+
+	if env := loginShellEnv("/no/such/shell"); len(env) != 0 {
+		t.Errorf("expected nothing from a missing shell, got %v", env)
 	}
 }

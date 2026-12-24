@@ -21,7 +21,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 )
 
 // KubeBridge provides the live IPC bridge connecting Wails to Kubernetes via client-go.
@@ -72,11 +71,11 @@ func NewKubeBridge(cm *kube.ClientManager, emitter ...EventEmitter) *KubeBridge 
 
 	var cs kubernetes.Interface
 	if cm != nil {
-		if c, err := cm.GetClientset(); err == nil {
+		if c, err := cm.GetStreamingClientsetForContext(activeCtx); err == nil {
 			cs = c
 		}
 	}
-	b.informerManager = kube.NewInformerManager(cs, func(eventName string, optionalData ...interface{}) {
+	b.informerManager = kube.NewInformerManager(cs, activeCtx, func(eventName string, optionalData ...interface{}) {
 		if b.workloadCache != nil {
 			if eventName == EventClusterRefresh {
 				b.workloadCache.ClearNamespaces()
@@ -382,17 +381,17 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 		b.execManager.StopAll()
 	}
 
-	// Update informers with newly built clientset
-	if b.informerManager != nil {
-		if cs, err := b.clientManager.GetClientset(); err == nil {
-			b.informerManager.UpdateClientset(cs)
-		}
-	}
-
 	nextNamespace := "all"
 	if b.settingsStore != nil {
 		if savedNs, err := b.settingsStore.SetLastContext(contextName); err == nil && savedNs != "" {
 			nextNamespace = savedNs
+		}
+	}
+
+	// Update informers with newly built clientset
+	if b.informerManager != nil {
+		if cs, err := b.clientManager.GetStreamingClientsetForContext(contextName); err == nil {
+			b.informerManager.UpdateClientset(cs, contextName, toK8sNamespace(nextNamespace))
 		}
 	}
 
@@ -417,6 +416,14 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 	return nil
 }
 
+// toK8sNamespace translates the UI's "all" to the way Kubernetes says all namespaces.
+func toK8sNamespace(namespace string) string {
+	if namespace == "all" || namespace == "*" {
+		return metav1.NamespaceAll
+	}
+	return namespace
+}
+
 // SetNamespace updates the active namespace in session memory and triggers change notifications.
 func (b *KubeBridge) SetNamespace(namespace string) error {
 	slog.Info("SetNamespace called", "namespace", namespace)
@@ -436,6 +443,10 @@ func (b *KubeBridge) SetNamespace(namespace string) error {
 		if err := store.SetLastNamespace(activeCtx, namespace); err != nil {
 			slog.Warn("SetNamespace: failed persisting namespace", "error", err)
 		}
+	}
+
+	if b.informerManager != nil {
+		b.informerManager.SetNamespace(toK8sNamespace(namespace))
 	}
 
 	b.emit(EventNamespaceChanged, map[string]string{"namespace": namespace})
@@ -814,20 +825,22 @@ func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 		return "", NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
 	}
 
-	clientset, err := b.clientManager.GetStreamingClientset()
+	// Log windows stay open after a switch, and the new cluster can have a pod with the same name
+	clientset, err := b.clientManager.GetStreamingClientsetForContext(req.ContextName)
+	if errors.Is(err, kube.ErrContextChanged) {
+		slog.Warn("StartLogStream refused", "error", err)
+		return "", NewAppError(ErrCodeInvalidRequest, fmt.Sprintf("These logs are in the context %q. Switch to it in the main window, then try again.", req.ContextName), "", false)
+	}
 	if err != nil {
-		clientset, err = b.clientManager.GetClientset()
-		if err != nil {
-			slog.Error("StartLogStream failed: unable to acquire clientset", "error", err)
-			return "", NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
-		}
+		slog.Error("StartLogStream failed: unable to acquire clientset", "error", err)
+		return "", NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
 	}
 
 	targetContainer := req.ContainerName
 	if targetContainer == "" {
 		timeoutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		if p, err := clientset.CoreV1().Pods(req.Namespace).Get(timeoutCtx, req.PodName, metav1.GetOptions{}); err == nil && len(p.Spec.Containers) > 0 {
-			targetContainer = p.Spec.Containers[0].Name
+			targetContainer = kube.DefaultContainer(p)
 			slog.Info("[LOGS] Auto-resolved default container for pod log stream", "pod", req.PodName, "container", targetContainer)
 		}
 		cancel()
@@ -930,28 +943,15 @@ func (b *KubeBridge) StartPodExec(req ExecRequest) (string, error) {
 		slog.Error("StartPodExec failed: namespace is required")
 		return "", NewAppError(ErrCodeInvalidRequest, "namespace is required", "", false)
 	}
-	if b.clientManager == nil {
-		slog.Error("StartPodExec failed: no active Kubernetes client manager")
-		return "", NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
 	if b.execManager == nil {
 		slog.Error("StartPodExec failed: exec manager is nil")
 		return "", NewAppError(ErrCodeInternalError, "exec manager is nil", "", false)
 	}
 
-	clientset, err := b.clientManager.GetStreamingClientset()
+	clientset, restConfig, err := b.execClientFor(req.ContextName)
 	if err != nil {
-		clientset, err = b.clientManager.GetClientset()
-		if err != nil {
-			slog.Error("StartPodExec failed: unable to acquire clientset", "error", err)
-			return "", NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
-		}
-	}
-
-	restConfig, err := b.restConfig()
-	if err != nil {
-		slog.Error("StartPodExec failed: unable to acquire rest.Config", "error", err)
-		return "", NewAppError(ErrCodeConnectionRefused, "unable to acquire rest.Config", err.Error(), false)
+		slog.Error("StartPodExec failed: unable to connect", "error", err)
+		return "", err
 	}
 
 	var cmd []string
@@ -993,13 +993,6 @@ func (b *KubeBridge) StartPodExec(req ExecRequest) (string, error) {
 	return sessionID, nil
 }
 
-// restConfig returns the config for shells and file copy, waiting a while if a login is needed.
-func (b *KubeBridge) restConfig() (*rest.Config, error) {
-	ctx, cancel := context.WithTimeout(b.getContext(), 10*time.Second)
-	defer cancel()
-	return b.clientManager.GetRestConfig(ctx)
-}
-
 // ExecWrite transmits keystrokes or data from the UI directly into the remote stdin pipe.
 func (b *KubeBridge) ExecWrite(sessionID, data string) error {
 	if b.execManager == nil {
@@ -1039,8 +1032,8 @@ func (b *KubeBridge) ClearApplicationLogs() error {
 	return nil
 }
 
-// GetClusterOverview returns aggregate cluster metrics.
-// GetClusterOverview queries live nodes, namespaces, and pods from the cluster.
+// GetClusterOverview counts the pods of the whole cluster by state. It counts the informer's copy when there
+// is one: listing every pod again is slow on a big cluster, and this runs up to every 30 seconds.
 func (b *KubeBridge) GetClusterOverview() (ClusterOverview, error) {
 	b.mu.RLock()
 	current := b.activeContext
@@ -1054,54 +1047,45 @@ func (b *KubeBridge) GetClusterOverview() (ClusterOverview, error) {
 	}
 
 	if b.clientManager == nil {
-		slog.Info("GetClusterOverview returned", "context", current, "podCount", 0, "nodeCount", 0)
+		slog.Info("GetClusterOverview returned", "context", current, "podCount", 0)
 		return overview, nil
 	}
 
-	clientset, err := b.clientManager.GetClientset()
-	if err != nil {
-		slog.Error("GetClusterOverview failed: unable to acquire clientset", "context", current, "error", err)
-		return overview, err
+	pods, ok := b.informerManager.ListPods(metav1.NamespaceAll)
+	if !ok {
+		clientset, err := b.clientManager.GetClientset()
+		if err != nil {
+			slog.Error("GetClusterOverview failed: unable to acquire clientset", "context", current, "error", err)
+			return overview, err
+		}
+		timeoutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		podList, err := clientset.CoreV1().Pods(metav1.NamespaceAll).List(timeoutCtx, metav1.ListOptions{})
+		if err != nil {
+			slog.Error("GetClusterOverview failed: pods list failed", "context", current, "error", err)
+			return overview, err
+		}
+		for i := range podList.Items {
+			pods = append(pods, &podList.Items[i])
+		}
 	}
 
-	timeoutCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	// 1. Nodes Count (graceful if RBAC restricts node listing)
-	if nodeList, err := clientset.CoreV1().Nodes().List(timeoutCtx, metav1.ListOptions{}); err == nil {
-		overview.NodeCount = len(nodeList.Items)
-	}
-
-	// 2. Namespaces Count (graceful if RBAC restricts namespace listing)
-	if nsList, err := clientset.CoreV1().Namespaces().List(timeoutCtx, metav1.ListOptions{}); err == nil {
-		overview.NamespaceCount = len(nsList.Items)
-	} else {
-		overview.NamespaceCount = 1
-	}
-
-	// 3. Pods across all namespaces
-	podList, err := clientset.CoreV1().Pods(metav1.NamespaceAll).List(timeoutCtx, metav1.ListOptions{})
-	if err != nil {
-		slog.Error("GetClusterOverview failed: pods list failed", "context", current, "error", err)
-		return overview, err
-	}
-
-	overview.PodCount = len(podList.Items)
-	for _, p := range podList.Items {
-		status := determinePodStatus(&p)
-		switch status {
+	overview.PodCount = len(pods)
+	for _, p := range pods {
+		// The same healthy states as HEALTHY_STATUS in PodTable.tsx, which lists the failing pods
+		switch strings.TrimPrefix(determinePodStatus(p), "Init:") {
 		case "Running":
 			overview.RunningPods++
-		case "Pending", "ContainerCreating":
+		case "Pending", "ContainerCreating", "PodInitializing":
 			overview.PendingPods++
-		case "Completed", "Succeeded":
-			// Completed job pods
+		case "Completed", "Succeeded", "Terminating":
+			// Finished, or about to be
 		default:
 			overview.FailedPods++
 		}
 	}
 
-	slog.Info("GetClusterOverview returned", "context", current, "podCount", overview.PodCount, "nodeCount", overview.NodeCount)
+	slog.Info("GetClusterOverview returned", "context", current, "podCount", overview.PodCount, "fromWatch", ok)
 	return overview, nil
 }
 
@@ -1382,19 +1366,9 @@ func (b *KubeBridge) PickSaveFile(title, defaultFilename string) (string, error)
 // CopyFileToPod transfers a local file or directory into a running pod container (kubectl cp equivalent).
 func (b *KubeBridge) CopyFileToPod(req CopyToPodRequest) (*CopyFileResult, error) {
 	slog.Info("CopyFileToPod called", "namespace", req.Namespace, "pod", req.PodName, "container", req.ContainerName, "local", req.LocalPath, "remote", req.RemotePath)
-	if b.clientManager == nil {
-		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetStreamingClientset()
+	clientset, restConfig, err := b.execClientFor(req.ContextName)
 	if err != nil {
-		clientset, err = b.clientManager.GetClientset()
-		if err != nil {
-			return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
-		}
-	}
-	restConfig, err := b.restConfig()
-	if err != nil {
-		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire rest.Config", err.Error(), false)
+		return nil, err
 	}
 
 	transferCtx, cancel := context.WithTimeout(b.getContext(), 5*time.Minute)
@@ -1412,12 +1386,13 @@ func (b *KubeBridge) CopyFileToPod(req CopyToPodRequest) (*CopyFileResult, error
 		return nil, NewAppError(ErrCodeInternalError, "Copy to pod failed", err.Error(), false)
 	}
 
-	slog.Info("CopyFileToPod completed", "pod", req.PodName, "bytes", res.BytesTransferred, "files", res.FilesCount, "ms", res.DurationMs)
+	slog.Info("CopyFileToPod completed", "pod", req.PodName, "bytes", res.BytesTransferred, "files", res.FilesCount, "skippedLinks", res.SkippedLinks, "ms", res.DurationMs)
 	return &CopyFileResult{
 		LocalPath:        res.LocalPath,
 		RemotePath:       res.RemotePath,
 		BytesTransferred: res.BytesTransferred,
 		FilesCount:       res.FilesCount,
+		SkippedLinks:     res.SkippedLinks,
 		DurationMs:       res.DurationMs,
 	}, nil
 }
@@ -1425,19 +1400,9 @@ func (b *KubeBridge) CopyFileToPod(req CopyToPodRequest) (*CopyFileResult, error
 // CopyFileFromPod downloads a file or directory from a running pod container to local disk (kubectl cp equivalent).
 func (b *KubeBridge) CopyFileFromPod(req CopyFromPodRequest) (*CopyFileResult, error) {
 	slog.Info("CopyFileFromPod called", "namespace", req.Namespace, "pod", req.PodName, "container", req.ContainerName, "remote", req.RemotePath, "local", req.LocalPath)
-	if b.clientManager == nil {
-		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetStreamingClientset()
+	clientset, restConfig, err := b.execClientFor(req.ContextName)
 	if err != nil {
-		clientset, err = b.clientManager.GetClientset()
-		if err != nil {
-			return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
-		}
-	}
-	restConfig, err := b.restConfig()
-	if err != nil {
-		return nil, NewAppError(ErrCodeConnectionRefused, "unable to acquire rest.Config", err.Error(), false)
+		return nil, err
 	}
 
 	transferCtx, cancel := context.WithTimeout(b.getContext(), 5*time.Minute)
@@ -1466,17 +1431,10 @@ func (b *KubeBridge) CopyFileFromPod(req CopyFromPodRequest) (*CopyFileResult, e
 }
 
 // ListPodFiles lists files and directories inside a running container path.
-func (b *KubeBridge) ListPodFiles(namespace, podName, containerName, dirPath string) ([]PodFileEntry, error) {
-	if b.clientManager == nil {
-		return make([]PodFileEntry, 0), NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+func (b *KubeBridge) ListPodFiles(contextName, namespace, podName, containerName, dirPath string) ([]PodFileEntry, error) {
+	clientset, restConfig, err := b.execClientFor(contextName)
 	if err != nil {
-		return make([]PodFileEntry, 0), NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
-	}
-	restConfig, err := b.restConfig()
-	if err != nil {
-		return make([]PodFileEntry, 0), NewAppError(ErrCodeConnectionRefused, "unable to acquire rest.Config", err.Error(), false)
+		return make([]PodFileEntry, 0), err
 	}
 
 	listCtx, cancel := context.WithTimeout(b.getContext(), 15*time.Second)

@@ -7,8 +7,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestInformerManager_Lifecycle(t *testing.T) {
@@ -22,7 +25,7 @@ func TestInformerManager_Lifecycle(t *testing.T) {
 		emittedEvents = append(emittedEvents, eventName)
 	}
 
-	im := NewInformerManager(fakeClient, emitter)
+	im := NewInformerManager(fakeClient, "a", emitter)
 	if im == nil {
 		t.Fatal("expected InformerManager not to be nil")
 	}
@@ -76,7 +79,7 @@ func TestInformerManager_Lifecycle(t *testing.T) {
 
 	// Test UpdateClientset
 	newFakeClient := fake.NewSimpleClientset()
-	im.UpdateClientset(newFakeClient)
+	im.UpdateClientset(newFakeClient, "b", "")
 
 	// Test Stop
 	im.Stop()
@@ -85,16 +88,16 @@ func TestInformerManager_Lifecycle(t *testing.T) {
 }
 
 func TestInformerManager_NilClientset(t *testing.T) {
-	im := NewInformerManager(nil, nil)
+	im := NewInformerManager(nil, "", nil)
 	// Should not panic
 	im.Start()
 	im.Stop()
-	im.UpdateClientset(nil)
+	im.UpdateClientset(nil, "", "")
 }
 
 func TestInformerManager_PauseResume(t *testing.T) {
 	fakeClient := fake.NewSimpleClientset()
-	im := NewInformerManager(fakeClient, nil)
+	im := NewInformerManager(fakeClient, "a", nil)
 
 	// Start then pause -> should stop running while retaining desired state.
 	im.Start()
@@ -138,7 +141,7 @@ func TestInformerManager_ListPods(t *testing.T) {
 	pod := func(ns string) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns}}
 	}
-	im := NewInformerManager(fake.NewSimpleClientset(pod("a"), pod("b")), nil)
+	im := NewInformerManager(fake.NewSimpleClientset(pod("a"), pod("b")), "a", nil)
 	if _, ok := im.ListPods(""); ok {
 		t.Fatal("expected no copy before the informers run")
 	}
@@ -160,5 +163,86 @@ func TestInformerManager_ListPods(t *testing.T) {
 	im.Pause()
 	if _, ok := im.ListPods(""); ok {
 		t.Fatal("expected no copy while paused, since it could be out of date")
+	}
+}
+
+// Log windows outlive a context switch, and must not take a pod of the new cluster for theirs.
+func TestInformerManager_EventsNameTheirContext(t *testing.T) {
+	events := make(chan ResourceChangeEvent, 10)
+	im := NewInformerManager(nil, "", func(_ string, data ...interface{}) {
+		if len(data) > 0 {
+			if ev, ok := data[0].(ResourceChangeEvent); ok {
+				events <- ev
+			}
+		}
+	})
+	defer im.Stop()
+	for _, name := range []string{"staging", "prod"} {
+		im.UpdateClientset(fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}}), name, "")
+		select {
+		case ev := <-events:
+			if ev.Name != name || ev.Context != name {
+				t.Errorf("got pod %q in context %q, want both to be %q", ev.Name, ev.Context, name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no event from %s", name)
+		}
+	}
+}
+
+// With access to some namespaces only, the one on screen must still be live.
+func TestInformerManager_WatchesTheChosenNamespaceWithoutClusterAccess(t *testing.T) {
+	pod := func(ns, name string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
+	}
+	waitFor := func(t *testing.T, im *InformerManager, ns string, want int) {
+		t.Helper()
+		var got int
+		var ok bool
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			var pods []*corev1.Pod
+			if pods, ok = im.ListPods(ns); ok && len(pods) == want {
+				return
+			}
+			got = len(pods)
+		}
+		t.Fatalf("namespace %q: got %d pods (complete: %v), want %d", ns, got, ok, want)
+	}
+
+	for name, first := range map[string]string{"namespace chosen before the refusal": "team-a", "all namespaces chosen first": ""} {
+		t.Run(name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(pod("team-a", "web"), pod("team-b", "api"), pod("team-b", "db"))
+			refused := make(chan struct{}, 100)
+			client.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if action.GetNamespace() != "" {
+					return false, nil, nil
+				}
+				refused <- struct{}{}
+				return true, nil, apierrors.NewForbidden(corev1.Resource("pods"), "", nil)
+			})
+			im := NewInformerManager(client, "a", nil)
+			defer im.Stop()
+			im.SetNamespace(first)
+			im.Start()
+			<-refused
+
+			im.SetNamespace("team-a")
+			waitFor(t, im, "team-a", 1)
+			if _, err := client.CoreV1().Pods("team-a").Create(t.Context(), pod("team-a", "new"), metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, im, "team-a", 2)
+			for _, other := range []string{"", "team-b"} {
+				if _, ok := im.ListPods(other); ok {
+					t.Errorf("the pods of team-a must not pass for those of %q", other)
+				}
+			}
+
+			im.SetNamespace("team-b")
+			waitFor(t, im, "team-b", 2)
+
+			im.UpdateClientset(fake.NewSimpleClientset(pod("x", "x"), pod("y", "y")), "b", "x")
+			waitFor(t, im, "", 2) // the next cluster gets its own chance
+		})
 	}
 }

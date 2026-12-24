@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -156,7 +157,7 @@ users: [{name: u, user: {exec: {apiVersion: client.authentication.k8s.io/v1, com
 	}
 	defer cm.Close()
 
-	config, err := cm.GetRestConfig(context.Background())
+	config, err := cm.GetRestConfig(context.Background(), "c")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,5 +168,8 @@ users: [{name: u, user: {exec: {apiVersion: client.authentication.k8s.io/v1, com
 	cert, err := tlsConfig.GetClientCertificate(&tls.CertificateRequestInfo{})
 	if err != nil || len(cert.Certificate) != 1 || !bytes.Equal(cert.Certificate[0], certDER) {
 		t.Fatalf("the plugin's certificate is not used: %v", err)
+	}
+	if _, err := cm.GetRestConfig(context.Background(), "other"); !errors.Is(err, ErrContextChanged) {
+		t.Errorf("expected ErrContextChanged for a context that is not active, got %v", err)
 	}
 }

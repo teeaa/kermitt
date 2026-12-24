@@ -71,8 +71,8 @@ func main() {
 	logger.InitDefaultLogger()
 	slog.Debug("Starting Kermitt application with Wails v3...")
 
-	// Fix PATH for macOS
-	fixPath()
+	// Before the kubeconfig is read, which KUBECONFIG can point to
+	fixEnvironment()
 
 	// Create an instance of the app structure
 	appService := NewApp()
@@ -271,27 +271,40 @@ func main() {
 	}
 }
 
-func fixPath() {
-	if runtime.GOOS == "darwin" {
-		extraPaths := []string{
-			"/usr/local/bin",
-			"/opt/homebrew/bin",
-			"/opt/homebrew/sbin",
+// fixEnvironment gives the macOS app the environment it would have if it were started from a terminal,
+// as far as finding clusters and signing in to them needs it.
+func fixEnvironment() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	path := "/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:" + os.Getenv("PATH")
+	// Started from Finder (no TERM), the app doesn't get what the user's shell profile sets up: the PATH,
+	// which is where many login tools live (e.g. ~/google-cloud-sdk/bin), KUBECONFIG and the AWS settings
+	if os.Getenv("TERM") == "" {
+		env := loginShellEnv(os.Getenv("SHELL"))
+		if env["PATH"] != "" {
+			path = env["PATH"] + ":" + path
 		}
-		path := strings.Join(extraPaths, ":") + ":" + os.Getenv("PATH")
-		// Started from Finder (no TERM), the app doesn't get the PATH the user's shell profile sets up,
-		// which is where many login tools live (e.g. ~/google-cloud-sdk/bin)
-		if os.Getenv("TERM") == "" {
-			if shellPath := loginShellPath(os.Getenv("SHELL")); shellPath != "" {
-				path = shellPath + ":" + path
-			}
+		addClusterEnv(env)
+	}
+	os.Setenv("PATH", path)
+}
+
+// addClusterEnv sets KUBECONFIG and the AWS variables from env, unless the app has its own.
+func addClusterEnv(env map[string]string) {
+	for name, value := range env {
+		if name != "KUBECONFIG" && !strings.HasPrefix(name, "AWS_") {
+			continue
 		}
-		os.Setenv("PATH", path)
+		if _, exists := os.LookupEnv(name); !exists {
+			os.Setenv(name, value)
+		}
 	}
 }
 
-// loginShellPath returns the PATH that shell sets up for an interactive login, or "" if it can't tell.
-func loginShellPath(shell string) string {
+// loginShellEnv returns the environment that shell sets up for an interactive login. It is empty if the
+// shell can't tell.
+func loginShellEnv(shell string) map[string]string {
 	if shell == "" {
 		shell = "/bin/zsh"
 	}
@@ -301,12 +314,13 @@ func loginShellPath(shell string) string {
 	cmd.WaitDelay = time.Second // don't wait for background processes the profile left behind
 	out, err := cmd.Output()
 	if err != nil {
-		slog.Warn("Could not read PATH from the login shell", "shell", shell, "error", err)
+		slog.Warn("Could not read the environment from the login shell", "shell", shell, "error", err)
 	}
+	env := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
-		if path, ok := strings.CutPrefix(line, "PATH="); ok {
-			return path
+		if name, value, ok := strings.Cut(line, "="); ok {
+			env[name] = value
 		}
 	}
-	return ""
+	return env
 }

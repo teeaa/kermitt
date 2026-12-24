@@ -9,17 +9,20 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
+	"github.com/teeaa/kermitt/pkg/settings"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 )
 
 type recordedRequest struct {
@@ -318,6 +321,19 @@ func TestMutations_RefuseOtherContext(t *testing.T) {
 		"RerunJob":          func() error { _, err := b.RerunJob("staging", "shop", "api"); return err },
 		"DeleteConfigMap":   func() error { return b.DeleteConfigMap("staging", "shop", "api") },
 		"DeleteSecret":      func() error { return b.DeleteSecret("staging", "shop", "api") },
+		"StartPodExec": func() error {
+			_, err := b.StartPodExec(ExecRequest{ContextName: "staging", Namespace: "shop", PodName: "api"})
+			return err
+		},
+		"CopyFileToPod": func() error {
+			_, err := b.CopyFileToPod(CopyToPodRequest{ContextName: "staging", Namespace: "shop", PodName: "api", LocalPath: t.TempDir(), RemotePath: "/tmp"})
+			return err
+		},
+		"CopyFileFromPod": func() error {
+			_, err := b.CopyFileFromPod(CopyFromPodRequest{ContextName: "staging", Namespace: "shop", PodName: "api", LocalPath: t.TempDir(), RemotePath: "/tmp"})
+			return err
+		},
+		"ListPodFiles": func() error { _, err := b.ListPodFiles("staging", "shop", "api", "app", "/tmp"); return err },
 	} {
 		var appErr *AppError
 		if err := mutate(); !errors.As(err, &appErr) || appErr.Code != ErrCodeInvalidRequest {
@@ -441,6 +457,17 @@ func TestRestartPod_ExplainsMissingController(t *testing.T) {
 	}
 }
 
+func waitForPods(t *testing.T, b *KubeBridge) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for _, ok := b.informerManager.ListPods(""); !ok; _, ok = b.informerManager.ListPods("") {
+		if time.Now().After(deadline) {
+			t.Fatal("informer did not sync")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestGetPods_AnswersWatchEventsWithoutListingAgain(t *testing.T) {
 	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[]}`)
@@ -457,15 +484,9 @@ func TestGetPods_AnswersWatchEventsWithoutListingAgain(t *testing.T) {
 
 	b.informerManager = kube.NewInformerManager(fake.NewSimpleClientset(&corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "shop"},
-	}), nil)
+	}), "a", nil)
 	b.informerManager.Start()
-	deadline := time.Now().Add(5 * time.Second)
-	for _, ok := b.informerManager.ListPods(""); !ok; _, ok = b.informerManager.ListPods("") {
-		if time.Now().After(deadline) {
-			t.Fatal("informer did not sync")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForPods(t, b)
 	pods, err := b.GetPods("shop", true)
 	if err != nil || len(pods) != 1 || pods[0].Name != "web" {
 		t.Fatalf("expected the watched pod, got %+v (%v)", pods, err)
@@ -479,4 +500,147 @@ func TestGetPods_AnswersWatchEventsWithoutListingAgain(t *testing.T) {
 	if n := api.count(http.MethodGet, list); n != 2 {
 		t.Fatalf("expected a user refresh to list live, got %d list calls", n)
 	}
+}
+
+// A log window that is still open after a switch asks for the cluster it was opened on.
+func TestStartLogStream_RefusesOtherContext(t *testing.T) {
+	logs := func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "hello\n") }
+	staging, prod := newFakeAPI(t, logs), newFakeAPI(t, logs)
+	b := newBridgeFor(t, apiContext{"staging", staging}, apiContext{"prod", prod})
+	if err := b.SwitchContext("prod"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/v1/namespaces/shop/pods/postgres-0/log"
+	req := LogStreamRequest{ContextName: "staging", Namespace: "shop", PodName: "postgres-0", ContainerName: "db"}
+
+	var appErr *AppError
+	if _, err := b.StartLogStream(req); !errors.As(err, &appErr) || appErr.Code != ErrCodeInvalidRequest {
+		t.Errorf("expected an INVALID_REQUEST AppError, got %v", err)
+	}
+	if staging.count(http.MethodGet, path)+prod.count(http.MethodGet, path) != 0 {
+		t.Error("a refused request reached a cluster")
+	}
+
+	req.ContextName = "prod"
+	if _, err := b.StartLogStream(req); err != nil || prod.count(http.MethodGet, path) != 1 {
+		t.Errorf("logs of the active context must open: %v", err)
+	}
+}
+
+// With a request timeout, every watch is cut off when it runs out and a slow first list never ends.
+func TestInformers_UseClientWithoutTimeout(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	b := newBridgeFor(t, apiContext{"a", api}, apiContext{"b", api})
+	check := func(when string) {
+		t.Helper()
+		streaming, err := b.clientManager.GetStreamingClientset()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if timeout := streaming.CoreV1().RESTClient().(*rest.RESTClient).Client.Timeout; timeout != 0 {
+			t.Errorf("%s: streaming client has a timeout of %v", when, timeout)
+		}
+		used := reflect.ValueOf(b.informerManager).Elem().FieldByName("clientset").Elem().Pointer()
+		if used != reflect.ValueOf(streaming).Pointer() {
+			t.Errorf("%s: the informers do not use the streaming client", when)
+		}
+	}
+	check("at startup")
+	if err := b.SwitchContext("b"); err != nil {
+		t.Fatal(err)
+	}
+	check("after a switch")
+	b.informerManager.Stop() // ends the requests the server is holding
+}
+
+// Someone with access to one namespace gets live pods for it at startup and after each switch.
+func TestWatch_FollowsTheNamespaceOnScreen(t *testing.T) {
+	restricted := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case !strings.Contains(r.URL.Path, "/namespaces/team-"):
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+		case q.Get("sendInitialEvents") != "": // the newer way to list, which not every server has
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"BadRequest","code":400}`)
+		case q.Get("watch") != "":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			io.WriteString(w, `{"kind":"List","apiVersion":"v1","metadata":{"resourceVersion":"1"},"items":[]}`)
+		}
+	})
+	b := newBridgeFor(t, apiContext{"a", restricted}, apiContext{"b", restricted})
+	store := settings.NewStoreAt(filepath.Join(t.TempDir(), "settings.json"))
+	for _, last := range [][2]string{{"b", "team-3"}, {"a", "team-1"}} {
+		if err := store.SetLastNamespace(last[0], last[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.SetSettingsStore(store)
+	waitFor := func(when, namespace string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if _, ok := b.informerManager.ListPods(namespace); ok {
+				return
+			}
+		}
+		t.Fatalf("%s: %s is not watched", when, namespace)
+	}
+
+	if _, err := b.GetInitialState(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("at startup", "team-1")
+	if err := b.SetNamespace("team-2"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("after choosing a namespace", "team-2")
+	if err := b.SwitchContext("b"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("after a switch", "team-3")
+}
+
+func TestGetClusterOverview_CountsOnlyFailingPodsAsFailed(t *testing.T) {
+	const pods = `{"kind":"PodList","apiVersion":"v1","items":[
+{"metadata":{"name":"running"},"status":{"phase":"Running"}},
+{"metadata":{"name":"finished"},"status":{"phase":"Succeeded"}},
+{"metadata":{"name":"stopping","deletionTimestamp":"2026-01-01T00:00:00Z"},"status":{"phase":"Running"}},
+{"metadata":{"name":"starting"},"status":{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"PodInitializing"}}}]}},
+{"metadata":{"name":"init-starting"},"status":{"phase":"Pending","initContainerStatuses":[{"state":{"waiting":{"reason":"ContainerCreating"}}}]}},
+{"metadata":{"name":"init-crashing"},"status":{"phase":"Pending","initContainerStatuses":[{"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}},
+{"metadata":{"name":"no-image"},"status":{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}]}`
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pods") {
+			io.WriteString(w, pods)
+			return
+		}
+		t.Errorf("unexpected request for %s", r.URL.Path)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	check := func(source string, wantLists int) {
+		t.Helper()
+		got, err := b.GetClusterOverview()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.PodCount != 7 || got.RunningPods != 1 || got.PendingPods != 2 || got.FailedPods != 2 {
+			t.Errorf("%s: got %+v, want 7 pods: 1 running, 2 pending and 2 failed", source, got)
+		}
+		if n := api.count(http.MethodGet, "/api/v1/pods"); n != wantLists {
+			t.Errorf("%s: got %d list calls, want %d", source, n, wantLists)
+		}
+	}
+	check("before there is a watched copy", 1)
+
+	var list corev1.PodList
+	if err := json.Unmarshal([]byte(pods), &list); err != nil {
+		t.Fatal(err)
+	}
+	b.informerManager = kube.NewInformerManager(fake.NewSimpleClientset(&list), "a", nil)
+	b.informerManager.Start()
+	waitForPods(t, b)
+	check("from the watched copy", 1)
 }

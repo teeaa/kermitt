@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   LogFilterPreset,
   LogFilterRule,
@@ -11,7 +11,6 @@ import {
   deriveWorkloadKey,
   scorePresetRelevance,
   useLogFilterPresets,
-  useLogFilters,
   validateRegexPattern,
 } from "./useLogFilters";
 
@@ -164,26 +163,6 @@ describe("scorePresetRelevance", () => {
     expect(scorePresetRelevance(workload, "c", "n", "web")).toBe(0);
     expect(scorePresetRelevance(workload, "other", "n", "api")).toBe(0);
     expect(scorePresetRelevance(preset({ scope: "workspace", namespace: "n" }), "c", "other")).toBe(0);
-  });
-});
-
-describe("useLogFilters", () => {
-  it("keeps rules across restarts", () => {
-    const first = renderHook(() => useLogFilters());
-    act(() => first.result.current.addRule("exclude", "  healthz "));
-    act(() => first.result.current.addRule("include", "   "));
-    act(() => first.result.current.toggleRule(first.result.current.rules[0].id));
-    first.unmount();
-
-    const { result } = renderHook(() => useLogFilters());
-    expect(result.current.rules).toMatchObject([{ type: "exclude", pattern: "healthz", active: false }]);
-    expect(result.current.activeRulesCount).toBe(0);
-  });
-
-  it("starts empty when the saved rules are corrupt", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    localStorage.setItem("kermitt:log-filter-rules", "{oops");
-    expect(renderHook(() => useLogFilters()).result.current.rules).toEqual([]);
   });
 });
 

@@ -3,6 +3,7 @@ package ipc
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -10,7 +11,9 @@ import (
 	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -159,8 +162,69 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 // ConfigMaps & Secrets API
 // ============================================================================
 
+// listWithoutValues lists the "configmaps" or "secrets" of a namespace in the Table format, which kubectl get
+// uses too. A normal list has all their values, and those can be many megabytes. ConfigMaps have no Type.
+func listWithoutValues(ctx context.Context, cs kubernetes.Interface, resource, ns string) ([]SecretSummary, error) {
+	res := cs.CoreV1().RESTClient().Get().
+		Resource(resource).
+		Namespace(ns).
+		SetHeader("Accept", "application/json;as=Table;v=v1;g=meta.k8s.io").
+		Do(ctx)
+	if err := res.Error(); err != nil {
+		return nil, err
+	}
+	body, err := res.Raw()
+	if err != nil {
+		return nil, err
+	}
+	var table struct {
+		ColumnDefinitions []struct{ Name string }
+		Rows              []struct {
+			Cells  []any
+			Object struct {
+				Metadata struct {
+					Name, Namespace   string
+					CreationTimestamp metav1.Time
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &table); err != nil {
+		return nil, err
+	}
+	keysCol, typeCol := -1, -1
+	for i, col := range table.ColumnDefinitions {
+		switch col.Name {
+		case "Data":
+			keysCol = i
+		case "Type":
+			typeCol = i
+		}
+	}
+	if keysCol < 0 {
+		return nil, fmt.Errorf("the server did not send %s as a table", resource)
+	}
+
+	out := make([]SecretSummary, 0, len(table.Rows))
+	for _, row := range table.Rows {
+		item := SecretSummary{
+			Name:      row.Object.Metadata.Name,
+			Namespace: row.Object.Metadata.Namespace,
+			Age:       FormatAge(row.Object.Metadata.CreationTimestamp.Time),
+		}
+		if keysCol < len(row.Cells) {
+			keys, _ := row.Cells[keysCol].(float64)
+			item.KeysCount = int(keys)
+		}
+		if typeCol >= 0 && typeCol < len(row.Cells) {
+			item.Type, _ = row.Cells[typeCol].(string)
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
 // GetConfigMaps returns all configmaps in the specified namespace.
-// GetConfigMaps queries CoreV1().ConfigMaps().List().
 func (b *KubeBridge) GetConfigMaps(namespace string) ([]ConfigMapSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -179,7 +243,7 @@ func (b *KubeBridge) GetConfigMaps(namespace string) ([]ConfigMapSummary, error)
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	list, err := clientset.CoreV1().ConfigMaps(ns).List(timeoutCtx, metav1.ListOptions{})
+	list, err := listWithoutValues(timeoutCtx, clientset, "configmaps", ns)
 	if err != nil {
 		slog.Error("GetConfigMaps failed: error listing configmaps", "namespace", ns, "error", err)
 		if apierrors.IsForbidden(err) {
@@ -188,21 +252,15 @@ func (b *KubeBridge) GetConfigMaps(namespace string) ([]ConfigMapSummary, error)
 		return make([]ConfigMapSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list configmaps in namespace %q", namespace), err.Error(), true)
 	}
 
-	res := make([]ConfigMapSummary, 0, len(list.Items))
-	for _, cm := range list.Items {
-		res = append(res, ConfigMapSummary{
-			Name:      cm.Name,
-			Namespace: cm.Namespace,
-			KeysCount: len(cm.Data) + len(cm.BinaryData),
-			Age:       FormatAge(cm.CreationTimestamp.Time),
-		})
+	res := make([]ConfigMapSummary, 0, len(list))
+	for _, cm := range list {
+		res = append(res, ConfigMapSummary{Name: cm.Name, Namespace: cm.Namespace, KeysCount: cm.KeysCount, Age: cm.Age})
 	}
 	slog.Info("GetConfigMaps returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
 // GetSecrets returns all secrets in the specified namespace.
-// GetSecrets queries CoreV1().Secrets().List().
 func (b *KubeBridge) GetSecrets(namespace string) ([]SecretSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -221,7 +279,7 @@ func (b *KubeBridge) GetSecrets(namespace string) ([]SecretSummary, error) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	list, err := clientset.CoreV1().Secrets(ns).List(timeoutCtx, metav1.ListOptions{})
+	res, err := listWithoutValues(timeoutCtx, clientset, "secrets", ns)
 	if err != nil {
 		slog.Error("GetSecrets failed: error listing secrets", "namespace", ns, "error", err)
 		if apierrors.IsForbidden(err) {
@@ -230,22 +288,12 @@ func (b *KubeBridge) GetSecrets(namespace string) ([]SecretSummary, error) {
 		return make([]SecretSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list secrets in namespace %q", namespace), err.Error(), true)
 	}
 
-	res := make([]SecretSummary, 0, len(list.Items))
-	for _, s := range list.Items {
-		res = append(res, SecretSummary{
-			Name:      s.Name,
-			Namespace: s.Namespace,
-			Type:      string(s.Type),
-			KeysCount: len(s.Data),
-			Age:       FormatAge(s.CreationTimestamp.Time),
-		})
-	}
 	slog.Info("GetSecrets returned", "namespace", ns, "count", len(res))
 	return res, nil
 }
 
-// GetClusterConfigCounts returns counts for dynamic sidebar badges.
-// GetClusterConfigCounts queries nodes, services, ingresses, configmaps, and secrets counts.
+// GetClusterConfigCounts returns the totals for the sidebar. What can't be counted, for example without the
+// right to list it, is 0.
 func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCounts, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -270,77 +318,38 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	timeoutCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	// Badges only need totals, so fetch one item and let the server count the rest
-	firstOnly := metav1.ListOptions{Limit: 1}
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-
-	// 1. Nodes
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if list, err := clientset.CoreV1().Nodes().List(timeoutCtx, firstOnly); err == nil {
-			mu.Lock()
-			counts.NodeCount = totalItems(len(list.Items), list.RemainingItemCount)
-			mu.Unlock()
-		}
-	}()
-
-	// 2. Services
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if list, err := clientset.CoreV1().Services(ns).List(timeoutCtx, firstOnly); err == nil {
-			mu.Lock()
-			counts.ServiceCount = totalItems(len(list.Items), list.RemainingItemCount)
-			mu.Unlock()
-		}
-	}()
-
-	// 3. Ingresses
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if list, err := clientset.NetworkingV1().Ingresses(ns).List(timeoutCtx, firstOnly); err == nil {
-			mu.Lock()
-			counts.IngressCount = totalItems(len(list.Items), list.RemainingItemCount)
-			mu.Unlock()
-		}
-	}()
-
-	// 4. ConfigMaps
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if list, err := clientset.CoreV1().ConfigMaps(ns).List(timeoutCtx, firstOnly); err == nil {
-			mu.Lock()
-			counts.ConfigMapCount = totalItems(len(list.Items), list.RemainingItemCount)
-			mu.Unlock()
-		}
-	}()
-
-	// 5. Secrets
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if list, err := clientset.CoreV1().Secrets(ns).List(timeoutCtx, firstOnly); err == nil {
-			mu.Lock()
-			counts.SecretCount = totalItems(len(list.Items), list.RemainingItemCount)
-			mu.Unlock()
-		}
-	}()
-
+	apps, batch, core := clientset.AppsV1(), clientset.BatchV1(), clientset.CoreV1()
+	countItems(timeoutCtx, &wg, &counts.DeploymentCount, apps.Deployments(ns).List)
+	countItems(timeoutCtx, &wg, &counts.StatefulSetCount, apps.StatefulSets(ns).List)
+	countItems(timeoutCtx, &wg, &counts.JobCount, batch.Jobs(ns).List)
+	countItems(timeoutCtx, &wg, &counts.CronJobCount, batch.CronJobs(ns).List)
+	countItems(timeoutCtx, &wg, &counts.NodeCount, core.Nodes().List)
+	countItems(timeoutCtx, &wg, &counts.ServiceCount, core.Services(ns).List)
+	countItems(timeoutCtx, &wg, &counts.IngressCount, clientset.NetworkingV1().Ingresses(ns).List)
+	countItems(timeoutCtx, &wg, &counts.ConfigMapCount, core.ConfigMaps(ns).List)
+	countItems(timeoutCtx, &wg, &counts.SecretCount, core.Secrets(ns).List)
 	wg.Wait()
 	slog.Info("GetClusterConfigCounts returned", "namespace", ns, "counts", counts)
 	return counts, nil
 }
 
-// totalItems adds the items the server left out of a limited list.
-func totalItems(returned int, remaining *int64) int {
-	if remaining == nil {
-		return returned
-	}
-	return returned + int(*remaining)
+// countItems writes the number of items to total in the background. It fetches one item and lets the server
+// count the rest.
+func countItems[L interface {
+	runtime.Object
+	metav1.ListInterface
+}](ctx context.Context, wg *sync.WaitGroup, total *int, list func(context.Context, metav1.ListOptions) (L, error)) {
+	wg.Go(func() {
+		first, err := list(ctx, metav1.ListOptions{Limit: 1})
+		if err != nil {
+			return
+		}
+		*total = meta.LenList(first)
+		if remaining := first.GetRemainingItemCount(); remaining != nil {
+			*total += int(*remaining)
+		}
+	})
 }
 
 // ============================================================================

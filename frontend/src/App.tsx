@@ -29,10 +29,9 @@ import { kubeApi } from "./services/kubeApi";
 import { ipc } from "../wailsjs/go/models";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { DedicatedLogWindow } from "./components/Logs/DedicatedLogWindow";
+import { useClusterRefresh } from "./hooks/useClusterRefresh";
 import { usePodAlertMonitor } from "./hooks/usePodAlertMonitor";
 import { X } from "lucide-react";
-
-const WATCH_REFRESH_INTERVAL_MS = 30_000;
 
 export function App() {
   // Theme management hook (applies CSS variables to document root)
@@ -146,14 +145,12 @@ function MainWindow() {
   // Pod file transfer (kubectl cp) modal state
   const [fileTransferTarget, setFileTransferTarget] = useState<PodFileTransferTarget | null>(null);
 
-  // Dynamic cluster and config resource counts
-  const [clusterConfigCounts, setClusterConfigCounts] = useState<{
-    nodeCount: number;
-    serviceCount: number;
-    ingressCount: number;
-    configMapCount: number;
-    secretCount: number;
-  }>({
+  // The totals in the sidebar, except for pods
+  const [clusterConfigCounts, setClusterConfigCounts] = useState<ipc.ClusterConfigCounts>({
+    deploymentCount: 0,
+    statefulSetCount: 0,
+    jobCount: 0,
+    cronJobCount: 0,
     nodeCount: 0,
     serviceCount: 0,
     ingressCount: 0,
@@ -198,6 +195,8 @@ function MainWindow() {
 
   // Pods state
   const [pods, setPods] = useState<ipc.PodSummary[]>([]);
+  // The context and namespace that the pods on screen were loaded from
+  const podsScopeRef = useRef("");
   const [loadingPods, setLoadingPods] = useState<boolean>(true);
   const [loadingContext, setLoadingContext] = useState<boolean>(false);
   const [podsLoadFailed, setPodsLoadFailed] = useState<boolean>(false);
@@ -213,12 +212,6 @@ function MainWindow() {
   const [selectedWorkload, setSelectedWorkload] = useState<{ kind: string; name: string; namespace: string } | null>(null);
   const [combinedPods, setCombinedPods] = useState<ipc.PodSummary[] | null>(null);
   const [execTarget, setExecTarget] = useState<{ pod: ipc.PodSummary; timestamp: number } | null>(null);
-
-  // Dynamic live workload counts
-  const [liveDeploymentCount, setLiveDeploymentCount] = useState<number>(0);
-  const [liveStatefulSetCount, setLiveStatefulSetCount] = useState<number>(0);
-  const [liveJobCount, setLiveJobCount] = useState<number>(0);
-  const [liveCronJobCount, setLiveCronJobCount] = useState<number>(0);
 
   // Zoom scaling state (persisted to localStorage, clamped to 0.80x - 1.30x)
   const [zoomLevel, setZoomLevel] = useState<number>(() => {
@@ -326,36 +319,6 @@ function MainWindow() {
     };
   }, [handleZoomIn, handleZoomOut, handleZoomReset]);
 
-  // Fetch live workload counts for sidebar badge counters
-  const fetchWorkloadCounts = useCallback(async () => {
-    if (!activeContext) {
-      setLiveDeploymentCount(0);
-      setLiveStatefulSetCount(0);
-      setLiveJobCount(0);
-      setLiveCronJobCount(0);
-      return;
-    }
-
-    try {
-      const [deps, stss, jobs, cronjobs] = await Promise.all([
-        kubeApi.getDeployments(activeNamespace).catch(() => []),
-        kubeApi.getStatefulSets(activeNamespace).catch(() => []),
-        kubeApi.getJobs(activeNamespace).catch(() => []),
-        kubeApi.getCronJobs(activeNamespace).catch(() => []),
-      ]);
-      setLiveDeploymentCount(Array.isArray(deps) ? deps.length : 0);
-      setLiveStatefulSetCount(Array.isArray(stss) ? stss.length : 0);
-      setLiveJobCount(Array.isArray(jobs) ? jobs.length : 0);
-      setLiveCronJobCount(Array.isArray(cronjobs) ? cronjobs.length : 0);
-    } catch (err) {
-      console.error("[APP] Error fetching workload counts:", err);
-    }
-  }, [activeContext, activeNamespace]);
-
-  useEffect(() => {
-    fetchWorkloadCounts();
-  }, [fetchWorkloadCounts]);
-
   // Handler: Change active namespace with state logging and backend IPC sync
   const handleSelectNamespace = useCallback(async (ns: string) => {
     console.debug("[STATE] Active namespace switched to:", ns);
@@ -440,6 +403,7 @@ function MainWindow() {
           setActiveContext(initialCtx);
           setActiveNamespace(initialNs);
           setPods(initialPods);
+          podsScopeRef.current = `${initialCtx}/${initialNs}`;
           // With a context set, refreshPods runs next and ends the loading state
           setLoadingPods(initialCtx !== "");
           setPodsLoadFailed(false);
@@ -538,12 +502,11 @@ function MainWindow() {
       kubeApi.subscribeToSidebarCounts((counts) => {
         console.debug("[PHASE-2] Received sidebar counts updated event:", counts);
 
-        if (typeof counts.deployments === "number") setLiveDeploymentCount(counts.deployments);
-        if (typeof counts.statefulsets === "number") setLiveStatefulSetCount(counts.statefulsets);
-        if (typeof counts.jobs === "number") setLiveJobCount(counts.jobs);
-        if (typeof counts.cronjobs === "number") setLiveCronJobCount(counts.cronjobs);
-
         setClusterConfigCounts((prev) => ({
+          deploymentCount: typeof counts.deployments === "number" ? counts.deployments : prev.deploymentCount,
+          statefulSetCount: typeof counts.statefulsets === "number" ? counts.statefulsets : prev.statefulSetCount,
+          jobCount: typeof counts.jobs === "number" ? counts.jobs : prev.jobCount,
+          cronJobCount: typeof counts.cronjobs === "number" ? counts.cronjobs : prev.cronJobCount,
           nodeCount: typeof counts.nodes === "number" ? counts.nodes : prev.nodeCount,
           serviceCount: typeof counts.services === "number" ? counts.services : prev.serviceCount,
           ingressCount: typeof counts.ingresses === "number" ? counts.ingresses : prev.ingressCount,
@@ -593,12 +556,14 @@ function MainWindow() {
   const refreshPods = useCallback(async (fromWatch = false) => {
     if (!activeContext) return;
     const seq = ++podRequestSeqRef.current;
+    const scope = `${activeContext}/${activeNamespace}`;
     setLoadingPods(true);
     try {
       const podList = await kubeApi.getPods(activeNamespace, fromWatch);
       if (seq !== podRequestSeqRef.current) return;
       const safePods = Array.isArray(podList) ? podList : [];
       setPods(safePods);
+      podsScopeRef.current = scope;
       setPodsLoadFailed(false);
       clearApiError("load pods");
 
@@ -614,7 +579,8 @@ function MainWindow() {
     } catch (err: any) {
       if (seq !== podRequestSeqRef.current) return;
       console.error("[APP] Failed to retrieve pods from cluster:", err);
-      setPods([]);
+      // Rows that are a little old are more use than none, but another namespace's rows are wrong
+      if (podsScopeRef.current !== scope) setPods([]);
       setPodsLoadFailed(true);
       reportApiError(err, "load pods", activeNamespace);
     } finally {
@@ -629,19 +595,13 @@ function MainWindow() {
     refreshPods();
   }, [activeContext, activeNamespace, refreshPods]);
 
-  // Fetch cluster and config counts (nodes, services, ingresses, configmaps, secrets)
+  // Fetch the totals in the sidebar
   const refreshClusterConfigCounts = useCallback(async () => {
     if (!activeContext) return;
     try {
       const counts = await kubeApi.getClusterConfigCounts(activeNamespace);
       if (counts) {
-        setClusterConfigCounts({
-          nodeCount: counts.nodeCount || 0,
-          serviceCount: counts.serviceCount || 0,
-          ingressCount: counts.ingressCount || 0,
-          configMapCount: counts.configMapCount || 0,
-          secretCount: counts.secretCount || 0,
-        });
+        setClusterConfigCounts(counts);
       }
     } catch (err) {
       console.warn("[APP] Failed to fetch cluster config counts:", err);
@@ -658,9 +618,6 @@ function MainWindow() {
   // Handler: Switch Context. Reports whether the context is now active.
   const handleSwitchContext = async (contextName: string): Promise<boolean> => {
     console.debug("[STATE] Active context switched to:", contextName);
-    setSelectedPod(null);
-    setSelectedWorkload(null);
-    setCombinedPods(null);
     setIsContextsLoading(true);
     setIsNamespacesLoading(true);
 
@@ -672,6 +629,9 @@ function MainWindow() {
       // flight, so no action can target a same-named resource in the new one.
       podRequestSeqRef.current++;
       setPods([]);
+      setSelectedPod(null);
+      setSelectedWorkload(null);
+      setCombinedPods(null);
       setClusterOverview(null);
       setDetailsPod(null);
       setConfirmAction(null);
@@ -706,63 +666,15 @@ function MainWindow() {
     }
   };
 
-  // Subscribe to real-time cluster state updates (via backend client-go Informers)
-  useEffect(() => {
-    if (!activeContext) return;
-
-    // Everything but the pods is only behind badges and pickers, and takes a dozen cluster-wide
-    // lists. Pods change all the time in a busy cluster, so those changes reload it only this often.
-    let lastRefresh = Date.now();
-    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-    const refreshAllButPods = () => {
-      clearTimeout(refreshTimer);
-      refreshTimer = undefined;
-      lastRefresh = Date.now();
-      refreshClusterConfigCounts();
-      fetchWorkloadCounts();
-      handleRefreshNamespaces();
-      handleRefreshContexts();
-      kubeApi.getClusterOverview().then((o) => setClusterOverview(o ?? null)).catch(() => {});
-      kubeApi.getClusterHealthInfo().then((h) => setClusterHealthInfo(h ?? null)).catch(() => {});
-    };
-
-    const unsubRefresh = kubeApi.subscribeToClusterRefresh((fromWatch) => {
-      if (typeof document !== "undefined" && document.hidden) {
-        return;
-      }
-      refreshPods(fromWatch);
-      if (!fromWatch) {
-        refreshAllButPods();
-      } else {
-        refreshTimer ??= setTimeout(
-          refreshAllButPods,
-          Math.max(0, lastRefresh + WATCH_REFRESH_INTERVAL_MS - Date.now())
-        );
-      }
-    });
-
-    const unsubResource = kubeApi.subscribeToResourceChanges((event) => {
-      if (typeof document !== "undefined" && document.hidden) {
-        return;
-      }
-      if (event.resourceType === "namespace") {
-        handleRefreshNamespaces();
-      }
-    });
-
-    return () => {
-      clearTimeout(refreshTimer);
-      unsubRefresh();
-      unsubResource();
-    };
-  }, [
-    activeContext,
-    refreshPods,
-    refreshClusterConfigCounts,
-    fetchWorkloadCounts,
-    handleRefreshNamespaces,
-    handleRefreshContexts,
-  ]);
+  // Real-time cluster state updates (via backend client-go Informers)
+  const refreshAllButPods = useCallback(() => {
+    refreshClusterConfigCounts();
+    handleRefreshNamespaces();
+    handleRefreshContexts();
+    kubeApi.getClusterOverview().then((o) => setClusterOverview(o ?? null)).catch(() => {});
+    kubeApi.getClusterHealthInfo().then((h) => setClusterHealthInfo(h ?? null)).catch(() => {});
+  }, [refreshClusterConfigCounts, handleRefreshNamespaces, handleRefreshContexts]);
+  useClusterRefresh(Boolean(activeContext), refreshPods, refreshAllButPods, handleRefreshNamespaces);
 
   // Refresh contexts (and active cluster namespaces) when app window regains focus (throttled to 10s)
   useEffect(() => {
@@ -945,10 +857,10 @@ function MainWindow() {
           onSelectResource={setActiveResource}
           counts={{
             pods: pods.length,
-            deployments: liveDeploymentCount,
-            statefulsets: liveStatefulSetCount,
-            jobs: liveJobCount,
-            cronjobs: liveCronJobCount,
+            deployments: clusterConfigCounts.deploymentCount,
+            statefulsets: clusterConfigCounts.statefulSetCount,
+            jobs: clusterConfigCounts.jobCount,
+            cronjobs: clusterConfigCounts.cronJobCount,
             nodes: clusterConfigCounts.nodeCount,
             services: clusterConfigCounts.serviceCount + clusterConfigCounts.ingressCount,
             configmaps: clusterConfigCounts.configMapCount + clusterConfigCounts.secretCount,
@@ -1155,7 +1067,12 @@ function MainWindow() {
 
       {/* Pod File Transfer Modal (kubectl cp upload / download) */}
       {fileTransferTarget && (
-        <PodFileTransferModal target={fileTransferTarget} onClose={() => setFileTransferTarget(null)} onToast={showToast} />
+        <PodFileTransferModal
+          contextName={activeContext}
+          target={fileTransferTarget}
+          onClose={() => setFileTransferTarget(null)}
+          onToast={showToast}
+        />
       )}
 
       {/* Pod / Container Details Inspect Modal */}

@@ -40,6 +40,10 @@ jobs:
       - name: Run Go tests
         run: go test ./...
 
+      # The same command as `lint:be` in Taskfile.yml
+      - name: Lint
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
+
   frontend:
     name: Frontend tests
     runs-on: ubuntu-latest
@@ -66,3 +70,6 @@ jobs:
 
       - name: Run frontend tests
         run: npm test
+
+      - name: Lint
+        run: npm run lint

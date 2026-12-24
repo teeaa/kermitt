@@ -40,7 +40,7 @@ func TestKubeBridge_ClusterConfig_NilClientManager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected nil error for nil client manager, got %v", err)
 	}
-	if counts.NodeCount != 0 || counts.ServiceCount != 0 || counts.IngressCount != 0 || counts.ConfigMapCount != 0 || counts.SecretCount != 0 {
+	if counts != (ClusterConfigCounts{}) {
 		t.Errorf("expected all 0 counts, got %+v", counts)
 	}
 
@@ -130,6 +130,9 @@ func TestPodErrors_KeepTheirCause(t *testing.T) {
 
 func TestGetClusterConfigCounts_PerNamespaceAndLive(t *testing.T) {
 	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("limit") != "1" {
+			t.Errorf("%s downloads the whole list", r.URL.Path)
+		}
 		remaining := "" // "shop" has one item of everything
 		if !strings.Contains(r.URL.Path, "/namespaces/shop/") {
 			remaining = `"remainingItemCount":4` // everywhere else has five
@@ -139,12 +142,59 @@ func TestGetClusterConfigCounts_PerNamespaceAndLive(t *testing.T) {
 	b := newBridgeFor(t, apiContext{"a", api})
 
 	for ns, want := range map[string]ClusterConfigCounts{
-		"all":  {NodeCount: 5, ServiceCount: 5, IngressCount: 5, ConfigMapCount: 5, SecretCount: 5},
-		"shop": {NodeCount: 5, ServiceCount: 1, IngressCount: 1, ConfigMapCount: 1, SecretCount: 1},
+		"all":  {5, 5, 5, 5, 5, 5, 5, 5, 5},
+		"shop": {1, 1, 1, 1, 5, 1, 1, 1, 1}, // nodes belong to no namespace
 	} {
 		if got, err := b.GetClusterConfigCounts(ns); err != nil || got != want {
 			t.Errorf("%s: got %+v, %v; want %+v", ns, got, err, want)
 		}
+	}
+}
+
+func TestConfigLists_LeaveTheValuesOnTheServer(t *testing.T) {
+	created := time.Now().Add(-49 * time.Hour).UTC().Format(time.RFC3339)
+	meta := `"metadata":{"name":"db","namespace":"shop","creationTimestamp":"` + created + `"}`
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept"), "as=Table") {
+			t.Errorf("%s asks for the values too", r.URL.Path)
+		}
+		switch r.URL.Path {
+		case "/api/v1/secrets":
+			io.WriteString(w, `{"kind":"Table","apiVersion":"meta.k8s.io/v1",
+"columnDefinitions":[{"name":"Name"},{"name":"Type"},{"name":"Data"},{"name":"Age"}],
+"rows":[{"cells":["db","Opaque",3,"2d"],"object":{"kind":"PartialObjectMetadata",`+meta+`}}]}`)
+		case "/api/v1/namespaces/shop/configmaps":
+			io.WriteString(w, `{"kind":"Table","apiVersion":"meta.k8s.io/v1",
+"columnDefinitions":[{"name":"Name"},{"name":"Data"},{"name":"Age"}],
+"rows":[{"cells":["db",2,"2d"],"object":{"kind":"PartialObjectMetadata",`+meta+`}}]}`)
+		case "/api/v1/namespaces/empty/secrets":
+			io.WriteString(w, `{"kind":"Table","apiVersion":"meta.k8s.io/v1","columnDefinitions":[{"name":"Data"}],"rows":[]}`)
+		case "/api/v1/namespaces/secret/secrets":
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"not yours"}`)
+		default: // something in between that ignores the Accept header
+			io.WriteString(w, `{"kind":"SecretList","apiVersion":"v1","items":[{`+meta+`}]}`)
+		}
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+
+	secrets, err := b.GetSecrets("all")
+	if want := (SecretSummary{Name: "db", Namespace: "shop", Type: "Opaque", KeysCount: 3, Age: "2d"}); err != nil || len(secrets) != 1 || secrets[0] != want {
+		t.Errorf("got %+v, %v; want %+v", secrets, err, want)
+	}
+	configMaps, err := b.GetConfigMaps("shop")
+	if want := (ConfigMapSummary{Name: "db", Namespace: "shop", KeysCount: 2, Age: "2d"}); err != nil || len(configMaps) != 1 || configMaps[0] != want {
+		t.Errorf("got %+v, %v; want %+v", configMaps, err, want)
+	}
+	if empty, err := b.GetSecrets("empty"); err != nil || empty == nil || len(empty) != 0 {
+		t.Errorf("expected an empty list, got %v, %v", empty, err)
+	}
+	_, err = b.GetSecrets("secret")
+	if appErr, ok := errors.AsType[*AppError](err); !ok || appErr.Code != ErrCodeForbidden || !strings.Contains(appErr.Details, "not yours") {
+		t.Errorf("expected FORBIDDEN with the server's reason, got %v", err)
+	}
+	if _, err := b.GetSecrets("odd"); err == nil {
+		t.Error("an answer that is not a table must not look like an empty list")
 	}
 }
 

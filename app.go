@@ -119,13 +119,14 @@ type LogWindowStream struct {
 }
 
 // logWindowURL returns the address of a log window. DedicatedLogWindow.tsx reads its parameters.
-func logWindowURL(title string, streams []LogWindowStream, previous bool) (string, error) {
+func logWindowURL(contextName, title string, streams []LogWindowStream, previous bool) (string, error) {
 	encoded, err := json.Marshal(streams)
 	if err != nil {
 		return "", err
 	}
 	q := url.Values{}
 	q.Set("window", "log")
+	q.Set("context", contextName)
 	q.Set("title", title)
 	q.Set("streams", string(encoded))
 	q.Set("previous", strconv.FormatBool(previous))
@@ -136,6 +137,7 @@ func logWindowURL(title string, streams []LogWindowStream, previous bool) (strin
 // ones, or those of the previous run.
 // Because log streaming is handled by Wails v3 event bus and client-go background streams,
 // it continues updating independently even when active context or namespace changes in the main window.
+// The window belongs to the context that is active now, and starts no streams while another one is.
 func (a *App) OpenLogWindow(title string, streams []LogWindowStream, previous bool) error {
 	if len(streams) == 0 {
 		return fmt.Errorf("no log streams to show")
@@ -148,7 +150,11 @@ func (a *App) OpenLogWindow(title string, streams []LogWindowStream, previous bo
 	seq := a.logWindowSeq.Add(1)
 	windowName := fmt.Sprintf("log-%d-%s", seq, streams[0].PodName)
 
-	targetURL, err := logWindowURL(title, streams, previous)
+	contextName := ""
+	if a.clientManager != nil {
+		contextName = a.clientManager.GetCurrentContext()
+	}
+	targetURL, err := logWindowURL(contextName, title, streams, previous)
 	if err != nil {
 		return err
 	}

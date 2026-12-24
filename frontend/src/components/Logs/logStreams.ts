@@ -20,7 +20,11 @@ export interface LogSource {
 /** Starts the backend stream of one container. The stream can end before the promise resolves. */
 export function startLogStream(
   { namespace, podName, containerName, color }: LogSource,
-  { previous = false, timeRange = "default" as LogTimeRange },
+  {
+    contextName,
+    previous = false,
+    timeRange = "default",
+  }: { contextName: string; previous?: boolean; timeRange?: LogTimeRange },
   on: {
     line: (line: ProcessedLogLine) => void;
     end: (reason: string, streamId?: string) => void;
@@ -30,6 +34,7 @@ export function startLogStream(
   const range = getTimeRangeOption(timeRange);
   return kubeApi.startAndSubscribeLogStream(
     new ipc.LogStreamRequest({
+      contextName,
       namespace,
       podName,
       containerName,

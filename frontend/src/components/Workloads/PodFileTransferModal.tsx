@@ -14,6 +14,7 @@ export interface PodFileTransferTarget {
 }
 
 interface PodFileTransferModalProps {
+  contextName: string;
   target: PodFileTransferTarget;
   onClose: () => void;
   onToast?: (msg: string) => void;
@@ -26,6 +27,8 @@ interface TransferRecord {
   localPath: string;
   bytes: number;
   filesCount: number;
+  /** Such as "2 links skipped", empty when everything was copied */
+  skipped: string;
 }
 
 function formatBytes(bytes: number): string {
@@ -39,6 +42,7 @@ function formatBytes(bytes: number): string {
 const QUICK_REMOTE_DIRS = ["/tmp", "/var/log", "/app", "/etc", "/"];
 
 export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
+  contextName,
   target,
   onClose,
   onToast,
@@ -86,6 +90,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
       setBrowseError(null);
       try {
         const entries = await kubeApi.listPodFiles(
+          contextName,
           target.namespace,
           target.podName,
           selectedContainer,
@@ -100,7 +105,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
         setBrowseLoading(false);
       }
     },
-    [target, selectedContainer]
+    [contextName, target, selectedContainer]
   );
 
   const handleToggleBrowser = () => {
@@ -169,6 +174,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
       const result =
         direction === "upload"
           ? await kubeApi.copyFileToPod({
+              contextName,
               namespace: target.namespace,
               podName: target.podName,
               containerName: selectedContainer,
@@ -176,6 +182,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
               remotePath: cleanRemote,
             })
           : await kubeApi.copyFileFromPod({
+              contextName,
               namespace: target.namespace,
               podName: target.podName,
               containerName: selectedContainer,
@@ -190,6 +197,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
         localPath: result.localPath || cleanLocal,
         bytes: result.bytesTransferred || 0,
         filesCount: result.filesCount,
+        skipped: result.skippedLinks ? `${result.skippedLinks} link${result.skippedLinks === 1 ? "" : "s"} skipped` : "",
       };
       setRecentTransfers((prev) => [rec, ...prev].slice(0, 6));
 
@@ -197,7 +205,7 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
       onToast?.(
         `${actionLabel} ${rec.filesCount} file${rec.filesCount === 1 ? "" : "s"} (${formatBytes(
           rec.bytes
-        )}) ${direction === "upload" ? "to" : "from"} ${target.podName}`
+        )}) ${direction === "upload" ? "to" : "from"} ${target.podName}${rec.skipped && `, ${rec.skipped}`}`
       );
       if (browserOpen && direction === "upload") {
         loadDirectory(browseDir);
@@ -417,7 +425,10 @@ export const PodFileTransferModal: React.FC<PodFileTransferModalProps> = ({
                     <span className="text-slate-400"> to </span>
                     <span className="font-mono">{rec.direction === "upload" ? rec.remotePath : rec.localPath}</span>
                   </span>
-                  <span className="text-slate-400 tabular-nums whitespace-nowrap">{formatBytes(rec.bytes)}</span>
+                  <span className="text-slate-400 tabular-nums whitespace-nowrap">
+                    {formatBytes(rec.bytes)}
+                    {rec.skipped && `, ${rec.skipped}`}
+                  </span>
                 </li>
               ))}
             </ul>

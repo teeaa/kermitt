@@ -105,7 +105,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   workload,
   combinedPods,
   allPods,
-  activeContext,
+  activeContext = "",
   onClose,
   isPinned = false,
   onTogglePin,
@@ -361,7 +361,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         let outcome: Pick<LogStreamTarget, "status" | "errorMessage"> = { status: "live" };
         const { streamId, unsubscribe } = await startLogStream(
           { namespace, podName, containerName, color },
-          { previous, timeRange },
+          { contextName: activeContext, previous, timeRange },
           {
             line: (line) => {
               if (!isStale()) appendLogLine(tabId, line);
@@ -469,7 +469,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
         return false;
       }
     },
-    [appendLogLine, joinTabSession]
+    [activeContext, appendLogLine, joinTabSession]
   );
 
   // Containers to choose from in a pod or shell tab
@@ -1381,6 +1381,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
             }`}
           >
             <ExecDrawerTab
+              contextName={activeContext}
               namespace={t.namespace}
               podName={t.targetName}
               containerName={t.containerName}

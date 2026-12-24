@@ -89,9 +89,10 @@ it("opens a closed combined tab again", async () => {
 
 it("says how many of the pods are followed", () => {
   const many = Array.from({ length: 30 }, (_, i) => pod(`web-${i}`));
-  render(<LogDrawer pod={null} combinedPods={many} onClose={() => {}} />);
+  render(<LogDrawer pod={null} combinedPods={many} activeContext="staging" onClose={() => {}} />);
   expect(screen.getByTitle("Combined (25 of 30 pods)")).toBeTruthy();
   expect(kubeApi.startAndSubscribeLogStream).toHaveBeenCalledTimes(25);
+  expect(vi.mocked(kubeApi.startAndSubscribeLogStream).mock.calls[0][0].contextName).toBe("staging");
 });
 
 it("hands every stream to the new window", async () => {

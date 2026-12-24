@@ -12,10 +12,12 @@ export interface EnvironmentInfo {
 const words = (alternatives: string) => new RegExp(`(?:^|[^a-z])(?:${alternatives})(?![a-z])`);
 
 const PROD_REGEX = words("prod|production|live|main|prd");
+const NOT_PROD = "(?:non|pre)[-_. ]?(?:prod|production|prd|live)"; // "non" alone is not enough: "prod-non-pci"
 const NON_PROD_QUALIFIERS = words(
-  "test|testing|qa|dev|development|staging|stage|local|localhost|mock|sandbox|demo"
+  `test|testing|qa|uat|dev|development|staging|stage|local|localhost|mock|sandbox|demo|${NOT_PROD}`
 );
-const STAGING_REGEX = words("staging|stage|qa");
+const STAGING_REGEX = words("staging|stage|qa|uat|pre|preprod|preproduction");
+const NOT_PROD_REGEX = words(NOT_PROD);
 const LOCAL_REGEX = words("local|localhost|kind|minikube|k3d|docker-desktop");
 const DEV_REGEX = words("dev|development|test|testing");
 const LIVE_REGEX = words("live");
@@ -58,7 +60,10 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
   }
 
   // Check non-production tiers
-  if (STAGING_REGEX.test(cleanName)) {
+  const isLocal = LOCAL_REGEX.test(cleanName);
+  const isDev = DEV_REGEX.test(cleanName);
+  // "nonprod" only says what it is not, so in "nonprod-dev" the other word decides
+  if (STAGING_REGEX.test(cleanName) || (NOT_PROD_REGEX.test(cleanName) && !isLocal && !isDev)) {
     const isQa = QA_REGEX.test(cleanName);
     return {
       isProd: false,
@@ -68,7 +73,7 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
     };
   }
 
-  if (LOCAL_REGEX.test(cleanName)) {
+  if (isLocal) {
     return {
       isProd: false,
       envType: "local",
@@ -77,7 +82,7 @@ export function classifyEnvironment(contextName: string): EnvironmentInfo {
     };
   }
 
-  if (DEV_REGEX.test(cleanName)) {
+  if (isDev) {
     return {
       isProd: false,
       envType: "dev",

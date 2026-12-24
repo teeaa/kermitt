@@ -33,6 +33,7 @@ export function GetAppVersion(): $CancellablePromise<string> {
  * ones, or those of the previous run.
  * Because log streaming is handled by Wails v3 event bus and client-go background streams,
  * it continues updating independently even when active context or namespace changes in the main window.
+ * The window belongs to the context that is active now, and starts no streams while another one is.
  */
 export function OpenLogWindow(title: string, streams: $models.LogWindowStream[] | null, previous: boolean): $CancellablePromise<void> {
     return $Call.ByID(3937883445, title, streams, previous);

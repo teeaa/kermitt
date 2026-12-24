@@ -20,7 +20,8 @@ export function isCompletedPod(pod: ipc.PodSummary): boolean {
   return s === "completed" || s === "succeeded";
 }
 
-// A pod's status is whatever reason Kubernetes gives, so the healthy ones are listed, not the bad ones
+// A pod's status is whatever reason Kubernetes gives, so the healthy ones are listed, not the bad ones.
+// GetClusterOverview in bridge.go counts the failing pods of the top bar by the same list.
 const HEALTHY_STATUS = /^(Init:)?(Running|Pending|ContainerCreating|PodInitializing|Terminating)$/;
 
 function hasIssue(pod: ipc.PodSummary): boolean {
@@ -490,7 +491,7 @@ export const PodTable: React.FC<PodTableProps> = ({
       return (
         <EmptyList
           what="pods"
-          failed={loadFailed}
+          failed={loadFailed && pods.length === 0}
           search={searchTerm}
           onClearSearch={() => onSearchTermChange("")}
           onRetry={onRefresh}

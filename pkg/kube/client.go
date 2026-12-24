@@ -364,15 +364,26 @@ func (cm *ClientManager) GetClientset() (*kubernetes.Clientset, error) {
 // longer the active context. Mutations use it so they cannot reach a cluster the user has left or
 // not yet seen.
 func (cm *ClientManager) GetClientsetForContext(contextName string) (*kubernetes.Clientset, error) {
+	clientset, _, err := cm.clientsetsForContext(contextName)
+	return clientset, err
+}
+
+// GetStreamingClientsetForContext is GetClientsetForContext for long-lived connections.
+func (cm *ClientManager) GetStreamingClientsetForContext(contextName string) (*kubernetes.Clientset, error) {
+	_, streaming, err := cm.clientsetsForContext(contextName)
+	return streaming, err
+}
+
+func (cm *ClientManager) clientsetsForContext(contextName string) (clientset, streaming *kubernetes.Clientset, err error) {
 	if _, err := cm.GetClientset(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cm.mu.RLock()
 	defer cm.mu.RUnlock()
 	if cm.currentContext != contextName {
-		return nil, fmt.Errorf("%w: expected %q, active is %q", ErrContextChanged, contextName, cm.currentContext)
+		return nil, nil, fmt.Errorf("%w: expected %q, active is %q", ErrContextChanged, contextName, cm.currentContext)
 	}
-	return cm.clientset, nil
+	return cm.clientset, cm.streamingClientset, nil
 }
 
 // GetStreamingClientset returns a kubernetes.Clientset configured with Timeout: 0,
@@ -406,10 +417,14 @@ func (cm *ClientManager) GetStreamingClientset() (*kubernetes.Clientset, error) 
 // GetRestConfig returns a rest.Config for connections that don't go through the clientsets: shells and
 // file copy. Those build their own TLS setup from it, so a client certificate that the login plugin
 // issued must be in the config itself. This can wait for the login, for as long as ctx allows.
-func (cm *ClientManager) GetRestConfig(ctx context.Context) (*rest.Config, error) {
+// It returns ErrContextChanged when contextName is no longer the active context.
+func (cm *ClientManager) GetRestConfig(ctx context.Context, contextName string) (*rest.Config, error) {
 	cm.mu.RLock()
-	config, execAuth := cm.restConfig, cm.execAuth
+	config, execAuth, active := cm.restConfig, cm.execAuth, cm.currentContext
 	cm.mu.RUnlock()
+	if active != contextName {
+		return nil, fmt.Errorf("%w: expected %q, active is %q", ErrContextChanged, contextName, active)
+	}
 	if config == nil {
 		return nil, fmt.Errorf("no active rest.Config available")
 	}

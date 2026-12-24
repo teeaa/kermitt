@@ -31,45 +31,26 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # main.go embeds frontend/dist, which is gitignored; the package won't compile without a file in it.
-      - name: Create placeholder frontend assets
-        run: |
-          mkdir -p frontend/dist
-          touch frontend/dist/index.html
-
       - name: Run Go tests
-        run: go test ./...
+        run: go test $(go list ./... | grep -v /pkg/ui)
 
-      # The same command as `lint:be` in Taskfile.yml
+      # The same command as `lint` in Taskfile.yml
       - name: Lint
         run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
 
   frontend:
     name: Frontend tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: frontend
+    # As above: the interface's tests build Wails too
+    runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          go-version-file: go.mod
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Type check and build
-        run: npm run build
-
-      - name: Run frontend tests
-        run: npm test
-
-      - name: Lint
-        run: npm run lint
+      - name: Run interface tests
+        run: go test ./pkg/ui

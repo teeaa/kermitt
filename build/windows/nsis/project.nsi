@@ -87,8 +87,6 @@ FunctionEnd
 Section
     !insertmacro wails.setShellContext
 
-    !insertmacro wails.webview2runtime
-
     SetOutPath $INSTDIR
     
     !insertmacro wails.files

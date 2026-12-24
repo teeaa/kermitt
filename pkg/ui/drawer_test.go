@@ -1,0 +1,282 @@
+package ui
+
+import (
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/teeaa/kermitt/pkg/ipc"
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+)
+
+func press(t *testing.T, w *win, key fluidui.Key, mods fluidui.Modifiers) {
+	t.Helper()
+	if err := w.ui.KeyDownWithModifiers(key, mods); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDrawerShowsSearchesAndEndsAPodLog(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	pod := fakePods()[0]
+	m.drawer.openPod(pod, false)
+	pane := m.drawer.active.pane
+	m.until(t, "the lines on screen", func() bool {
+		return len(pane.text.rows) == len(fakeLines) && pane.text.bounds.H > 100 && !pane.any(streamConnecting)
+	})
+	if !b.has("logs acme-prod default/" + pod.Name + " app") {
+		t.Errorf("calls: %q", b.calls)
+	}
+	m.drawer.openPod(pod, false)
+	if len(m.drawer.tabs) != 1 {
+		t.Errorf("a pod that is open got %d tabs", len(m.drawer.tabs))
+	}
+
+	if !m.drawer.search() {
+		t.Fatal("the search field did not open")
+	}
+	m.until(t, "the search field", func() bool { return m.ui.Focused() == logSearchID })
+	pane.text.search("10.")
+	if got := pane.text.status(); got != "1 of 2" {
+		t.Errorf("search says %q", got)
+	}
+
+	pane.setRules(logRules{filters: []filterRule{{Type: "exclude", Pattern: "healthz", Active: true}}})
+	if len(pane.visible) != len(fakeLines)-1 {
+		t.Errorf("%d lines pass the filter", len(pane.visible))
+	}
+
+	// Formatted JSON takes more lines, and copying gives what is on screen
+	pane.text.toggleJSON(1)
+	if row := pane.text.rows[1]; row.lines != 9 || pane.text.rows[2].first != 10 {
+		t.Errorf("the JSON takes %d lines and the next row starts at %d", row.lines, pane.text.rows[2].first)
+	}
+	pane.text.from, pane.text.to = logPos{0, 9}, logPos{1, 1}
+	if got := pane.text.selected(); got != "server on :8080\n{" {
+		t.Errorf("selected %q", got)
+	}
+
+	b.emit(ipc.EventResourceChanged, ipc.ResourceChangeEvent{ResourceType: "pod", Action: "delete", Name: pod.Name, Namespace: "default", Context: "another"})
+	b.emit(ipc.EventResourceChanged, ipc.ResourceChangeEvent{ResourceType: "pod", Action: "delete", Name: pod.Name, Namespace: "default", Context: "acme-prod"})
+	m.until(t, "the pod to end", pane.terminated)
+	last := pane.visible[len(pane.visible)-1]
+	if !last.banner || !strings.Contains(last.text, "terminated") || pane.text.following {
+		t.Errorf("last line %+v, following %v", last, pane.text.following)
+	}
+	m.drawer.close()
+	if m.drawer.active != nil {
+		t.Error("the drawer is still open")
+	}
+}
+
+func TestScrollingUpLeavesTheNewestLine(t *testing.T) {
+	text := newLogText(newWin(fakeApp(t, &fakeBridge{})))
+	var lines []*logLine
+	for range 200 {
+		lines = append(lines, &logLine{text: "a line", cells: 6})
+	}
+	text.setLines(lines)
+	size := fluidui.ElementSize{Width: 800, Height: 300}
+	text.Layout(size)
+	wheel := func(by float64) {
+		text.HandleEvent(fluidui.CustomElementContext{}, fluidui.CustomElementEvent{Kind: fluidui.CustomWheel, DeltaY: by})
+		text.Layout(size) // as every new line does
+	}
+	for range 5 {
+		wheel(-3)
+	}
+	if got := text.y.limit() - text.y.offset; text.following || got != 15 {
+		t.Errorf("following %v, %v above the end", text.following, got)
+	}
+	wheel(3)
+	if !text.following || text.y.offset != text.y.limit() {
+		t.Error("scrolling back down does not follow again")
+	}
+	start, _ := text.y.thumb()
+	text.press(size.Width-2, start+5, false)
+	text.move(size.Width-2, start+4)
+	text.Layout(size)
+	if text.following || text.y.offset == text.y.limit() {
+		t.Error("the scrollbar slipped back to the end")
+	}
+}
+
+func TestDrawerFollowsAllPodsOfAWorkload(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openWorkload("Deployment", "api", "default")
+	pane := m.drawer.active.pane
+	m.until(t, "the lines of three pods", func() bool { return len(pane.visible) == 3*len(fakeLines) })
+	if pane.title != "api (3 pods)" {
+		t.Errorf("title %q", pane.title)
+	}
+	pane.hidden[pane.streams[0].podKey()] = true
+	pane.refilter()
+	if len(pane.visible) != 2*len(fakeLines) {
+		t.Errorf("%d lines with a pod hidden", len(pane.visible))
+	}
+	pane.remove(pane.streams[0])
+	if pane.title != "Combined (2 pods)" {
+		t.Errorf("title after removing a pod %q", pane.title)
+	}
+}
+
+func TestDrawerRunsAShell(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openShell(fakePods()[0])
+	s := m.drawer.active.shell
+	m.until(t, "the session", func() bool { return s.session == "s1" })
+	if s.columns < 100 {
+		t.Errorf("the terminal has %d columns in a wide window", s.columns)
+	}
+	m.until(t, "the focus", func() bool { return strings.HasPrefix(m.ui.Focused(), terminalID) })
+	m.ui.TextInput("ls")
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	m.until(t, "the input to arrive", func() bool { return b.has("write s1 ls") && b.has("write s1 \r") })
+	m.redraw("sidebar") // which leaves its room to the terminal for a moment
+	m.until(t, "the redraw", func() bool { return len(m.dirty) == 0 })
+	frames := 0
+	m.until(t, "a few frames", func() bool { frames++; return frames > 4 })
+	if b.has("resize s1") {
+		t.Error("a redraw of the sidebar gave the shell another size")
+	}
+	press(t, m.win, "k", fluidui.Modifiers{})
+	if m.pods.focus != -1 {
+		t.Error("a key for the shell moved in the table")
+	}
+	b.emit(ipc.EventExecExitPrefix+"s1", ipc.ExecExitPayload{SessionID: "s1", ExitCode: 127})
+	m.until(t, "the end", func() bool { return s.left })
+	if !strings.Contains(s.problem, "no shell") {
+		t.Errorf("problem %q", s.problem)
+	}
+	press(t, m.win, fluidui.KeyF6, fluidui.Modifiers{Shift: true})
+	m.until(t, "the focus on the tab", func() bool { return m.ui.Focused() == tabsFocusID })
+	m.switchContext("acme-staging", nil)
+	m.until(t, "the drawer to close", func() bool { return m.drawer.active == nil && m.context == "acme-staging" })
+}
+
+func TestLogWindowOutlivesAContextSwitch(t *testing.T) {
+	b := &fakeBridge{}
+	w := newWin(fakeApp(t, b))
+	p := w.logWindow(LogTarget{Title: "api", Context: "acme-prod", Streams: []LogStream{{"default", "api-1", "app"}, {"default", "api-2", "app"}}})
+	if err := w.mount(p.element()); err != nil {
+		t.Fatal(err)
+	}
+	w.until(t, "the lines", func() bool { return len(p.visible) == 2*len(fakeLines) && !p.any(streamConnecting) })
+	b.emit(ipc.EventContextChanged, ipc.KubeContext{Name: "acme-staging"})
+	if !p.away() || !p.any(streamLive) {
+		t.Error("the streams must go on, but not be started again")
+	}
+	w.view.Close()
+	w.until(t, "the streams to stop", func() bool { return b.has("stop log-api-1-app") && b.has("stop log-api-2-app") })
+}
+
+func TestFieldsOfferWhatWasEnteredBefore(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.prefs.remember("log-search", "timeout")
+	m.prefs.remember("log-search", "error")
+	m.drawer.openPod(m.pods.all[0], false)
+	m.drawer.search()
+	m.until(t, "the search field", func() bool { return m.ui.Focused() == logSearchID })
+	query := m.drawer.active.pane.query
+	settle := func() {
+		t.Helper()
+		frames := 0
+		m.until(t, "a few frames", func() bool { frames++; return frames > 4 })
+	}
+
+	press(t, m.win, fluidui.KeyUp, fluidui.Modifiers{}) // the last one
+	settle()
+	if !m.isOpen(suggestionsID) || m.ui.Focused() != logSearchID {
+		t.Fatalf("suggestions open: %v, focus on %q", m.isOpen(suggestionsID), m.ui.Focused())
+	}
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	settle()
+	if query.Get() != "timeout" || m.isOpen(suggestionsID) {
+		t.Errorf("picked %q, suggestions open: %v", query.Get(), m.isOpen(suggestionsID))
+	}
+
+	m.setField(logSearchID, query, "")
+	press(t, m.win, fluidui.KeyDown, fluidui.Modifiers{})
+	settle()
+	press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+	settle()
+	if m.isOpen(suggestionsID) || m.ui.Focused() != logSearchID {
+		t.Errorf("Escape left suggestions open: %v, focus on %q", m.isOpen(suggestionsID), m.ui.Focused())
+	}
+
+	press(t, m.win, fluidui.KeyDown, fluidui.Modifiers{})
+	settle()
+	list, _ := m.ui.Bounds(suggestionsID + bodySuffix)
+	x, y := list.X+20, list.Y+5+2.5*suggestionH // the second one
+	m.ui.PointerDown(x, y)
+	settle()
+	m.ui.PointerUp(x, y)
+	settle()
+	if query.Get() == "" || m.isOpen(suggestionsID) || m.ui.Focused() != logSearchID {
+		t.Errorf("a click picked %q, suggestions open: %v, focus on %q", query.Get(), m.isOpen(suggestionsID), m.ui.Focused())
+	}
+
+	m.setField(logSearchID, query, "refused")
+	m.ui.Blur()
+	settle()
+	if got := m.prefs.history("log-search"); got[0] != "refused" {
+		t.Errorf("leaving the field remembered %q", got)
+	}
+}
+
+func TestEscapeInADialogStepsBackFirst(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.prefs.remember("log-filter-pattern", "healthz")
+	m.prefs.remember("log-jump-timestamp", "-5m")
+	m.drawer.openPod(m.pods.all[0], false)
+	pane := m.drawer.active.pane
+	m.until(t, "the log", func() bool { return len(pane.text.rows) > 0 && !pane.any(streamConnecting) })
+	settle := func() {
+		t.Helper()
+		frames := 0
+		m.until(t, "a few frames", func() bool { frames++; return frames > 4 })
+	}
+	m.prefs.remember("cp-remote-path", "/tmp/dump")
+	for _, c := range []struct {
+		dialog, field string
+		open          func()
+	}{
+		{filtersID, "filter-pattern", pane.openFilters},
+		{timeMenuID, "log-jump", pane.openTime},
+		{filesID, "files-remote-path", func() { m.openFiles("default", "api", "app", []string{"app"}) }},
+	} {
+		dialog, field := c.dialog, c.field
+		c.open()
+		settle()
+		_ = m.ui.Focus(field)
+		size, _ := m.ui.Bounds(dialog)
+		press(t, m.win, fluidui.KeyDown, fluidui.Modifiers{})
+		settle()
+		at, _ := m.ui.Bounds(field)
+		list, ok := m.ui.Bounds(suggestionsID + bodySuffix)
+		near := func(a, b float64) bool { return math.Abs(a-b) < 8 }
+		if !ok || !near(list.X, at.X) || !near(list.Y, at.Y+at.H) && !near(list.Y+list.H, at.Y) {
+			t.Errorf("%s: the suggestions are at %+v and the field at %+v", dialog, list, at)
+		}
+		if now, _ := m.ui.Bounds(dialog); now != size {
+			t.Errorf("%s: suggestions changed it from %+v to %+v", dialog, size, now)
+		}
+		press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+		settle()
+		if m.isOpen(suggestionsID) || !m.isOpen(dialog) || m.ui.Focused() != field {
+			t.Errorf("%s: open %v, suggestions %v, focus on %q", dialog, m.isOpen(dialog), m.isOpen(suggestionsID), m.ui.Focused())
+		}
+		press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+		settle()
+		if m.isOpen(dialog) {
+			t.Errorf("%s is still open", dialog)
+		}
+	}
+}

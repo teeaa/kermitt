@@ -1,0 +1,269 @@
+package ui
+
+import (
+	"fmt"
+	"image/color"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
+)
+
+const settingsID = "settings"
+
+type settingsDialog struct {
+	m      *mainWindow
+	tab    string
+	tested bool
+}
+
+func (m *mainWindow) openSettings() {
+	if m.isOpen(settingsID) {
+		return
+	}
+	d := &settingsDialog{m: m, tab: "appearance"}
+	m.open(dialog{id: settingsID, title: "Settings", width: 600, height: max(420, m.ui.Viewport.H*.8)},
+		m.region("settings-tabs", func() fluidui.Element {
+			return row(m.segmented("Settings", []choice{{value: "appearance", label: "Appearance"}, {value: "tools", label: "Quick tools"}, {value: "alerts", label: "Alerts"}}, d.tab, func(tab string) {
+				d.tab = tab
+				m.redraw("settings-tabs", "settings-body")
+			}))
+		}),
+		m.region("settings-body", d.body).Grow(1).MinHeight(fluidui.Px(0)))
+}
+
+func (d *settingsDialog) redraw() { d.m.redraw("settings-body") }
+
+func (d *settingsDialog) body() fluidui.Element {
+	var sections []fluidui.Element
+	switch d.tab {
+	case "appearance":
+		sections = d.appearance()
+	case "tools":
+		sections = d.tools()
+	default:
+		sections = d.alerts()
+	}
+	return d.m.scroll("settings-scroll-"+d.tab, stack(sections...).Gap(28).Padding(2, 12, 2, 2).Fluid()).Fill()
+}
+
+func (d *settingsDialog) section(title string, action fluidui.Element, children ...fluidui.Element) fluidui.Element {
+	heading := row(text(title, 14, d.m.pal.text).Weight(600), spacer(), action).Height(fluidui.Px(smallH))
+	return stack(append([]fluidui.Element{heading}, children...)...).Gap(10)
+}
+
+// setting is a label with its control on the right.
+func (d *settingsDialog) setting(label string, control fluidui.Element) fluidui.Element {
+	return row(text(label, textBody, d.m.pal.text), spacer(), control).Gap(16).MinHeight(fluidui.Px(controlH))
+}
+
+func (d *settingsDialog) small(label string, do func()) fluidui.Element {
+	return button(label, fluidui.Ghost, noIcon, do).Height(fluidui.Px(smallH))
+}
+
+// ---- Appearance ----
+
+func (d *settingsDialog) appearance() []fluidui.Element {
+	m, p, prefs := d.m, d.m.pal, d.m.prefs
+	mode := prefs.themeMode()
+	var presets []fluidui.Element
+	for _, t := range themePresets {
+		c := presetPalette(t.id)
+		var swatches []fluidui.Element
+		for _, ink := range []color.NRGBA{c.app, c.surface, c.accent} {
+			swatches = append(swatches, row().Width(fluidui.Px(16)).Height(fluidui.Px(16)).Background(fluidui.Solid(ink)))
+		}
+		mark := row().Width(fluidui.Px(16))
+		if prefs.themePreset() == t.id {
+			mark = icon(lucide.Check, 16, p.accent)
+		}
+		presets = append(presets, m.pressable(
+			row(mark, row(swatches...).Border(1, fluidui.Solid(p.strong)), text(t.name, textBody, p.text)).Gap(10).Padding(0, 8).Radius(6).Width(fluidui.Px(262)).Height(fluidui.Px(controlH)),
+			t.name, prefs.themePreset() == t.id, func() { prefs.set(themePresetKey, t.id) }))
+	}
+	colours := "Dark colours"
+	if mode == "light" {
+		colours += " (not used in light mode)"
+	}
+
+	var fonts []fluidui.SelectOption
+	for _, f := range logFonts {
+		if f.available() {
+			fonts = append(fonts, fluidui.SelectOption{Value: f.id, Label: f.name})
+		}
+	}
+	size := prefs.logFontSize()
+	resize := func(by float64) func() {
+		return func() {
+			prefs.setNumber(logFontSizeKey, size+by)
+			d.redraw()
+		}
+	}
+	density := "comfortable"
+	if prefs.compact() {
+		density = "compact"
+	}
+	draw := prefs.logFont().sampler(size*prefs.zoom(), m.scale())
+	example := stack().Padding(12).Radius(8).Background(fluidui.Solid(p.terminal)).Border(1, fluidui.Solid(p.line)).AccessibleName("Example log lines")
+	for _, l := range []struct {
+		text string
+		tone statusTone
+	}{{"INFO  Listening on :8080", toneOK}, {"WARN  Slow query: 142 ms", toneWarn}, {"ERROR Connection to redis:6379 timed out", toneBad}} {
+		ink := p.text
+		if l.tone != toneOK {
+			_, ink, _, _ = p.look(l.tone)
+		}
+		example.Children = append(example.Children, draw(l.text, ink))
+	}
+
+	return []fluidui.Element{
+		d.section("Theme", row(),
+			d.setting("Mode", m.segmented("Mode", []choice{{value: "dark", label: "Dark"}, {value: "light", label: "Light"}, {value: "system", label: "Same as system"}}, mode, func(to string) {
+				prefs.set(themeModeKey, to)
+			})),
+			stack(text(colours, textBody, p.text), row(presets...).Wrap().Gap(4)).Gap(4),
+			// Saved when it is let go: the new theme draws this dialog again, which would end the drag
+			d.setting("Extra contrast", fluidui.NewSlider(fluidui.SliderProps{Value: prefs.contrast(), Max: maxContrast, Step: 5, OnCommit: func(to float64) {
+				m.post(func() { prefs.setNumber(themeContrastKey, to) })
+			}}).ID("settings-contrast").Width(fluidui.Px(190)).AccessibleName("Extra contrast"))),
+		d.section("Tables", row(),
+			d.setting("Row height", m.segmented("Row height", []choice{{value: "comfortable", label: "Comfortable"}, {value: "compact", label: "Compact"}}, density, func(to string) {
+				prefs.set(densityKey, to)
+				d.redraw()
+			}))),
+		d.section("Logs", d.small("Reset font", func() {
+			prefs.set(logFontKey, logFonts[0].id)
+			prefs.setNumber(logFontSizeKey, logFontDefault)
+			d.redraw()
+		}),
+			d.setting("Font", fluidui.NewSelect(fluidui.SelectProps{Value: prefs.logFont().id, Options: fonts, OnChange: func(id string) {
+				prefs.set(logFontKey, id)
+				d.redraw()
+				m.toast("Windows opened from now on use this font")
+			}}).Width(fluidui.Px(190)).Height(fluidui.Px(controlH)).AccessibleName("Font")),
+			d.setting("Text size", row(
+				iconButton("Smaller text", lucide.Minus, controlH, resize(-1)).Disabled(size <= logFontMin),
+				row(text(fmt.Sprintf("%g px", size), textBody, p.text)).Justify(fluidui.JustifyCenter).Width(fluidui.Px(48)),
+				iconButton("Larger text", lucide.Plus, controlH, resize(1)).Disabled(size >= logFontMax),
+			).Gap(4)),
+			example),
+	}
+}
+
+// ---- Quick tools ----
+
+func (d *settingsDialog) tools() []fluidui.Element {
+	p, prefs := d.m.pal, d.m.prefs
+	chosen := prefs.quickTools()
+	// In the order of the buttons, so that moving one is seen here too
+	all := slices.Clone(chosen)
+	for _, t := range quickTools {
+		if !slices.Contains(chosen, t) {
+			all = append(all, t)
+		}
+	}
+	rows := []fluidui.Element{line(p.line, false)}
+	for i, t := range all {
+		on := i < len(chosen)
+		move := func(by int) func() {
+			return func() {
+				prefs.moveQuickTool(t, by)
+				d.redraw()
+			}
+		}
+		parts := []fluidui.Element{
+			fluidui.NewCheckbox(fluidui.CheckboxProps{Checked: on, Disabled: on && len(chosen) == 1, OnChange: func(bool) { // one button always stays
+				prefs.toggleQuickTool(t)
+				d.redraw()
+			}}).ID("tool-" + t.id).AccessibleName(t.label).NoShrink(),
+			icon(t.icon, 16, p.muted),
+			stack(text(t.label, textBody, p.text), text(t.description, textBody, p.muted)).Grow(1).MinWidth(fluidui.Px(0)),
+		}
+		if on {
+			parts = append(parts,
+				iconButton("Move "+t.label+" up", lucide.ArrowUp, smallH, move(-1)).Disabled(i == 0),
+				iconButton("Move "+t.label+" down", lucide.ArrowDown, smallH, move(1)).Disabled(i == len(chosen)-1))
+		}
+		rows = append(rows, row(parts...).Gap(10).Padding(8, 0), line(p.line, false))
+	}
+	return []fluidui.Element{d.section("Buttons on each pod", d.small("Reset buttons", func() {
+		prefs.set(quickToolsKey, "")
+		d.redraw()
+	}), stack(rows...))}
+}
+
+// ---- Alerts ----
+
+func (d *settingsDialog) alerts() []fluidui.Element {
+	m, s := d.m, d.m.prefs.alerts()
+	check := func(label, detail string, on *bool, disabled bool) fluidui.Element {
+		id := "alert-" + label
+		ink := m.pal.text
+		if disabled {
+			ink = m.pal.dim
+		}
+		words := []fluidui.Element{fluidui.NewLabel(label).For(id).FontSize(textBody).Color(ink)}
+		if detail != "" {
+			words = append(words, text(detail, textBody, m.pal.muted))
+		}
+		return row(
+			fluidui.NewCheckbox(fluidui.CheckboxProps{Checked: *on, Disabled: disabled, OnChange: func(to bool) {
+				*on = to
+				m.prefs.setJSON(alertsKey, s)
+				d.redraw()
+			}}).ID(id).AccessibleName(label).NoShrink(),
+			stack(words...).Gap(2).Grow(1).MinWidth(fluidui.Px(0)),
+		).Align(fluidui.AlignStart).Gap(10)
+	}
+	off := !s.Enabled
+	test := "Send a test alert"
+	if d.tested {
+		test = "Test alert sent"
+	}
+	return []fluidui.Element{
+		check("Alert me about pods", "Watches the pods of the chosen namespace while Kermitt runs.", &s.Enabled, false),
+		d.section("When", row(),
+			check("A pod restarts", "Its restart count goes up.", &s.OnRestarted, off),
+			check("A pod is replaced", "It is deleted and its controller starts a new one.", &s.OnRecreated, off),
+			check("A pod fails", "It ends with an error, runs out of memory or keeps crashing.", &s.OnFailed, off)),
+		d.section("What to do", row(),
+			check("Show a desktop notification", "", &s.NativeNotification, off),
+			check("Bring Kermitt to the front", "It also takes the keyboard focus from other apps.", &s.FocusWindow, off),
+			check("Play a sound", "Only when a container whose logs are open goes away.", &s.Sound, off)),
+		row(
+			button(test, fluidui.Outline, noIcon, func() {
+				if s.Sound {
+					playChime()
+				}
+				m.alert(s, "Test alert", "Pod alerts will look like this.")
+				d.tested = true
+				d.redraw()
+				time.AfterFunc(2500*time.Millisecond, func() {
+					m.post(func() {
+						d.tested = false
+						d.redraw()
+					})
+				})
+			}),
+			button("Reset alerts", fluidui.Ghost, noIcon, func() {
+				m.prefs.set(alertsKey, "")
+				d.redraw()
+			})).Gap(8),
+	}
+}
+
+// alert tells the user about pods in the ways that they chose.
+func (m *mainWindow) alert(s alertSettings, title, message string) {
+	if s.FocusWindow {
+		m.FocusMain()
+	}
+	if s.NativeNotification {
+		go func() {
+			if err := m.Notify(title, message, false); err != nil {
+				slog.Warn("[ALERTS] Could not show a notification", "error", err)
+			}
+		}()
+	}
+}

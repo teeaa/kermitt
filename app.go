@@ -1,25 +1,25 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/url"
 	"runtime"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/kube"
+	"github.com/teeaa/kermitt/pkg/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
+// windowBackground is what a window shows until its content is drawn.
+var windowBackground = application.NewRGBA(14, 23, 21, 255)
+
 // App struct
 type App struct {
-	kubeBridge     *ipc.KubeBridge
+	gui            *ui.App
 	clientManager  *kube.ClientManager
 	notifier       *notifications.NotificationService
 	logWindowSeq   atomic.Uint64
@@ -35,16 +35,12 @@ func NewApp() *App {
 }
 
 // SetClientManager attaches the live Kubernetes ClientManager instance.
-//
-//wails:ignore
 func (a *App) SetClientManager(cm *kube.ClientManager) {
 	a.clientManager = cm
 }
 
 // TrackWindowFocus hooks WindowFocus, WindowLostFocus, and WindowClosing on non-macOS
 // platforms so ClientManager knows when any Kermitt window has OS focus.
-//
-//wails:ignore
 func (a *App) TrackWindowFocus(win *application.WebviewWindow) {
 	if win == nil || runtime.GOOS == "darwin" {
 		return
@@ -75,100 +71,37 @@ func (a *App) TrackWindowFocus(win *application.WebviewWindow) {
 	win.OnWindowEvent(events.Common.WindowClosing, removeFocus)
 }
 
-// SetKubeBridge attaches the live KubeBridge instance.
-//
-//wails:ignore
-func (a *App) SetKubeBridge(bridge *ipc.KubeBridge) {
-	a.kubeBridge = bridge
-}
-
 // SetNotificationService attaches the native notifications service.
-//
-//wails:ignore
 func (a *App) SetNotificationService(ns *notifications.NotificationService) {
 	a.notifier = ns
 }
 
-// GetAppVersion returns the application version exposed to the frontend.
-func (a *App) GetAppVersion() string {
-	return version
-}
-
-// FocusWindow brings the target window (or the main window by default) to the foreground.
-func (a *App) FocusWindow(name string) bool {
-	app := application.Get()
-	if app == nil {
-		return false
-	}
-	if name == "" {
-		name = "main"
-	}
-	win, found := app.Window.GetByName(name)
-	if found && win != nil {
+// FocusMainWindow brings the main window to the front.
+func (a *App) FocusMainWindow() {
+	if win, found := application.Get().Window.GetByName("main"); found {
 		win.Focus()
-		return true
 	}
-	return false
 }
 
-// LogWindowStream is one container whose logs a log window shows.
-type LogWindowStream struct {
-	Namespace     string `json:"namespace"`
-	PodName       string `json:"podName"`
-	ContainerName string `json:"containerName"`
-}
-
-// logWindowURL returns the address of a log window. DedicatedLogWindow.tsx reads its parameters.
-func logWindowURL(contextName, title string, streams []LogWindowStream, previous bool) (string, error) {
-	encoded, err := json.Marshal(streams)
-	if err != nil {
-		return "", err
-	}
-	q := url.Values{}
-	q.Set("window", "log")
-	q.Set("context", contextName)
-	q.Set("title", title)
-	q.Set("streams", string(encoded))
-	q.Set("previous", strconv.FormatBool(previous))
-	return "/?" + q.Encode(), nil
-}
-
-// OpenLogWindow opens a new independent WebviewWindow with the logs of the given containers: live
-// ones, or those of the previous run.
-// Because log streaming is handled by Wails v3 event bus and client-go background streams,
-// it continues updating independently even when active context or namespace changes in the main window.
-// The window belongs to the context that is active now, and starts no streams while another one is.
-func (a *App) OpenLogWindow(title string, streams []LogWindowStream, previous bool) error {
-	if len(streams) == 0 {
+// OpenLogWindow opens a window of its own with the logs of the given containers. Its streams keep running
+// when the main window goes to another context or namespace, and none start while another context than the
+// target's is active.
+func (a *App) OpenLogWindow(target ui.LogTarget) error {
+	if len(target.Streams) == 0 {
 		return fmt.Errorf("no log streams to show")
 	}
 	app := application.Get()
-	if app == nil {
-		return fmt.Errorf("application not running")
-	}
-
 	seq := a.logWindowSeq.Add(1)
-	windowName := fmt.Sprintf("log-%d-%s", seq, streams[0].PodName)
 
-	contextName := ""
-	if a.clientManager != nil {
-		contextName = a.clientManager.GetCurrentContext()
-	}
-	targetURL, err := logWindowURL(contextName, title, streams, previous)
-	if err != nil {
-		return err
-	}
-
-	opts := application.WebviewWindowOptions{
-		Name:             windowName,
-		Title:            fmt.Sprintf("Logs: %s [%s]", title, streams[0].Namespace),
+	opts := application.FluidUIWindowOptions{
+		Name:             fmt.Sprintf("log-%d-%s", seq, target.Streams[0].Pod),
+		Title:            fmt.Sprintf("Logs: %s [%s]", target.Title, target.Streams[0].Namespace),
 		Width:            960,
 		Height:           640,
 		MinWidth:         480,
 		MinHeight:        320,
-		URL:              targetURL,
-		BackgroundColour: application.NewRGBA(27, 38, 54, 255),
-		DevToolsEnabled:  true,
+		BackgroundColour: windowBackground,
+		Content:          a.gui.LogContent(target),
 	}
 
 	if mainWin, found := app.Window.GetByName("main"); found && mainWin != nil {
@@ -179,7 +112,7 @@ func (a *App) OpenLogWindow(title string, streams []LogWindowStream, previous bo
 		opts.Y = baseY + 48 + cascadeOffset
 	}
 
-	logWin := app.Window.NewWithOptions(opts)
+	logWin := app.Window.NewFluidUIWindow(opts)
 	a.TrackWindowFocus(logWin)
 	logWin.Show()
 	logWin.Focus()

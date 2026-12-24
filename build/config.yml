@@ -2,6 +2,8 @@
 # When you update `info` or `fileAssociations`, run `wails3 task common:update:build-assets` to update the assets.
 # Note that this will overwrite any changes you have made to the assets.
 version: '3'
+# The interface is native Go, so there is no frontend dev server.
+native: true
 
 # This information is used to generate the build assets.
 info:
@@ -24,8 +26,6 @@ dev_mode:
   ignore:
     dir:
       - .git
-      - node_modules
-      - frontend
       - bin
     file:
       - .DS_Store
@@ -34,14 +34,10 @@ dev_mode:
       - "*_test.go"
     watched_extension:
       - "*.go"
-      - "*.js" # Watch for changes to JS/TS files included using the //wails:include directive.
-      - "*.ts" # The frontend directory will be excluded entirely by the setting above.
     git_ignore: true
   executes:
     - cmd: wails3 build DEV=true
       type: blocking
-    - cmd: wails3 task common:dev:frontend
-      type: background
     - cmd: wails3 task run
       type: primary
 

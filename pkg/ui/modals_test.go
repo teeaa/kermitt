@@ -1,0 +1,133 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/teeaa/kermitt/pkg/logger"
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+)
+
+func TestParseAppLine(t *testing.T) {
+	for _, tc := range []struct {
+		raw        string
+		level      logLevel
+		message    string
+		attributes string
+	}{
+		{`time=2026-01-15T14:00:00Z level=WARN msg="slow list" resource=pods ms=900`, levelWarn, "slow list", "resource=pods ms=900"},
+		{"level=ERROR msg=failed code=1", levelError, "failed", "code=1"},
+		{"just text", levelInfo, "just text", ""},
+		{`level=ERROR msg="pod \"api\" gone" code=1`, levelError, `pod "api" gone`, "code=1"},
+		{`msg="C:\\new\tline\u00a0" code=1`, levelInfo, "C:\\new\tline\u00a0", "code=1"},
+	} {
+		_, level, message, attributes := parseAppLine(tc.raw)
+		if level != tc.level || message != tc.message || attributes != tc.attributes {
+			t.Errorf("%s: %v %q %q", tc.raw, level, message, attributes)
+		}
+	}
+}
+
+func TestFormatBytes(t *testing.T) {
+	for n, want := range map[int64]string{-1: "0 B", 1023: "1023 B", 1536: "1.5 KB", 5 << 20: "5.00 MB", 3 << 30: "3.00 GB"} {
+		if got := formatBytes(n); got != want {
+			t.Errorf("%d: %s", n, got)
+		}
+	}
+}
+
+func TestPodDetailsLoadEachTab(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.openPodDetails(fakePods()[0], "containers")
+	shown := func(id string) func() bool {
+		return func() bool { b, ok := m.ui.Bounds(id); return ok && b.H > 0 }
+	}
+	m.until(t, "the containers", shown("inspector-scroll-containers"))
+	m.close(inspectorID)
+	m.openYAML("service", "default", "api")
+	m.until(t, "the manifest", shown("inspector-yaml"))
+	yaml, _ := m.ui.Lookup("inspector-yaml")
+	if !strings.Contains(yaml.Text, "name: api") || !yaml.ReadOnly {
+		t.Errorf("read only %v: %q", yaml.ReadOnly, yaml.Text)
+	}
+	if b, _ := m.ui.Bounds("inspector-yaml"); b.H < 300 {
+		t.Errorf("the manifest is only %v high", b.H)
+	}
+}
+
+func TestSecretsStayHidden(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	data, _ := m.Bridge.GetSecretData("", "")
+	v := &configValues{m: m, data: data, secret: true, shown: map[string]bool{}, query: fluidui.NewProperty("hunter")}
+	if keys := v.keys(); len(keys) != 0 {
+		t.Errorf("a search told what is in %q", keys)
+	}
+	m.openConfigData("secret", "default", "db")
+	m.until(t, "the keys", func() bool { b, _ := m.ui.Bounds("config-values"); return b.H > 0 })
+	if _, ok := m.ui.Lookup("config-value-password"); ok {
+		t.Error("the password is on screen")
+	}
+}
+
+func TestCopyingAFile(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the context", func() bool { return m.context == "acme-prod" })
+	f := m.openFiles("default", "api-1", "", nil)
+	m.until(t, "the containers", func() bool { return f.container == "app" })
+	f.remote.Set("/var/dump.sql")
+	f.toggleBrowser()
+	m.until(t, "the files", func() bool { return len(f.entries) == 2 })
+	f.copy() // there is no local path yet
+	f.local.Set("/tmp/dump.sql")
+	f.copy()
+	m.until(t, "the copy", func() bool { return len(f.done) == 1 })
+	if want := (copiedFile{"/var/dump.sql", "/tmp/dump.sql", "2.0 KB"}); f.done[0] != want {
+		t.Errorf("copied %+v", f.done[0])
+	}
+	if !b.has("list app /var") || !b.has("download acme-prod default/api-1 app /var/dump.sql to /tmp/dump.sql") {
+		t.Errorf("calls %q", b.calls)
+	}
+}
+
+func TestAppLogShowsNewLines(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.toggleAppLogs()
+	d := m.appLog
+	m.until(t, "the lines", func() bool { return len(d.text.rows) == 2 })
+	m.Emit(logger.EventEntry, `level=WARN msg="slow list"`)
+	m.until(t, "the new line", func() bool { return len(d.text.rows) == 3 })
+	d.query = "slow"
+	d.show()
+	if len(d.text.rows) != 1 || d.text.rows[0].level != levelWarn {
+		t.Errorf("%d lines match", len(d.text.rows))
+	}
+	m.toggleAppLogs()
+	if m.appLog != nil {
+		t.Error("the closed dialog still gets lines")
+	}
+}
+
+func TestSettingsTabsBuild(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.openSettings()
+	d := &settingsDialog{m: m}
+	for _, tab := range []string{"appearance", "tools", "alerts"} {
+		d.tab = tab
+		m.region("settings-body", d.body)
+		d.redraw()
+		m.until(t, tab, func() bool { b, _ := m.ui.Bounds("settings-scroll-" + tab); return b.H > 100 })
+	}
+	d.tab = "appearance"
+	d.redraw()
+	const area = "settings-scroll-appearance"
+	m.until(t, "a page to scroll", func() bool {
+		at, _ := m.ui.ScrollState(area)
+		return m.ui.ScrollTo(area, 0, 40) == nil && at.Offset.Y == 40
+	})
+	m.prefs.set(themeModeKey, "light")
+	m.until(t, "the light theme", func() bool { return !m.pal.dark && len(m.dirty) == 0 })
+	if at, _ := m.ui.ScrollState(area); at.Offset.Y != 40 {
+		t.Errorf("the page jumped to %v", at.Offset.Y)
+	}
+}

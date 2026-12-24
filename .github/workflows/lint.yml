@@ -1,0 +1,26 @@
+name: Lint
+
+on:
+  workflow_call: # test.yml runs this before the tests
+
+permissions:
+  contents: read
+
+jobs:
+  golangci:
+    name: golangci-lint
+    # macOS, so the macOS-only code is linted too.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # The same command as `lint` in Taskfile.yml
+      - name: Lint
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run

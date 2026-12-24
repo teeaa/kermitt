@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"embed"
+	_ "embed"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -16,13 +16,14 @@ import (
 	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/teeaa/kermitt/pkg/logger"
 	"github.com/teeaa/kermitt/pkg/settings"
+	"github.com/teeaa/kermitt/pkg/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
-//go:embed all:frontend/dist
-var assets embed.FS
+//go:embed build/appicon.png
+var icon []byte
 
 // version is injected at build time via -ldflags "-X 'main.version=...'".
 var version = "dev"
@@ -32,6 +33,9 @@ type WindowConfig struct {
 	Width  int `json:"width"`
 	Height int `json:"height"`
 }
+
+// titleBarHeight is what macOS adds to the height a window is given.
+var titleBarHeight = func() int { return 0 }
 
 func getWindowConfigPath() string {
 	configDir, err := os.UserConfigDir()
@@ -103,23 +107,25 @@ func main() {
 	kubeBridge.SetSettingsStore(settingsStore)
 	defer kubeBridge.Close()
 	appService.SetClientManager(clientMgr)
-	appService.SetKubeBridge(kubeBridge)
 
 	// Initialize native notification service
 	notificationService := notifications.New()
 	appService.SetNotificationService(notificationService)
+
+	gui := ui.New(ui.Host{
+		Bridge: kubeBridge, Settings: settingsStore, Version: version, Icon: icon,
+		OpenLogWindow: appService.OpenLogWindow, Notify: appService.SendNotification, FocusMain: appService.FocusMainWindow,
+	})
+	appService.gui = gui
+	kubeBridge.SetCustomEmitter(gui)
+	logger.Listen(func(line string) { gui.Emit(logger.EventEntry, line) })
 
 	// Create Wails v3 Application
 	app := application.New(application.Options{
 		Name:        "kermitt",
 		Description: "Kubernetes desktop management tool",
 		Services: []application.Service{
-			application.NewService(appService),
-			application.NewService(kubeBridge),
 			application.NewService(notificationService),
-		},
-		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
@@ -129,25 +135,32 @@ func main() {
 	startWidth, startHeight := loadWindowSize(1350, 850)
 
 	// Create Main Window
-	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	mainWindow := app.Window.NewFluidUIWindow(application.FluidUIWindowOptions{
 		Name:             "main",
 		Title:            "kermitt",
 		Width:            startWidth,
 		Height:           startHeight,
 		MinWidth:         1024,
 		MinHeight:        700,
-		URL:              "/",
-		BackgroundColour: application.NewRGBA(27, 38, 54, 255),
-		DevToolsEnabled:  true,
+		BackgroundColour: windowBackground,
+		Content:          gui.MainContent(),
 	})
 
-	// Save window size on closing
-	mainWindow.OnWindowEvent(events.Common.WindowClosing, func(e *application.WindowEvent) {
+	// Save window size on closing. A hook, as the app quits before a listener gets its turn
+	mainWindow.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if !mainWindow.IsFullscreen() && !mainWindow.IsMinimised() {
 			w, h := mainWindow.Size()
-			saveWindowSize(w, h)
+			saveWindowSize(w, h-titleBarHeight())
 		}
 	})
+
+	mainWindow.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) { gui.Emit(ui.EventFocused) })
+	for event, hidden := range map[events.WindowEventType]bool{
+		events.Common.WindowHide: true, events.Common.WindowMinimise: true,
+		events.Common.WindowShow: false, events.Common.WindowUnMinimise: false,
+	} {
+		mainWindow.OnWindowEvent(event, func(_ *application.WindowEvent) { gui.Emit(ui.EventHidden, hidden) })
+	}
 
 	// ========================================================================
 	// OS Sleep / Wake & App Focus Lifecycle Tracking (Auth Gate Protection)
@@ -200,14 +213,14 @@ func main() {
 			if mainWindow != nil {
 				mainWindow.Focus()
 			}
-			app.Event.Emit("menu:open-about", nil)
+			gui.Emit(ui.EventOpenAbout)
 		})
 		kermittMenu.AddSeparator()
 		kermittMenu.Add("Settings...").SetAccelerator("CmdOrCtrl+,").OnClick(func(ctx *application.Context) {
 			if mainWindow != nil {
 				mainWindow.Focus()
 			}
-			app.Event.Emit("menu:open-settings", nil)
+			gui.Emit(ui.EventOpenSettings)
 		})
 		kermittMenu.AddSeparator()
 		kermittMenu.AddRole(application.Hide)
@@ -220,16 +233,16 @@ func main() {
 	// 2. Edit Menu (Standard Clipboard, Undo/Redo)
 	appMenu.AddRole(application.EditMenu)
 
-	// 3. View Menu (Zoom In, Zoom Out, Actual Size, Fullscreen, DevTools)
+	// 3. View Menu (Zoom In, Zoom Out, Actual Size, Fullscreen)
 	viewMenu := appMenu.AddSubmenu("View")
 	viewMenu.Add("Zoom In").SetAccelerator("CmdOrCtrl+plus").OnClick(func(ctx *application.Context) {
-		app.Event.Emit("menu:zoom-in", nil)
+		gui.Emit(ui.EventZoomIn)
 	})
 	viewMenu.Add("Zoom Out").SetAccelerator("CmdOrCtrl+-").OnClick(func(ctx *application.Context) {
-		app.Event.Emit("menu:zoom-out", nil)
+		gui.Emit(ui.EventZoomOut)
 	})
 	viewMenu.Add("Actual Size").SetAccelerator("CmdOrCtrl+0").OnClick(func(ctx *application.Context) {
-		app.Event.Emit("menu:zoom-reset", nil)
+		gui.Emit(ui.EventZoomReset)
 	})
 	viewMenu.AddSeparator()
 	// Not Cmd/Ctrl+F: the menu would take it before the log search sees it
@@ -242,16 +255,6 @@ func main() {
 			mainWindow.ToggleFullscreen()
 		}
 	})
-	viewMenu.AddSeparator()
-	devToolsShortcut := "CmdOrCtrl+Shift+i"
-	if runtime.GOOS == "darwin" {
-		devToolsShortcut = "CmdOrCtrl+Option+i"
-	}
-	viewMenu.Add("Developer Tools").SetAccelerator(devToolsShortcut).OnClick(func(ctx *application.Context) {
-		if mainWindow != nil {
-			mainWindow.OpenDevTools()
-		}
-	})
 
 	// 4. Window Menu (Minimize, Zoom, Application Logs)
 	windowMenu := appMenu.AddSubmenu("Window")
@@ -259,7 +262,7 @@ func main() {
 	windowMenu.AddRole(application.Zoom)
 	windowMenu.AddSeparator()
 	windowMenu.Add("Show Application Log").SetAccelerator("CmdOrCtrl+l").OnClick(func(ctx *application.Context) {
-		app.Event.Emit("menu:open-app-logs", nil)
+		gui.Emit(ui.EventOpenAppLogs)
 	})
 
 	app.Menu.Set(appMenu)

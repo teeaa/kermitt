@@ -1,14 +1,11 @@
 package logger
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"os"
 	"strings"
 	"sync"
-
-	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 // RingBuffer is a thread-safe circular buffer that stores up to a fixed capacity of log lines.
@@ -78,13 +75,16 @@ func (r *RingBuffer) Len() int {
 	return r.size
 }
 
+// EventEntry is the name of the event that tells the windows about a new line.
+const EventEntry = "app:log:entry"
+
 // BroadcastWriter is an io.Writer that writes to a destination (e.g. os.Stdout),
-// stores lines into an in-memory RingBuffer, and emits real-time events via Wails runtime.
+// stores lines into an in-memory RingBuffer, and passes each of them to a listener.
 type BroadcastWriter struct {
 	out      io.Writer
 	buffer   *RingBuffer
-	appCtxMu sync.RWMutex
-	appCtx   context.Context
+	mu       sync.RWMutex
+	listener func(line string)
 }
 
 // NewBroadcastWriter creates a new BroadcastWriter.
@@ -101,14 +101,14 @@ func NewBroadcastWriter(out io.Writer, buffer *RingBuffer) *BroadcastWriter {
 	}
 }
 
-// SetContext sets the active Wails application context used for event emission.
-func (w *BroadcastWriter) SetContext(ctx context.Context) {
-	w.appCtxMu.Lock()
-	defer w.appCtxMu.Unlock()
-	w.appCtx = ctx
+// Listen sets what is called with every new line. It must not log.
+func (w *BroadcastWriter) Listen(fn func(line string)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.listener = fn
 }
 
-// Write writes to the underlying writer, appends to the ring buffer, and emits a Wails event.
+// Write writes to the underlying writer, appends to the ring buffer, and tells the listener.
 func (w *BroadcastWriter) Write(p []byte) (n int, err error) {
 	if w.out != nil {
 		n, err = w.out.Write(p)
@@ -120,8 +120,11 @@ func (w *BroadcastWriter) Write(p []byte) (n int, err error) {
 	if line != "" {
 		w.buffer.Add(line)
 
-		if app := application.Get(); app != nil {
-			app.Event.Emit("app:log:entry", line)
+		w.mu.RLock()
+		listener := w.listener
+		w.mu.RUnlock()
+		if listener != nil {
+			listener(line)
 		}
 	}
 
@@ -133,9 +136,9 @@ var (
 	defaultWriter = NewBroadcastWriter(os.Stdout, defaultBuffer)
 )
 
-// SetWailsContext registers the Wails application context with the default BroadcastWriter.
-func SetWailsContext(ctx context.Context) {
-	defaultWriter.SetContext(ctx)
+// Listen sets what is called with every line that the default logger writes. It must not log.
+func Listen(fn func(line string)) {
+	defaultWriter.Listen(fn)
 }
 
 // GetLogs returns all log entries currently stored in the default application buffer.

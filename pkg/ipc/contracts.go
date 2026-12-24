@@ -6,7 +6,7 @@ import (
 )
 
 // ============================================================================
-// Wails Runtime Event Constants
+// Event Constants
 // ============================================================================
 
 const (
@@ -92,7 +92,7 @@ const (
 	ErrCodeInvalidRequest    ErrorCode = "INVALID_REQUEST"
 )
 
-// AppError represents the standard error envelope passed across the Wails IPC bridge.
+// AppError is the error that the bridge returns.
 // All backend errors returned to TypeScript are serialized to or match this structure.
 type AppError struct {
 	Code      ErrorCode `json:"code"`
@@ -365,7 +365,7 @@ type PodFileEntry struct {
 	Modified    string `json:"modified"`
 }
 
-// LogPayload represents a single log line emitted via Wails runtime events to the frontend.
+// LogPayload is a single log line, as EventLogStreamData delivers it.
 type LogPayload struct {
 	StreamID      string `json:"streamId"`
 	PodName       string `json:"podName,omitempty"`
@@ -497,10 +497,7 @@ type ClusterConfigCounts struct {
 // Service Interface Contract
 // ============================================================================
 
-// KubeBridgeContract defines the rigid IPC contract between the Go backend and React frontend.
-// In Wails v2, methods bound to the frontend cannot take context.Context as a method parameter,
-// as Wails attempts to unmarshal frontend JSON arguments into all method parameters.
-// Context is maintained within the service instance via SetWailsContext during application startup.
+// KubeBridgeContract is what the interface (pkg/ui) may ask of the backend. Its tests replace it with a fake.
 type KubeBridgeContract interface {
 	// GetInitialState executes the Phase 1 Critical Path (active context, namespace, pods)
 	// and triggers Phase 2 background warm-up goroutines.
@@ -544,7 +541,7 @@ type KubeBridgeContract interface {
 	GetContainerDetails(namespace, podName string) ([]ContainerDetail, error)
 
 	// StartLogStream initiates an asynchronous log stream and returns a unique stream session ID.
-	// Log lines are emitted asynchronously via the Wails runtime event "k8s:log:data".
+	// Log lines are emitted asynchronously as EventLogStreamData.
 	StartLogStream(req LogStreamRequest) (string, error)
 
 	// StopLogStream terminates an active log stream by its session ID.
@@ -643,12 +640,6 @@ type KubeBridgeContract interface {
 	// GetAppSettings returns persisted context, namespace, and UI preferences.
 	GetAppSettings() (AppSettingsDTO, error)
 
-	// PatchAppPreferences merges key-value preferences into persistent storage.
-	PatchAppPreferences(patch map[string]string) error
-
-	// DeleteAppPreference removes a preference key from persistent storage.
-	DeleteAppPreference(key string) error
-
 	// ExportLogsToFile opens a native save dialog and writes exported log content to disk.
 	ExportLogsToFile(defaultFilename, format, content string) (string, error)
 
@@ -669,7 +660,7 @@ type KubeBridgeContract interface {
 }
 
 // ============================================================================
-// EventEmitter Hook (Allows Wails Runtime or Mock Driver Injection)
+// EventEmitter
 // ============================================================================
 
 // EventEmitter is an optional callback interface used to broadcast IPC events.

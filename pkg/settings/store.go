@@ -157,8 +157,14 @@ func (s *Store) GetNamespaceForContext(contextName string) string {
 	return ""
 }
 
+// Preference returns a single preference, or "" if it is not set.
+func (s *Store) Preference(key string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.settings.Preferences[key]
+}
+
 // PatchPreferences merges key-value string preferences into the store and persists atomically.
-// A nil/empty value deletes the preference only if explicitly requested via DeletePreference.
 func (s *Store) PatchPreferences(patch map[string]string) error {
 	if len(patch) == 0 {
 		return nil
@@ -175,17 +181,5 @@ func (s *Store) PatchPreferences(patch map[string]string) error {
 		}
 		s.settings.Preferences[k] = v
 	}
-	return s.saveLocked()
-}
-
-// DeletePreference removes a single preference key and persists.
-func (s *Store) DeletePreference(key string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.settings.Preferences == nil {
-		return nil
-	}
-	delete(s.settings.Preferences, key)
 	return s.saveLocked()
 }

@@ -15,13 +15,8 @@ env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  test:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/test.yml
-
+  # Doesn't run the linter or the tests: they already ran on the pull request and on main.
   build:
-    needs: test
     strategy:
       matrix:
         include:
@@ -45,15 +40,10 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
       - name: Install Wails v3 CLI
         shell: bash
         run: |
-          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Build & Package macOS App

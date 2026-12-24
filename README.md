@@ -111,10 +111,10 @@ The app is not signed with an Apple developer certificate, so macOS blocks it th
 
 ## Build from source
 
-You need [Go](https://go.dev/doc/install) 1.27 or newer, [Node.js](https://nodejs.org/) 24 and the [Wails](https://wails.io/) 3 command line tool:
+You need [Go](https://go.dev/doc/install) 1.27 or newer, a C compiler (on macOS, `xcode-select --install`) and the [Wails](https://wails.io/) 3 command line tool:
 
 ```bash
-go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
 ```
 
 Run these in the root of the repository:
@@ -133,6 +133,8 @@ To try the logs without a real app, start some test pods that write logs. Use a 
 scripts/kermitt-test-pods.sh up --context <name>
 scripts/kermitt-test-pods.sh down --context <name>
 ```
+
+All their names start with `kermitt-test-`. With `--with-prod`, `up` also adds a context named `kermitt-prod`, which shows how Kermitt marks production.
 
 ## License
 

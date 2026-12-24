@@ -23,7 +23,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// KubeBridge provides the live IPC bridge connecting Wails to Kubernetes via client-go.
+// KubeBridge connects the interface to Kubernetes via client-go.
 type KubeBridge struct {
 	ctx             context.Context
 	mu              sync.RWMutex
@@ -134,8 +134,6 @@ func NewKubeBridge(cm *kube.ClientManager, emitter ...EventEmitter) *KubeBridge 
 }
 
 // Close gracefully stops informers, active streams, exec sessions, and any in-flight auth commands.
-//
-//wails:ignore
 func (b *KubeBridge) Close() {
 	if b.informerManager != nil {
 		b.informerManager.Stop()
@@ -151,7 +149,7 @@ func (b *KubeBridge) Close() {
 	}
 }
 
-// SetWailsContext stores the Wails application context on the bridge instance and logger.
+// SetWailsContext stores the Wails application context on the bridge instance.
 // Note: Informers are NOT started immediately here. They are started after Phase 2 initial background
 // lists complete, preventing initial event bursts from overwhelming IPC channels.
 func SetWailsContext(bridge *KubeBridge, ctx context.Context) {
@@ -160,26 +158,19 @@ func SetWailsContext(bridge *KubeBridge, ctx context.Context) {
 		bridge.ctx = ctx
 		bridge.mu.Unlock()
 	}
-	logger.SetWailsContext(ctx)
 }
 
 // SetWailsContext stores the Wails application context on the bridge instance.
-//
-//wails:ignore
 func (b *KubeBridge) SetWailsContext(ctx context.Context) {
 	SetWailsContext(b, ctx)
 }
 
 // GetWorkloadCache returns the attached WorkloadCache.
-//
-//wails:ignore
 func (b *KubeBridge) GetWorkloadCache() *WorkloadCache {
 	return b.workloadCache
 }
 
 // SetSettingsStore attaches a persistent settings store to the bridge and bootstrapper.
-//
-//wails:ignore
 func (b *KubeBridge) SetSettingsStore(store *settings.Store) {
 	b.mu.Lock()
 	b.settingsStore = store
@@ -189,9 +180,7 @@ func (b *KubeBridge) SetSettingsStore(store *settings.Store) {
 	}
 }
 
-// SetCustomEmitter configures an external EventEmitter (useful for unit testing).
-//
-//wails:ignore
+// SetCustomEmitter sets what gets the events: the interface, or a mock in tests.
 func (b *KubeBridge) SetCustomEmitter(emitter EventEmitter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -212,7 +201,7 @@ func (b *KubeBridge) getContext() context.Context {
 	return context.Background()
 }
 
-// emit dispatches an event to the custom emitter (if any) and Wails runtime (if context available).
+// emit dispatches an event to the emitter, if there is one.
 func (b *KubeBridge) emit(eventName string, optionalData ...interface{}) {
 	b.mu.RLock()
 	em := b.emitter
@@ -220,18 +209,6 @@ func (b *KubeBridge) emit(eventName string, optionalData ...interface{}) {
 
 	if em != nil {
 		em.Emit(eventName, optionalData...)
-	}
-	if app := application.Get(); app != nil {
-		defer func() {
-			if r := recover(); r != nil {
-				slog.Debug("[IPC] Recovered from EventsEmit", "error", r)
-			}
-		}()
-		var data interface{}
-		if len(optionalData) > 0 {
-			data = optionalData[0]
-		}
-		app.Event.Emit(eventName, data)
 	}
 }
 
@@ -278,7 +255,6 @@ func (b *KubeBridge) GetInitialState() (*InitialBootstrapState, error) {
 }
 
 // GetContexts returns all available Kubernetes contexts discovered from kubeconfig.
-// Wails-compatible signature (without ctx parameter to prevent JSON unmarshaling errors).
 // GetContexts extracts all defined contexts from the raw config,
 // identifies the currently active context, and returns them.
 func (b *KubeBridge) GetContexts() ([]KubeContext, error) {
@@ -338,7 +314,6 @@ func (b *KubeBridge) GetContexts() ([]KubeContext, error) {
 }
 
 // SwitchContext switches the active Kubernetes context.
-// Wails-compatible signature (without ctx parameter to prevent JSON unmarshaling errors).
 // SwitchContext calls ClientManager.SwitchContext() to rebuild the clientset.
 func (b *KubeBridge) SwitchContext(contextName string) error {
 	b.mu.RLock()
@@ -404,7 +379,7 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 		b.clientManager.SetActiveNamespace(nextNamespace)
 	}
 
-	// Notify frontend listeners about the context change
+	// Tell the interface about the context change
 	b.emit(EventContextChanged, KubeContext{
 		Name:      contextName,
 		IsActive:  true,
@@ -456,7 +431,6 @@ func (b *KubeBridge) SetNamespace(namespace string) error {
 }
 
 // GetNamespaces returns all namespaces in the currently active cluster context.
-// Wails-compatible signature (without ctx parameter to prevent JSON unmarshaling errors).
 // GetNamespaces queries clientset.CoreV1().Namespaces().List().
 // If the user lacks cluster-wide RBAC list permissions for namespaces, it falls back gracefully
 // to returning the namespace defined in the active context (or "default") rather than failing.
@@ -1240,30 +1214,6 @@ func (b *KubeBridge) GetAppSettings() (AppSettingsDTO, error) {
 		ContextNamespaces: s.ContextNamespaces,
 		Preferences:       s.Preferences,
 	}, nil
-}
-
-// PatchAppPreferences merges key-value UI preferences into persistent storage.
-func (b *KubeBridge) PatchAppPreferences(patch map[string]string) error {
-	b.mu.RLock()
-	store := b.settingsStore
-	b.mu.RUnlock()
-
-	if store == nil {
-		return nil
-	}
-	return store.PatchPreferences(patch)
-}
-
-// DeleteAppPreference deletes a preference key from persistent storage.
-func (b *KubeBridge) DeleteAppPreference(key string) error {
-	b.mu.RLock()
-	store := b.settingsStore
-	b.mu.RUnlock()
-
-	if store == nil {
-		return nil
-	}
-	return store.DeletePreference(key)
 }
 
 // ExportLogsToFile opens a native OS save dialog and writes the exported log content to disk.

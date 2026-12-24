@@ -1,0 +1,154 @@
+package ui
+
+import (
+	"testing"
+
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+)
+
+func TestMainWindowShowsPodsAndDeletesOneAfterAsking(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	if got := len(m.pods.items); got != 4 { // the completed pod is hidden
+		t.Fatalf("%d pods are shown, want 4", got)
+	}
+	m.until(t, "the table to fill its space", func() bool {
+		b, _ := m.ui.Bounds(m.pods.id())
+		return b.W > 500 && b.H > 300
+	})
+	m.until(t, "the namespaces", func() bool { return len(m.namespaces) == 3 })
+
+	m.pods.find("", "ISSUES")
+	if got := len(m.pods.items); got != 1 {
+		t.Fatalf("%d pods have issues, want 1", got)
+	}
+	m.runTool("kill", m.pods.items[0])
+	m.until(t, "the dialog, with the focus on Cancel", func() bool { return m.isOpen("confirm") && m.ui.Focused() == "confirm-cancel" })
+	if b.has("delete acme-prod default/worker-6b7c9d8f4-abcde") {
+		t.Fatal("the pod was deleted before the user agreed")
+	}
+	if err := m.ui.KeyDownWithModifiers(fluidui.KeyEscape, fluidui.Modifiers{}); err != nil {
+		t.Fatal(err)
+	}
+	m.until(t, "Escape to close the dialog", func() bool { return !m.isOpen("confirm") })
+}
+
+func TestEveryViewOpens(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	for _, g := range navigation {
+		for _, item := range g.items {
+			m.selectResource(item.resource)
+			m.until(t, item.resource, func() bool { return len(m.dirty) == 0 })
+		}
+	}
+}
+
+// The control that opens a popover is drawn anew when its data arrives, which must not close the popover.
+func TestPopoversOutliveARedrawOfTheirControl(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.openPicker("context")
+	m.until(t, "the contexts", func() bool { return !m.loadingContexts && len(m.dirty) == 0 })
+	m.redraw("topbar")
+	m.until(t, "the redraw", func() bool { return len(m.dirty) == 0 })
+	if !m.isOpen(pickerID + "context") {
+		t.Fatal("the picker closed")
+	}
+	button, _ := m.ui.Bounds("choose-context")
+	if list, _ := m.ui.Bounds(pickerID + "context"); list.X != button.X || list.Y < button.Y+button.H {
+		t.Fatalf("the picker is at %v, which is not under its button at %v", list, button)
+	}
+	m.close(pickerID + "context")
+
+	m.openFiles("default", "api", "app", []string{"app"})
+	m.until(t, "the dialog", func() bool { return m.isOpen(filesID) })
+	m.openPopover("inside", "files-footer", 200, "", text("hello", textBody, m.pal.text))
+	if got := m.dialogs["inside"].parent; got != filesID {
+		t.Fatalf("a popover in a dialog belongs to %q", got)
+	}
+	m.until(t, "the popover to stay open", func() bool { _, ok := m.ui.Bounds("inside"); return ok && m.isOpen("inside") })
+	m.close(filesID)
+	if m.isOpen("inside") {
+		t.Fatal("the popover outlived its dialog")
+	}
+}
+
+func TestCmdClickSelectsSeveralPods(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods on screen", func() bool { b, _ := m.ui.Bounds(m.pods.id()); return len(m.pods.items) > 2 && b.H > 300 })
+	header, line, _, _ := m.pods.sizes()
+	b, _ := m.ui.Bounds(m.pods.id())
+	m.pods.bounds = b // as painting does
+	click := func(row int, mods fluidui.Modifiers) {
+		x, y := b.X+b.W*.6, b.Y+header+(float64(row)+.5)*line
+		m.ui.PointerDownWithModifiers(x, y, mods)
+		m.ui.PointerUp(x, y)
+	}
+	click(0, fluidui.Modifiers{Meta: true})
+	click(2, fluidui.Modifiers{Meta: true})
+	if got := len(m.pods.selected); got != 2 {
+		t.Fatalf("%d pods are selected, want 2", got)
+	}
+	click(2, fluidui.Modifiers{Meta: true})
+	if got := len(m.pods.selected); got != 1 {
+		t.Fatalf("%d pods are selected after a second click, want 1", got)
+	}
+}
+
+func TestSearchFieldCanBeCleared(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) == 4 })
+	const clearID = searchID + "-clear"
+	shown := func() bool {
+		b, _ := m.ui.Lookup(clearID)
+		in, _ := m.ui.Lookup(b.Parent)
+		return !in.Hidden && in.Bounds.W > 0
+	}
+	m.until(t, "the field", func() bool { b, _ := m.ui.Bounds(searchID); return b.W > 100 })
+	if shown() {
+		t.Error("an empty field has a button to clear it")
+	}
+	m.pods.search("worker")
+	m.until(t, "the button", shown)
+	b, _ := m.ui.Bounds(clearID)
+	x, y := b.X+b.W/2, b.Y+b.H/2
+	m.ui.PointerDown(x, y)
+	m.ui.PointerUp(x, y)
+	m.until(t, "all pods", func() bool { return len(m.pods.items) == 4 && m.pods.query.Get() == "" })
+	if field, _ := m.ui.Lookup(searchID); field.Text != "" {
+		t.Errorf("the field still shows %q", field.Text)
+	}
+	if m.ui.Focused() != searchID {
+		t.Errorf("the focus is on %q", m.ui.Focused())
+	}
+}
+
+func TestAboutOpensWithNothingChosen(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.openAbout()
+	frames := 0
+	m.until(t, "the window", func() bool { frames++; return frames > 4 && m.isOpen("about") })
+	if got := m.ui.Focused(); got != "" {
+		t.Errorf("the focus is on %q", got)
+	}
+	press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+	m.until(t, "Escape to close it", func() bool { return !m.isOpen("about") })
+}
+
+func TestVersionLabel(t *testing.T) {
+	for version, want := range map[string]string{"dev": "version dev", "v0.1.2": "v0.1.2", "0.1.2": "v0.1.2"} {
+		if got := versionLabel(version); got != want {
+			t.Errorf("%q is shown as %q, want %q", version, got, want)
+		}
+	}
+}
+
+func TestCopiedToastIsShort(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.copy("{}", "Copied JSON to clipboard")
+	m.until(t, "the toast", func() bool { return len(m.toaster.State()) == 1 })
+	if left := m.toaster.State()[0].Remaining; left > copiedTime {
+		t.Errorf("it stays for %v", left)
+	}
+}

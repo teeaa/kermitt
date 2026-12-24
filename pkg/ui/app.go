@@ -1,0 +1,89 @@
+// Package ui is Kermitt's interface, drawn with FluidUI.
+package ui
+
+import (
+	"sync"
+
+	"github.com/teeaa/kermitt/pkg/ipc"
+	"github.com/teeaa/kermitt/pkg/settings"
+)
+
+// Host is what the interface needs from the application around it.
+type Host struct {
+	Bridge        ipc.KubeBridgeContract
+	Settings      *settings.Store
+	Version       string
+	Icon          []byte // PNG
+	OpenLogWindow func(LogTarget) error
+	Notify        func(title, message string, sound bool) error
+	FocusMain     func()
+}
+
+// LogStream is one container whose logs a window shows. Without a container, the pod's default one.
+type LogStream struct{ Namespace, Pod, Container string }
+
+// LogTarget is what a log window of its own shows.
+type LogTarget struct {
+	Title    string
+	Context  string // the cluster that the pods are in
+	Streams  []LogStream
+	Previous bool // the logs of the run before the last restart
+}
+
+// App is the state that all windows share.
+type App struct {
+	Host
+	prefs *prefs
+	logs  logRouter
+
+	mu        sync.Mutex
+	listeners map[int]func(name string, data any)
+	nextID    int
+	active    string // the context that the backend uses
+}
+
+func New(host Host) *App {
+	return &App{Host: host, prefs: newPrefs(host.Settings), listeners: map[int]func(string, any){}}
+}
+
+// Emit sends an event to all windows. It makes App the bridge's emitter, which keeps events in order.
+func (a *App) Emit(name string, data ...any) {
+	var payload any
+	if len(data) > 0 {
+		payload = data[0]
+	}
+	if a.logs.event(payload) {
+		return
+	}
+	a.mu.Lock()
+	if c, ok := payload.(ipc.KubeContext); ok && name == ipc.EventContextChanged {
+		a.active = c.Name
+	}
+	listeners := make([]func(string, any), 0, len(a.listeners))
+	for _, l := range a.listeners {
+		listeners = append(listeners, l)
+	}
+	a.mu.Unlock()
+	for _, l := range listeners {
+		l(name, payload)
+	}
+}
+
+func (a *App) activeContext() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.active
+}
+
+func (a *App) listen(fn func(name string, data any)) (cancel func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := a.nextID
+	a.nextID++
+	a.listeners[id] = fn
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		delete(a.listeners, id)
+	}
+}

@@ -14,10 +14,16 @@ concurrency:
   group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
-# The job name below is what the branch ruleset on `main` requires. Renaming it means updating the ruleset.
+# The branch ruleset on `main` must require both "Lint / golangci-lint" and "Backend tests": when linting fails,
+# the tests are skipped, and GitHub counts a skipped check as passed. Renaming a job means updating the ruleset.
 jobs:
+  lint:
+    name: Lint
+    uses: ./.github/workflows/lint.yml
+
   backend:
     name: Backend tests
+    needs: lint
     # Same platform as the macOS release build, so Wails needs no extra system packages.
     runs-on: macos-latest
     timeout-minutes: 20
@@ -33,7 +39,3 @@ jobs:
       # The interface's tests (pkg/ui) run only locally.
       - name: Run Go tests
         run: go test $(go list ./... | grep -v /pkg/ui)
-
-      # The same command as `lint` in Taskfile.yml
-      - name: Lint
-        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run

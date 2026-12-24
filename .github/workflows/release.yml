@@ -15,7 +15,7 @@ env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  # Doesn't run the tests: they already ran on the pull request and on main.
+  # Doesn't run the linter or the tests: they already ran on the pull request and on main.
   build:
     strategy:
       matrix:

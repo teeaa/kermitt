@@ -13,15 +13,15 @@ wails3 dev                    # run in development mode, with console logs
 wails3 build                  # build for the host OS into bin/
 wails3 task darwin:package    # build the macOS .app bundle
 
-go test ./...                                   # all backend tests
+go test ./...                                   # all tests
 go test ./pkg/kube -run TestAuthGate -v         # matching tests in one package
 
 wails3 task lint              # golangci-lint (.golangci.yml)
 ```
 
-- CI runs the tests and the linter. The golangci-lint version is in `Taskfile.yml` and `test.yml`, so change both. "Frontend tests" runs `pkg/ui`, "Backend tests" the rest.
+- CI runs the tests and the linter. The golangci-lint version is in `Taskfile.yml` and `test.yml`, so change both. CI leaves out the tests of `pkg/ui`, so run those locally. Releases don't run the tests again, so tag only commits that passed.
 - `scripts/kermitt-test-pods.sh up|down|status|restart` manages log-producing test workloads in a real cluster. Pass `--context <name>`, otherwise it acts on the current kubectl context. `up --with-prod` adds a context `kermitt-prod` that Kermitt marks as production. When testing against a cluster, only touch pods whose names start with `kermitt-test-`.
-- The CI job names in `.github/workflows/test.yml` are required checks in the `main` branch ruleset, so renaming one means updating the ruleset. Don't add `paths` filters there.
+- The CI job name in `.github/workflows/test.yml` is a required check in the `main` branch ruleset, so renaming it means updating the ruleset. Don't add `paths` filters there.
 
 ## Architecture
 

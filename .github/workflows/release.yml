@@ -15,13 +15,8 @@ env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  test:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/test.yml
-
+  # Doesn't run the tests: they already ran on the pull request and on main.
   build:
-    needs: test
     strategy:
       matrix:
         include:

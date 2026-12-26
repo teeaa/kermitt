@@ -189,3 +189,34 @@ func TestSendingATestAlert(t *testing.T) {
 		}
 	}
 }
+
+// A dialog blocks what is outside it, so the toolkit opens no other one beside it.
+func TestShortcutsOpenNothingUnderADialog(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the window", func() bool { return len(m.pods.items) > 0 && len(m.dirty) == 0 })
+	cmd := fluidui.Modifiers{Meta: true}
+	for key, id := range map[fluidui.Key]string{",": settingsID, "l": appLogID} {
+		m.confirm(confirmation{title: "Delete pod", name: "api"})
+		press(t, m.win, key, cmd)
+		if m.isOpen(id) || !m.isOpen("confirm") {
+			t.Errorf("over a dialog: %s open %v, confirm open %v", id, m.isOpen(id), m.isOpen("confirm"))
+		}
+		press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+		m.until(t, "the dialog to close", func() bool { return !m.isOpen("confirm") })
+		if n := len(m.dialogs); n != 0 {
+			t.Errorf("%d dialogs are left after %s", n, id)
+		}
+		press(t, m.win, key, cmd)
+		if v, ok := m.ui.Lookup(id); !ok || !v.Open {
+			t.Errorf("%s does not open afterwards", id)
+		}
+		m.closeAll()
+
+		m.openPicker("namespace")
+		press(t, m.win, key, cmd)
+		if v, ok := m.ui.Lookup(id); !ok || !v.Open {
+			t.Errorf("%s does not open over a picker", id)
+		}
+		m.closeAll()
+	}
+}

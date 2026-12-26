@@ -370,7 +370,10 @@ func (w *win) show(parent, id string, e fluidui.Element, focus string, closed fu
 	}
 	w.dialogs[id] = &openDialog{id: id, parent: parent, closed: closed}
 	if err := w.ui.OpenOverlay(id); err != nil {
-		slog.Error("[UI] Could not open a dialog", "dialog", id, "error", err)
+		// Such as for a shortcut while another dialog is open, which blocks what is outside it
+		slog.Warn("[UI] Could not open a dialog", "dialog", id, "error", err)
+		w.close(id)
+		return
 	}
 	if focus != "" {
 		_ = w.ui.Focus(focus)

@@ -550,6 +550,7 @@ func CopyFromPod(
 		remoteDir = "/"
 		remoteBase = "."
 	}
+	member := "./" + remoteBase // or else tar takes a name that starts with a dash for an option
 
 	var totalBytes int64
 	var filesCount int
@@ -587,21 +588,25 @@ func CopyFromPod(
 		return err
 	}
 
-	execErr, saveErr := download(extract, "tar", "cf", "-", "-C", remoteDir, remoteBase)
-	if execErr == nil && saveErr == nil && filesCount == 0 {
+	execErr, saveErr := download(extract, "tar", "cf", "-", "-C", remoteDir, member)
+	if execErr == nil && saveErr == nil && filesCount == 0 && !hasFolder {
 		// The path is probably a symlink, as every mounted ConfigMap or Secret file is. Links are not
 		// followed up front: a dangling one fails a whole directory, and a loop inflates it endlessly.
-		execErr, saveErr = download(extract, "tar", "chf", "-", "-C", remoteDir, remoteBase)
+		execErr, saveErr = download(extract, "tar", "chf", "-", "-C", remoteDir, member)
 	}
 
 	// Fallback to `cat <remotePath>` if container lacks `tar`
 	if execErr != nil && isTarNotFound(execErr, stderrBuf.String()) {
 		slog.Info("[CP] Container missing tar binary; falling back to cat download", "pod", opts.PodName, "container", containerName)
 		filesCount = 1
+		local := opts.LocalPath
+		if info, err := os.Stat(local); err == nil && info.IsDir() {
+			local = filepath.Join(local, tarEntryName(remoteBase))
+		}
 		execErr, saveErr = download(func(r io.Reader) (err error) {
-			totalBytes, err = saveFile(opts.LocalPath, 0o644, r)
+			totalBytes, err = saveFile(local, 0o644, r)
 			return err
-		}, "cat", cleanedRemote)
+		}, "cat", "--", cleanedRemote)
 	}
 
 	if execErr != nil {
@@ -659,7 +664,7 @@ func ListContainerFiles(
 		namespace,
 		podName,
 		resolvedContainer,
-		[]string{"ls", "-la", lsTarget},
+		[]string{"ls", "-la", "--", lsTarget},
 		nil,
 		&stdoutBuf,
 		&stderrBuf,
@@ -678,7 +683,7 @@ func ListContainerFiles(
 		// but still lists the others, so the error is ignored.
 		var followed bytes.Buffer
 		_ = runExecCommand(ctx, clientset, restConfig, namespace, podName, resolvedContainer,
-			[]string{"ls", "-1aLp", lsTarget}, nil, &followed, io.Discard)
+			[]string{"ls", "-1aLp", "--", lsTarget}, nil, &followed, io.Discard)
 		markLinkedDirs(entries, followed.String())
 	}
 	sortFileEntries(entries)

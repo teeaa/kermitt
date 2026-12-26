@@ -91,6 +91,25 @@ func TestParseJumpTime(t *testing.T) {
 	if got, ok := parseJumpTime("-1h", lines[:1], now); !ok || !got.Equal(at(t, "2026-03-01T11:00:00Z")) {
 		t.Errorf("without timed lines: %v, %v", got, ok)
 	}
+
+	for _, tc := range []struct{ oldest, newest, input, want string }{
+		// Midnight in UTC, and in New York
+		{"2026-01-15T23:55:00Z", "2026-01-16T00:05:00Z", "23:58", "2026-01-15T23:58:00Z"},
+		{"2026-01-15T23:55:00Z", "2026-01-16T00:05:00Z", "23:58Z", "2026-01-15T23:58:00Z"},
+		{"2026-01-15T23:55:00Z", "2026-01-16T00:05:00Z", "00:02", "2026-01-16T00:02:00Z"},
+		{"2026-01-16T04:55:00Z", "2026-01-16T05:05:00Z", "23:58", "2026-01-16T04:58:00Z"},
+		// Just outside the log
+		{"2026-01-15T23:55:00Z", "2026-01-16T00:05:00Z", "23:50", "2026-01-15T23:50:00Z"},
+		{"2026-01-15T23:55:00Z", "2026-01-16T00:05:00Z", "00:10", "2026-01-16T00:10:00Z"},
+		// A log of days has the time more than once: the last one counts
+		{"2026-01-13T08:00:00Z", "2026-01-16T20:00:00Z", "18:00Z", "2026-01-16T18:00:00Z"},
+		{"2026-01-13T08:00:00Z", "2026-01-16T20:00:00Z", "21:00Z", "2026-01-15T21:00:00Z"},
+	} {
+		lines := []*logLine{timedLine("first", tc.oldest), timedLine("last", tc.newest)}
+		if got, ok := parseJumpTime(tc.input, lines, now); !ok || !got.Equal(at(t, tc.want)) {
+			t.Errorf("parseJumpTime(%q) from %s to %s = %v, %v, want %s", tc.input, tc.oldest, tc.newest, got.UTC(), ok, tc.want)
+		}
+	}
 }
 
 func TestNearestRow(t *testing.T) {

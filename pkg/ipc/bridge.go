@@ -771,6 +771,9 @@ func (b *KubeBridge) GetContainerDetails(contextName, namespace, podName string)
 	return details, nil
 }
 
+// logConnectTimeout is enough for a container that logs nothing too, as the kubelet answers before its first line.
+var logConnectTimeout = 15 * time.Second
+
 // StartLogStream initiates an asynchronous log stream and returns a unique stream session ID.
 func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 	slog.Info("StartLogStream called", "namespace", req.Namespace, "pod", req.PodName, "container", req.ContainerName)
@@ -835,8 +838,10 @@ func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 		},
 	}
 
+	connectCtx, cancel := context.WithTimeout(ctx, logConnectTimeout)
+	defer cancel()
 	err = b.logManager.StartStream(
-		ctx,
+		connectCtx,
 		clientset,
 		streamID,
 		opts,

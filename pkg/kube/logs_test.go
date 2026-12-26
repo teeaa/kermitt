@@ -144,8 +144,8 @@ func TestStartStream_StopsConnectingWithItsContext(t *testing.T) {
 	}()
 	select {
 	case err := <-failed:
-		if err == nil {
-			t.Error("expected an error")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("got %v", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("still connecting")

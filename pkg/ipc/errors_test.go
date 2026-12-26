@@ -124,6 +124,26 @@ func TestStopLogStream_EndsAStreamOnce(t *testing.T) {
 	}
 }
 
+func TestStartLogStream_GivesUpConnecting(t *testing.T) {
+	normal := logConnectTimeout
+	logConnectTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { logConnectTimeout = normal })
+	b := newBridgeFor(t, apiContext{"a", newFakeAPI(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })})
+	failed := make(chan error, 1)
+	go func() {
+		_, err := b.StartLogStream(LogStreamRequest{ContextName: "a", Namespace: "shop", PodName: "p", ContainerName: "c"})
+		failed <- err
+	}()
+	select {
+	case err := <-failed:
+		if appErr, ok := errors.AsType[*AppError](err); !ok || appErr.Code != ErrCodeClusterTimeout {
+			t.Errorf("got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still connecting")
+	}
+}
+
 func TestRequestsAreValidated(t *testing.T) {
 	b := newBridgeFor(t, apiContext{"a", forbiddenAPI(t)})
 	forward := func(kind string) error {

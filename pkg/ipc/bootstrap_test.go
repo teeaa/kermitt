@@ -497,7 +497,7 @@ func TestSwitchContext_StopsWarmUpOfPreviousCluster(t *testing.T) {
 	events.mu.Lock()
 	defer events.mu.Unlock()
 	for _, name := range events.events {
-		if name == EventNamespacesReady || name == EventSidebarCountsUpdated {
+		if name == EventNamespacesReady {
 			t.Errorf("the previous cluster was reported after leaving it: %s", name)
 		}
 	}

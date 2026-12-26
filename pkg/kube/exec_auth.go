@@ -319,17 +319,9 @@ func (a *GuardedExecAuthenticator) buildEnv() ([]string, error) {
 }
 
 func encodeExecInfo(apiVersion string, provideClusterInfo bool, cluster *clientauthentication.Cluster) ([]byte, error) {
-	type execClusterPayload struct {
-		Server                   string `json:"server,omitempty"`
-		TLSServerName            string `json:"tls-server-name,omitempty"`
-		InsecureSkipTLSVerify    bool   `json:"insecure-skip-tls-verify,omitempty"`
-		CertificateAuthorityData []byte `json:"certificate-authority-data,omitempty"`
-		ProxyURL                 string `json:"proxy-url,omitempty"`
-		DisableCompression       bool   `json:"disable-compression,omitempty"`
-	}
 	type execSpecPayload struct {
-		Cluster     *execClusterPayload `json:"cluster,omitempty"`
-		Interactive bool                `json:"interactive"`
+		Cluster     *clientauthenticationv1.Cluster `json:"cluster,omitempty"` // the same in v1beta1
+		Interactive bool                            `json:"interactive"`
 	}
 	type execInfoPayload struct {
 		Kind       string          `json:"kind"`
@@ -345,13 +337,9 @@ func encodeExecInfo(apiVersion string, provideClusterInfo bool, cluster *clienta
 		},
 	}
 	if provideClusterInfo && cluster != nil {
-		payload.Spec.Cluster = &execClusterPayload{
-			Server:                   cluster.Server,
-			TLSServerName:            cluster.TLSServerName,
-			InsecureSkipTLSVerify:    cluster.InsecureSkipTLSVerify,
-			CertificateAuthorityData: cluster.CertificateAuthorityData,
-			ProxyURL:                 cluster.ProxyURL,
-			DisableCompression:       cluster.DisableCompression,
+		payload.Spec.Cluster = &clientauthenticationv1.Cluster{}
+		if err := clientauthenticationv1.Convert_clientauthentication_Cluster_To_v1_Cluster(cluster, payload.Spec.Cluster, nil); err != nil {
+			return nil, fmt.Errorf("encoding exec cluster info: %w", err)
 		}
 	}
 	return json.Marshal(payload)

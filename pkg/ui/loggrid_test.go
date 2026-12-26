@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLogGridWidths(t *testing.T) {
@@ -19,6 +20,28 @@ func TestLogGridFindsTheByteAtAColumn(t *testing.T) {
 	for col, want := range []int{0, 1, 3, 3, 6, 7, 7} { // the wide character covers two columns
 		if got := offsetAt(s, col); got != want {
 			t.Errorf("offsetAt(%d) = %d, want %d", col, got, want)
+		}
+	}
+	const accent = "abe\u0301d" // the accent has no column of its own
+	for col, want := range []int{0, 1, 2, 5, 6, 6} {
+		if got := offsetAt(accent, col); got != want {
+			t.Errorf("offsetAt(%d) with an accent = %d, want %d", col, got, want)
+		}
+	}
+}
+
+// A line of 1 MB is the longest there is. It is wrapped again for every frame.
+func TestLogGridWrapsALongLineInTime(t *testing.T) {
+	for name, s := range map[string]string{
+		"ascii":        strings.Repeat("x", 1<<20) + " … cut off",
+		"a few others": strings.Repeat("é"+strings.Repeat("x", 1000), 1<<10),
+	} {
+		start := time.Now()
+		lines := len(wrap(s, 100))
+		took := time.Since(start)
+		t.Logf("%s: %d lines in %v", name, lines, took)
+		if want := (cellsIn(s) + 99) / 100; lines != want || took > time.Second {
+			t.Errorf("%s: %d lines in %v, want %d", name, lines, took, want)
 		}
 	}
 }

@@ -325,19 +325,6 @@ func (m *mainWindow) event(name string, data any) {
 			m.loadingNamespaces = false
 			m.pickerChanged("namespace")
 		}
-	case ipc.EventSidebarCountsUpdated:
-		if c, ok := data.(map[string]int); ok {
-			for key, field := range map[string]*int{
-				"deployments": &m.counts.DeploymentCount, "statefulsets": &m.counts.StatefulSetCount, "jobs": &m.counts.JobCount,
-				"cronjobs": &m.counts.CronJobCount, "nodes": &m.counts.NodeCount, "services": &m.counts.ServiceCount,
-				"ingresses": &m.counts.IngressCount,
-			} {
-				if n, ok := c[key]; ok {
-					*field = n
-				}
-			}
-			m.redraw("sidebar")
-		}
 	case ipc.EventClusterRefresh:
 		m.clusterChanged(data == ipc.RefreshFromWatch)
 	case ipc.EventResourceChanged:

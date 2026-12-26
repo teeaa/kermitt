@@ -328,6 +328,91 @@ func TestFieldsOfferWhatWasEnteredBefore(t *testing.T) {
 	}
 }
 
+func TestASuggestionThatIsGoneIsNotChosen(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	for _, path := range []string{"/tmp/a", "/tmp/b"} {
+		m.prefs.remember("cp-remote-path", path)
+	}
+	m.openFiles("default", "api", "app", []string{"app"})
+	m.settle(t)
+	_ = m.ui.Focus("files-remote-path")
+	for _, left := range []int{1, 0} {
+		press(t, m.win, fluidui.KeyDown, fluidui.Modifiers{})
+		m.settle(t)
+		if m.suggested == "" {
+			t.Fatal("the arrow key chose nothing")
+		}
+		list, _ := m.ui.Bounds(suggestionsID + bodySuffix)
+		x, y := list.X+list.W-5-smallH/2, list.Y+5+1.5*suggestionH // Forget, in the first one
+		m.ui.PointerDown(x, y)
+		m.settle(t)
+		m.ui.PointerUp(x, y)
+		m.settle(t)
+		if got := m.prefs.history("cp-remote-path"); len(got) != left || m.isOpen(suggestionsID) != (left > 0) {
+			t.Fatalf("remembers %q, suggestions open: %v", got, m.isOpen(suggestionsID))
+		}
+		if m.suggested != "" {
+			t.Errorf("%q is chosen, but forgotten", m.suggested)
+		}
+	}
+
+	m.prefs.remember("cp-remote-path", "/tmp/c")
+	press(t, m.win, fluidui.KeyDown, fluidui.Modifiers{})
+	m.settle(t)
+	m.close(filesID)
+	if m.isOpen(suggestionsID) || m.suggested != "" {
+		t.Errorf("suggestions open: %v, chosen %q", m.isOpen(suggestionsID), m.suggested)
+	}
+}
+
+func TestTabSkipsWhatTheArrowKeysReach(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	tab := func() string {
+		press(t, m.win, fluidui.KeyTab, fluidui.Modifiers{})
+		m.settle(t)
+		return m.ui.Focused()
+	}
+
+	m.prefs.remember("log-search", "timeout")
+	m.drawer.openPod(fakePods()[0], false)
+	m.drawer.search()
+	m.until(t, "the search field", func() bool { return m.ui.Focused() == logSearchID && len(m.dirty) == 0 })
+	press(t, m.win, fluidui.KeyDown, fluidui.Modifiers{})
+	m.until(t, "the suggestions", func() bool { return m.isOpen(suggestionsID) })
+	inside, err := m.ui.InspectTree(suggestionsID)
+	if err != nil || len(inside) < 5 {
+		t.Fatalf("%d elements in the suggestions: %v", len(inside), err)
+	}
+	for _, e := range inside {
+		if m.ui.FocusWidget(e.ID) { // unlike Focus, only what Tab reaches
+			t.Errorf("Tab can stop at %q in the suggestions", e.AccessibleName)
+		}
+	}
+	_ = m.ui.Focus(logSearchID)
+	if at := tab(); at == logSearchID || m.isOpen(suggestionsID) {
+		t.Errorf("Tab stays in the field: focus on %q, suggestions open: %v", at, m.isOpen(suggestionsID))
+	}
+
+	_ = m.ui.Focus(tabsFocusID)
+	tab()
+	if v, _ := m.ui.InspectElement(m.ui.Focused()); strings.HasPrefix(v.AccessibleName, "Close "+m.drawer.active.name()) {
+		t.Errorf("Tab stops at %q", v.AccessibleName)
+	}
+
+	m.openPicker("namespace")
+	m.settle(t)
+	for range 5 {
+		at := tab()
+		for v, ok := m.ui.Lookup(at); ok; v, ok = m.ui.Lookup(v.Parent) {
+			if strings.HasPrefix(v.ID, "option-") {
+				t.Fatalf("Tab stops at %s", v.ID)
+			}
+		}
+	}
+}
+
 func TestEscapeInADialogStepsBackFirst(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
@@ -370,6 +455,9 @@ func TestEscapeInADialogStepsBackFirst(t *testing.T) {
 		settle()
 		if m.isOpen(suggestionsID) || !m.isOpen(dialog) || m.ui.Focused() != field {
 			t.Errorf("%s: open %v, suggestions %v, focus on %q", dialog, m.isOpen(dialog), m.isOpen(suggestionsID), m.ui.Focused())
+		}
+		if m.suggested != "" {
+			t.Errorf("%s: Enter would still pick %q", dialog, m.suggested)
 		}
 		press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
 		settle()

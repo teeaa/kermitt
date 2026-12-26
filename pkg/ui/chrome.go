@@ -275,7 +275,7 @@ func (m *mainWindow) openPicker(what string) {
 	}
 	choose := func(o pickerOption) {
 		m.close(pickerID + what)
-		if o.value == current {
+		if _, current, _ := m.pickerOptions(what); o.value == current {
 			return
 		}
 		if what == "context" {
@@ -298,7 +298,7 @@ func (m *mainWindow) openPicker(what string) {
 		p := m.pal
 		found := matches()
 		at = max(0, min(at, len(found)-1))
-		_, _, loading := m.pickerOptions(what)
+		_, current, loading := m.pickerOptions(what)
 		if len(found) == 0 {
 			message := "No " + what + "s"
 			if q := strings.TrimSpace(query); q != "" {
@@ -332,7 +332,9 @@ func (m *mainWindow) openPicker(what string) {
 			if i == at {
 				e = e.Background(fluidui.Solid(p.hover))
 			}
-			rows = append(rows, m.pressable(e.ID("option-"+strconv.Itoa(i)), o.label, o.value == current, func() { choose(o) }).TabDisabled())
+			e = m.pressable(e.ID("option-"+strconv.Itoa(i)), o.label, o.value == current, func() { choose(o) })
+			e.Children[0] = e.Children[0].WithTabStop(never) // the arrow keys choose
+			rows = append(rows, e)
 			if what == "context" && o.value == labelling {
 				height += rowHeight + 4
 				rows = append(rows, row(m.segmented("Environment of "+o.label, []choice{

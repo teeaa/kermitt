@@ -116,8 +116,10 @@ func (m *LogStreamManager) StartStream(
 	req := clientset.CoreV1().Pods(opts.Namespace).GetLogs(opts.PodName, &podLogOpts)
 	stopWaiting := context.AfterFunc(ctx, cancel)
 	stream, err := req.Stream(streamCtx)
-	if !stopWaiting() && err == nil { // ctx ended as the stream opened, which cancels it
-		_ = stream.Close()
+	if !stopWaiting() && (err == nil || errors.Is(err, context.Canceled)) { // ctx ended, which cancels the stream
+		if stream != nil {
+			_ = stream.Close()
+		}
 		err = ctx.Err()
 	}
 	if err != nil {

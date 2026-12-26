@@ -62,8 +62,10 @@ type podStream struct {
 	LogStream
 	color   uint32
 	state   streamState
-	gone    bool          // its pod was deleted
-	stopped chan struct{} // of the latest start; closing it ends the stream, also one that is still connecting
+	problem string                // why it failed
+	details []ipc.ContainerDetail // the containers of its pod, if they were loaded
+	gone    bool                  // its pod was deleted
+	stopped chan struct{}         // of the latest start; closing it ends the stream, also one that is still connecting
 }
 
 // stop ends the stream and drops what it still has to say.
@@ -108,7 +110,6 @@ type logPane struct {
 	hidden    map[string]bool // pods whose lines are not shown
 	others    map[string]podFate
 	looking   bool // for the workload's new pods
-	details   []ipc.ContainerDetail
 
 	lines    []*logLine
 	visible  []*logLine
@@ -252,9 +253,7 @@ func (p *logPane) start(s *podStream, started func()) {
 		if s.state == streamConnecting {
 			s.state = streamLive
 		}
-		if !p.any(streamFailed) {
-			p.problem = ""
-		}
+		p.findProblem()
 		if started != nil {
 			started()
 		}
@@ -273,7 +272,17 @@ func (p *logPane) failed(s *podStream, message string) {
 	if len(p.streams) > 1 {
 		message = s.Pod + ": " + message
 	}
-	p.problem = message
+	s.problem, p.problem = message, message
+}
+
+// findProblem works out again what is wrong, after a stream that failed was removed or works now.
+func (p *logPane) findProblem() {
+	p.problem = ""
+	for _, s := range p.streams {
+		if s.state == streamFailed {
+			p.problem = s.problem
+		}
+	}
 }
 
 // stop ends all streams and drops what they still had to say.
@@ -305,6 +314,8 @@ func (p *logPane) remove(s *podStream) {
 	s.stop()
 	p.others[s.Pod] = podUnwanted
 	p.streams = slices.DeleteFunc(p.streams, func(o *podStream) bool { return o == s })
+	p.findProblem()
+	p.loadContainers()
 	p.retitle()
 	p.stateChanged()
 }
@@ -487,10 +498,10 @@ func (p *logPane) loadContainers() {
 	async(p.w, func() ([]ipc.ContainerDetail, error) {
 		return p.w.Bridge.GetContainerDetails(p.context, s.Namespace, s.Pod)
 	}, func(all []ipc.ContainerDetail, err error) {
-		if err != nil || !slices.Contains(p.streams, s) {
+		if err != nil {
 			return
 		}
-		p.details = all
+		s.details = all
 		if p.active() {
 			p.w.redraw("log-bar")
 		}
@@ -646,7 +657,7 @@ func (p *logPane) stateChanged() {
 	p.look() // as there can be room for another pod now
 	p.changed()
 	if p.active() {
-		p.w.redraw("log-bar", "log-body", "log-note", "log-foot")
+		p.w.redraw("log-bar", "log-pods-list", "log-body", "log-note", "log-foot")
 	}
 }
 
@@ -695,6 +706,7 @@ func (p *logPane) event(data any) {
 	if p.active() {
 		playPodGoneChime(p.w.prefs)
 	}
+	p.findProblem()
 	p.drain()
 	if p.followsPods() {
 		p.retitle()

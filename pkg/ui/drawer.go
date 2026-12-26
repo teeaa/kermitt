@@ -461,6 +461,7 @@ func (d *drawer) showNew(p *logPane) {
 
 func (d *drawer) openPod(pod ipc.PodSummary, previous bool) {
 	id := "pod/" + pod.Namespace + "/" + pod.Name // a name can have a "-" in it, but no "/"
+	live := id
 	if previous {
 		id += "/prev"
 	}
@@ -469,6 +470,18 @@ func (d *drawer) openPod(pod ipc.PodSummary, previous bool) {
 	}
 	p := d.add(id, "Pod", pod.Namespace, pod.Name, pod.Name)
 	p.previous, p.text.following = previous, !previous
+	if previous {
+		t, goLive := d.tabs[len(d.tabs)-1], p.live
+		p.live = func() {
+			if !d.find(live) {
+				t.id = live
+				goLive()
+				return
+			}
+			d.active.pane.selectContainer(p.streams[0].Container)
+			d.closeTab(t)
+		}
+	}
 	p.add(LogStream{pod.Namespace, pod.Name, firstContainer(pod)}, colorFor(pod.Name))
 	d.showNew(p)
 	p.loadContainers()

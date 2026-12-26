@@ -129,6 +129,7 @@ type logPane struct {
 	active  func() bool                         // whether the user is looking at it
 	pods    func(func([]ipc.PodSummary, error)) // finds pods that can be added
 	popOut  func(LogTarget)                     // opens it in a window; nil if it is in one
+	live    func()                              // goes on with the live logs instead of the previous ones
 
 	generation int // goes up when the streams are replaced, so that late answers about the old ones are dropped
 
@@ -147,6 +148,10 @@ func newLogPane(w *win, kind, namespace, target, title string) *logPane {
 	p.text.timestamps = w.prefs.choice(timestampsKey, "true", "false") == "true"
 	p.text.wrapped = w.prefs.choice(wrapKey, "false", "true") == "true"
 	p.text.followed = func() { w.redraw("log-bar") }
+	p.live = func() {
+		p.previous = false
+		p.restart()
+	}
 	return p
 }
 

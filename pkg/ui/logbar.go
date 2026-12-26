@@ -543,8 +543,7 @@ func (p *logPane) body() fluidui.Element {
 				text(p.problem, textSmall, c.muted),
 				button("View live logs", fluidui.Default, lucide.FileText, func() {
 					if !p.away() {
-						p.previous = false
-						p.restart()
+						p.live()
 					}
 				}))
 		}

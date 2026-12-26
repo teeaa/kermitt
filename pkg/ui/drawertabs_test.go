@@ -69,6 +69,33 @@ func TestTabsOfDifferentThingsAreNotTheSame(t *testing.T) {
 	}
 }
 
+func TestPreviousLogsThatGoLiveAreTheTabOfTheLiveLogs(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	d := m.drawer
+	pod := fakePods()[0]
+	previous := func() *drawerTab {
+		d.openPod(pod, true)
+		tab := d.active
+		m.until(t, "the error", func() bool { return tab.pane.previous && tab.pane.problem != "" })
+		return tab
+	}
+	tab := previous()
+	tab.pane.live()
+	d.openPod(pod, false)
+	if len(d.tabs) != 1 || d.active != tab || tab.pane.previous {
+		t.Fatalf("%d tabs, on the live logs: %v", len(d.tabs), d.active == tab)
+	}
+
+	// The live logs are open already, but of another container
+	again := previous()
+	again.pane.selectContainer("sidecar")
+	m.until(t, "the error of the sidecar", func() bool { return again.pane.problem != "" })
+	again.pane.live()
+	if len(d.tabs) != 1 || d.active != tab || tab.pane.streams[0].Container != "sidecar" {
+		t.Errorf("%d tabs, on the live logs: %v, of %q", len(d.tabs), d.active == tab, tab.pane.streams[0].Container)
+	}
+}
+
 func TestSuggestionsGoWithTheTabOfTheirField(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	d := m.drawer

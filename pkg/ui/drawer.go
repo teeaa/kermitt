@@ -497,11 +497,10 @@ func (d *drawer) openWorkload(kind, name, namespace string) {
 	p := d.add(id, kind, namespace, name, name+" ("+kind+")")
 	p.text.prefixes, p.resolved = true, false
 	d.showNew(p)
-	generation := p.generation
 	async(d.m.win, func() ([]ipc.PodSummary, error) {
 		return d.m.Bridge.GetControllerPods(p.context, namespace, kind, name)
 	}, func(pods []ipc.PodSummary, err error) {
-		if generation != p.generation { // closed
+		if !slices.ContainsFunc(d.tabs, func(t *drawerTab) bool { return t.pane == p }) { // closed
 			return
 		}
 		p.resolved = true

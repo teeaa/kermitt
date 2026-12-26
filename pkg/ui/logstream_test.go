@@ -127,3 +127,34 @@ func TestChoosingAContainerWhileLinesArrive(t *testing.T) {
 	close(done)
 	<-stopped
 }
+
+// slowPods finds the pods of a workload only when it is told to.
+type slowPods struct {
+	*fakeBridge
+	answer chan struct{}
+}
+
+func (b slowPods) GetControllerPods(context, namespace, kind, name string) ([]ipc.PodSummary, error) {
+	<-b.answer
+	return b.fakeBridge.GetControllerPods(context, namespace, kind, name)
+}
+
+func TestAWorkloadCanBeChangedOrClosedWhileItsPodsAreLookedUp(t *testing.T) {
+	b := slowPods{&fakeBridge{}, make(chan struct{})}
+	m := openMain(t, b)
+	b.emit = m.Emit
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openWorkload("Deployment", "closed", "default")
+	closed := m.drawer.active.pane
+	m.drawer.close()
+	m.drawer.openWorkload("Deployment", "api", "default")
+	pane := m.drawer.active.pane
+	pane.span = timeRanges[1]
+	pane.restart() // as choosing a time range does
+	close(b.answer)
+	m.until(t, "the lines of three pods", func() bool { return len(pane.visible) == 3*len(fakeLines) })
+	m.settle(t)
+	if len(closed.streams) != 0 {
+		t.Errorf("the closed tab reads %d streams", len(closed.streams))
+	}
+}

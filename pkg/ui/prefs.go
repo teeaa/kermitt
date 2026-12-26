@@ -77,8 +77,8 @@ func (p *prefs) setJSON(key string, value any) {
 
 // loadJSON reads a preference over fallback, so that fields missing from it keep their default.
 func loadJSON[T any](p *prefs, key string, fallback T) T {
-	raw := p.get(key)
-	if raw == "" {
+	raw := strings.TrimSpace(p.get(key))
+	if raw == "" || raw == "null" { // null would make a map nil, which callers write to
 		return fallback
 	}
 	value := fallback

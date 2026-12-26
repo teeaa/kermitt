@@ -142,12 +142,17 @@ func parseJumpTime(input string, lines []*logLine, now time.Time) (time.Time, bo
 		if m[4] != "" {
 			nanos = number((m[4] + "00")[:3]) * int(time.Millisecond)
 		}
+		middle := oldest.Add(newest.Sub(oldest) / 2)
 		on := func(loc *time.Location) time.Time {
 			y, mo, d := newest.In(loc).Date()
-			return time.Date(y, mo, d, hour, minute, second, nanos, loc)
+			t := time.Date(y, mo, d, hour, minute, second, nanos, loc)
+			// The log may have started before midnight.
+			if before := t.AddDate(0, 0, -1); t.After(newest) && middle.Sub(before).Abs() < t.Sub(middle) {
+				return before
+			}
+			return t
 		}
 		utc, local := on(time.UTC), on(time.Local)
-		middle := oldest.Add(newest.Sub(oldest) / 2)
 		if m[5] != "" || utc.Sub(middle).Abs() <= local.Sub(middle).Abs() {
 			return utc, true
 		}

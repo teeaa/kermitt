@@ -61,7 +61,7 @@ func TestIndentedJSONKeepsKeyOrder(t *testing.T) {
 
 func TestTokenizeJSON(t *testing.T) {
 	var got []jsonToken
-	for _, token := range tokenizeJSON(`{"k": "v", "n": -1.5e3, "b": true, "z": null}`) {
+	for _, token := range tokenizeJSON(`{"k": "v", "n": -1.5e3, "b": true, "z": null}`, -1) {
 		if token.kind != jsonSpace && token.kind != jsonPunctuation {
 			got = append(got, token)
 		}
@@ -73,13 +73,16 @@ func TestTokenizeJSON(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
+	if start := tokenizeJSON(`[1,2,3]`, 2); len(start) != 2 || start[1].text != "1" {
+		t.Errorf("the first two tokens are %v", start)
+	}
 }
 
 func TestTokenizeJSONLosesNothing(t *testing.T) {
 	data, _ := json.MarshalIndent(map[string]any{"a": `q"uo:te\`, "b": []any{1, map[string]any{"c": false}}, "d": "ünï"}, "", "  ")
 	for _, s := range []string{string(data), `{"broken`, `"`} {
 		var joined strings.Builder
-		for _, token := range tokenizeJSON(s) {
+		for _, token := range tokenizeJSON(s, -1) {
 			joined.WriteString(token.text)
 		}
 		if joined.String() != s {

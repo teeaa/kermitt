@@ -19,6 +19,7 @@ const (
 	maxStreams  = 25 // how many pods one log view follows at once
 	maxLogLines = 10000
 	drainEvery  = 60 * time.Millisecond
+	drainBehind = time.Second // in a tab behind another, as every drain draws the window
 
 	timestampsKey = "kermitt:log-show-timestamps"
 	wrapKey       = "kermitt:log-wrap-lines"
@@ -134,13 +135,14 @@ type logPane struct {
 	mu       sync.Mutex
 	queue    []*logLine
 	draining bool
+	wait     time.Duration // how long lines are collected
 }
 
 func newLogPane(w *win, kind, namespace, target, title string) *logPane {
 	p := &logPane{
 		w: w, kind: kind, namespace: namespace, target: target, title: title, span: timeRanges[0], resolved: true,
 		hidden: map[string]bool{}, others: map[string]podFate{}, text: newLogText(w), query: fluidui.NewProperty(""),
-		changed: func() {}, active: func() bool { return true },
+		changed: func() {}, active: func() bool { return true }, wait: drainEvery,
 	}
 	p.text.timestamps = w.prefs.choice(timestampsKey, "true", "false") == "true"
 	p.text.wrapped = w.prefs.choice(wrapKey, "false", "true") == "true"
@@ -520,16 +522,20 @@ func (p *logPane) enqueue(stopped <-chan struct{}, l *logLine) {
 	default:
 	}
 	p.queue = append(p.queue, l)
+	p.queue = p.queue[max(0, len(p.queue)-maxLogLines):] // the view has no room for more
 	if !p.draining {
 		p.draining = true
-		time.AfterFunc(drainEvery, func() { p.w.post(p.drain) })
+		time.AfterFunc(p.wait, func() { p.w.post(p.drain) })
 	}
 }
 
 func (p *logPane) drain() {
 	p.mu.Lock()
 	fresh := p.queue
-	p.queue, p.draining = nil, false
+	p.queue, p.draining, p.wait = nil, false, drainEvery
+	if !p.active() {
+		p.wait = drainBehind
+	}
 	p.mu.Unlock()
 	if len(fresh) > 0 {
 		p.append(fresh)

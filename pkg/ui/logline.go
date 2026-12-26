@@ -154,10 +154,11 @@ type jsonToken struct {
 
 var jsonTokenRe = regexp.MustCompile(`"(?:\\.|[^\\"])*"(?:\s*:)?|\btrue\b|\bfalse\b|\bnull\b|-?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|[{}\[\],:]|\s+|[^\s"{}\[\]:,]+|"`)
 
-// tokenizeJSON splits JSON for colouring. The tokens together are the input.
-func tokenizeJSON(s string) []jsonToken {
+// tokenizeJSON splits JSON for colouring. The tokens together are the input, or its start if that takes more
+// than limit; -1 is no limit.
+func tokenizeJSON(s string, limit int) []jsonToken {
 	var tokens []jsonToken
-	for _, text := range jsonTokenRe.FindAllString(s, -1) {
+	for _, text := range jsonTokenRe.FindAllString(s, limit) {
 		switch {
 		case text[0] == '"' && len(text) > 1 && text[len(text)-1] == ':':
 			tokens = append(tokens, jsonToken{jsonKey, text[:len(text)-1]}, jsonToken{jsonPunctuation, ":"})

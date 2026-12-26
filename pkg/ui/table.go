@@ -74,7 +74,7 @@ type table[T any] struct {
 
 	items      []T
 	focus      int
-	anchor     int // where a Shift click selects from
+	anchor     string // the key of the row where a Shift click selects from
 	bounds     fluidui.Rect
 	x, y       scroller
 	hover      part
@@ -115,7 +115,7 @@ const (
 func (t *table[T]) id() string { return "table" }
 
 func (t *table[T]) element() fluidui.Element {
-	t.focus, t.anchor, t.resizing = -1, -1, -1
+	t.focus, t.anchor, t.resizing = -1, "", -1
 	if t.selected == nil {
 		t.selected = map[string]bool{}
 	}
@@ -597,6 +597,7 @@ func (t *table[T]) release(x, y float64) {
 
 func (t *table[T]) clickRow(p part, mods fluidui.Modifiers) {
 	item := t.items[p.row]
+	anchor := slices.IndexFunc(t.items, func(it T) bool { return t.key(it) == t.anchor })
 	switch {
 	case !t.openOnClick:
 		if p.kind == partName || t.doubled {
@@ -604,14 +605,14 @@ func (t *table[T]) clickRow(p part, mods fluidui.Modifiers) {
 		}
 	case mods.Meta || mods.Control:
 		t.toggleSelected(p.row)
-	case mods.Shift && t.anchor >= 0 && t.anchor < len(t.items):
+	case mods.Shift && anchor >= 0:
 		clear(t.selected)
-		for i := min(t.anchor, p.row); i <= max(t.anchor, p.row); i++ {
+		for i := min(anchor, p.row); i <= max(anchor, p.row); i++ {
 			t.selected[t.key(t.items[i])] = true
 		}
 		t.changedSelection()
 	default:
-		t.anchor = p.row
+		t.anchor = t.key(item)
 		t.selectOnly(item)
 		t.open(item)
 	}
@@ -630,7 +631,7 @@ func (t *table[T]) toggleSelected(i int) {
 	} else {
 		t.selected[key] = true
 	}
-	t.anchor = i
+	t.anchor = key
 	t.changedSelection()
 }
 
@@ -651,7 +652,7 @@ func (t *table[T]) menuFor(i int) []menuItem {
 	item := t.items[i]
 	// A menu on one of several selected rows is for all of them
 	if t.openOnClick && (len(t.selected) < 2 || !t.selected[t.key(item)]) {
-		t.anchor = i
+		t.anchor = t.key(item)
 		t.selectOnly(item)
 	}
 	t.focus = i

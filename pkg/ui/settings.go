@@ -17,7 +17,7 @@ const settingsID = "settings"
 type settingsDialog struct {
 	m        *mainWindow
 	tab      string
-	tested   bool
+	tested   *time.Timer              // runs while the button says that the test alert was sent
 	fonts    []fluidui.SelectOption   // nil until they are found
 	sample   []func() fluidui.Element // the example log lines
 	sampleOf string                   // the font, size and colours that the sample is or will be drawn in
@@ -244,7 +244,7 @@ func (d *settingsDialog) alerts() []fluidui.Element {
 	}
 	off := !s.Enabled
 	test := "Send a test alert"
-	if d.tested {
+	if d.tested != nil {
 		test = "Test alert sent"
 	}
 	return []fluidui.Element{
@@ -263,15 +263,10 @@ func (d *settingsDialog) alerts() []fluidui.Element {
 					playChime()
 				}
 				m.alert(s, "Test alert", "Pod alerts will look like this.")
-				d.tested = true
+				stop(&d.tested)
+				m.after(&d.tested, 2500*time.Millisecond, d.redraw)
 				d.redraw()
-				time.AfterFunc(2500*time.Millisecond, func() {
-					m.post(func() {
-						d.tested = false
-						d.redraw()
-					})
-				})
-			}),
+			}).Disabled(off),
 			button("Reset alerts", fluidui.Ghost, noIcon, func() {
 				m.prefs.set(alertsKey, "")
 				d.redraw()

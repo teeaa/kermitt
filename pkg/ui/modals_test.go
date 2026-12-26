@@ -164,3 +164,59 @@ func TestSettingsTabsBuild(t *testing.T) {
 		t.Errorf("the page jumped to %v", at.Offset.Y)
 	}
 }
+
+func TestSendingATestAlert(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.prefs.setJSON(alertsKey, alertSettings{Enabled: true}) // no sound
+	m.openSettings()
+	d := &settingsDialog{m: m, tab: "alerts"}
+	m.region("settings-body", d.body)
+	d.redraw()
+	m.click(t, "Send a test alert")
+	first := d.tested
+	m.click(t, "Test alert sent")
+	if first == nil || d.tested == first || first.Stop() {
+		t.Error("the first click still ends what the button says after the second")
+	}
+
+	stop(&d.tested)
+	m.prefs.setJSON(alertsKey, alertSettings{})
+	d.redraw()
+	m.until(t, "the button", func() bool { return len(m.dirty) == 0 && m.has("Send a test alert") })
+	for _, n := range m.ui.AccessibilityTree() {
+		if n.Name == "Send a test alert" && m.ui.PerformAccessibilityAction(n.ID, fluidui.AccessibilityActivate) {
+			t.Error("a test alert can be sent while alerts are off")
+		}
+	}
+}
+
+// A dialog blocks what is outside it, so the toolkit opens no other one beside it.
+func TestShortcutsOpenNothingUnderADialog(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the window", func() bool { return len(m.pods.items) > 0 && len(m.dirty) == 0 })
+	cmd := fluidui.Modifiers{Meta: true}
+	for key, id := range map[fluidui.Key]string{",": settingsID, "l": appLogID} {
+		m.confirm(confirmation{title: "Delete pod", name: "api"})
+		press(t, m.win, key, cmd)
+		if m.isOpen(id) || !m.isOpen("confirm") {
+			t.Errorf("over a dialog: %s open %v, confirm open %v", id, m.isOpen(id), m.isOpen("confirm"))
+		}
+		press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+		m.until(t, "the dialog to close", func() bool { return !m.isOpen("confirm") })
+		if n := len(m.dialogs); n != 0 {
+			t.Errorf("%d dialogs are left after %s", n, id)
+		}
+		press(t, m.win, key, cmd)
+		if v, ok := m.ui.Lookup(id); !ok || !v.Open {
+			t.Errorf("%s does not open afterwards", id)
+		}
+		m.closeAll()
+
+		m.openPicker("namespace")
+		press(t, m.win, key, cmd)
+		if v, ok := m.ui.Lookup(id); !ok || !v.Open {
+			t.Errorf("%s does not open over a picker", id)
+		}
+		m.closeAll()
+	}
+}

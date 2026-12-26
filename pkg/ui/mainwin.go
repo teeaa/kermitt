@@ -52,7 +52,8 @@ type mainWindow struct {
 	namespaces         []ipc.Namespace
 	loadingContexts    bool
 	loadingNamespaces  bool
-	switching          bool // while a context switch runs, nothing may be changed in a cluster
+	askedNamespaces    map[string]bool // those of pods that made it load the namespaces
+	switching          bool            // while a context switch runs, nothing may be changed in a cluster
 	started            bool
 	overview           *ipc.ClusterOverview
 	health             *ipc.ClusterHealthInfo
@@ -88,7 +89,7 @@ func (a *App) MainContent() application.Content {
 }
 
 func newMainWindow(w *win) *mainWindow {
-	m := &mainWindow{win: w, namespace: "all", loadingContexts: true, loadingNamespaces: true, lastRefresh: time.Now()}
+	m := &mainWindow{win: w, namespace: "all", loadingContexts: true, loadingNamespaces: true, askedNamespaces: map[string]bool{}, lastRefresh: time.Now()}
 	m.resource = w.prefs.choice(resourceKey, "pods", "deployments", "statefulsets", "jobs", "cronjobs", "nodes", "services", "configmaps")
 	m.pods = newPodsView(m)
 	m.drawer = newDrawer(m)
@@ -273,12 +274,22 @@ func (m *mainWindow) loadPods(fromWatch bool) {
 			return
 		}
 		m.checkAlerts(context+"/"+ns, pods)
-		// Pods in namespaces that the picker does not have yet: the cluster came up after the start
+		if m.loadingNamespaces {
+			return
+		}
+		// Pods in namespaces that the picker does not have yet: the cluster came up after the start. Each is
+		// asked for once, as the user may not be allowed to list the namespaces.
 		known := map[string]bool{}
 		for _, n := range m.namespaces {
 			known[n.Name] = true
 		}
-		if slices.ContainsFunc(pods, func(p ipc.PodSummary) bool { return !known[p.Namespace] }) && !m.loadingNamespaces {
+		ask := false
+		for _, p := range pods {
+			if !known[p.Namespace] && !m.askedNamespaces[p.Namespace] {
+				m.askedNamespaces[p.Namespace], ask = true, true
+			}
+		}
+		if ask {
 			m.loadNamespaces()
 		}
 	})
@@ -480,6 +491,7 @@ func (m *mainWindow) switchContext(name string, done func()) {
 		m.pods.reset()
 		m.monitor = alertMonitor{}
 		m.overview, m.health, m.namespaces = nil, nil, nil
+		m.askedNamespaces = map[string]bool{}
 		m.counts, m.errors, m.expandedError = ipc.ClusterConfigCounts{}, nil, ""
 		m.redraw("problems")
 		m.context, m.namespace = name, ns

@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"sync/atomic"
 	"testing"
 
+	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 )
 
@@ -193,5 +195,51 @@ func TestCopiedToastIsShort(t *testing.T) {
 	m.until(t, "the toast", func() bool { return len(m.toaster.State()) == 1 })
 	if left := m.toaster.State()[0].Remaining; left > copiedTime {
 		t.Errorf("it stays for %v", left)
+	}
+}
+
+// oneNamespaceBridge may list the pods of the whole cluster, but not its namespaces.
+type oneNamespaceBridge struct {
+	fakeBridge
+	asked atomic.Int32
+	extra atomic.Bool // a pod in one more namespace
+}
+
+func (b *oneNamespaceBridge) GetNamespaces() ([]ipc.Namespace, error) {
+	b.asked.Add(1)
+	return []ipc.Namespace{{Name: "default"}}, nil
+}
+
+func (b *oneNamespaceBridge) GetPods(string, bool) ([]ipc.PodSummary, error) {
+	pods := fakePods()
+	if b.extra.Load() {
+		pods = append(pods, ipc.PodSummary{Name: "new", Namespace: "new"})
+	}
+	return pods, nil
+}
+
+func TestUnknownNamespacesAreAskedForOnce(t *testing.T) {
+	b := &oneNamespaceBridge{}
+	m := openMain(t, b)
+	reload := func() int32 {
+		t.Helper()
+		m.loadPods(true)
+		m.until(t, "the pods and namespaces", func() bool { return !m.pods.loading && !m.loadingNamespaces })
+		return b.asked.Load()
+	}
+	reload()
+	before := reload()
+	if got := reload(); got != before {
+		t.Errorf("asked for the namespaces %d times more, though nothing is new", got-before)
+	}
+	b.extra.Store(true)
+	if got := reload(); got != before+1 {
+		t.Errorf("asked %d times for a new namespace, want 1", got-before)
+	}
+	m.askedNamespaces["old"] = true
+	m.switchContext("acme-staging", nil)
+	m.until(t, "the other context", func() bool { return m.context == "acme-staging" })
+	if m.askedNamespaces["old"] {
+		t.Error("a namespace asked for in the previous context is not asked for in this one")
 	}
 }

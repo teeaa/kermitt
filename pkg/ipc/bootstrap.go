@@ -498,9 +498,9 @@ func (b *Bootstrapper) runBackgroundWarmUp(ctx context.Context, activeContext, a
 	}
 
 	// 2. Namespaces Loader
-	b.warmUp.Go(func() { b.loadAllNamespaces(ctx, clientset, activeNamespace) })
+	b.warmUp.Go(func() { b.loadAllNamespaces(ctx, clientset) })
 
-	// 3. Auxiliary Workloads & Counts Loader
+	// 3. Auxiliary Workloads Loader
 	b.loadAuxiliaryWorkloads(ctx, clientset, activeNamespace)
 	if ctx.Err() != nil {
 		slog.Info("[BOOTSTRAP] Phase 2 Background Warm-Up stopped")
@@ -568,56 +568,44 @@ func (b *Bootstrapper) loadAllContexts(ctx context.Context, activeContext string
 }
 
 // loadAllNamespaces queries cluster namespaces, caches them, and emits k8s:namespaces:ready.
-func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Interface, activeNamespace string) {
-	slog.Info("loadAllNamespaces called", "activeNamespace", activeNamespace)
+func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Interface) {
+	slog.Info("loadAllNamespaces called")
 	cacheGen, requested := b.cache.Generation(), time.Now()
 	nsCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	var namespaceNames []string
-	var namespaceObjs []Namespace
 	nsList, err := cs.CoreV1().Namespaces().List(nsCtx, metav1.ListOptions{})
 	if ctx.Err() != nil {
 		slog.Info("loadAllNamespaces discarded: context changed while loading")
 		return
 	}
 	if err != nil {
-		slog.Warn("loadAllNamespaces: listing cluster namespaces not available or failed; falling back to active namespace", "error", err)
-		fallbackNs := activeNamespace
-		if fallbackNs == "" || fallbackNs == "all" || fallbackNs == "*" {
-			fallbackNs = "default"
+		slog.Warn("loadAllNamespaces: listing cluster namespaces not available or failed", "error", err)
+		return // the interface asks GetNamespaces, which has a fallback
+	}
+	namespaceNames := make([]string, 0, len(nsList.Items))
+	namespaceObjs := make([]Namespace, 0, len(nsList.Items))
+	for _, ns := range nsList.Items {
+		namespaceNames = append(namespaceNames, ns.Name)
+		status := NamespaceActive
+		if ns.Status.Phase == "Terminating" {
+			status = NamespaceTerminating
 		}
-		namespaceNames = []string{fallbackNs}
-		if fallbackNs != "default" {
-			namespaceNames = append(namespaceNames, "default")
-		}
-		// Do NOT cache fallback namespaces so subsequent calls retry live cluster discovery
-		// once the cluster (e.g. Docker Desktop / kind) becomes reachable.
-	} else {
-		namespaceNames = make([]string, 0, len(nsList.Items))
-		namespaceObjs = make([]Namespace, 0, len(nsList.Items))
-		for _, ns := range nsList.Items {
-			namespaceNames = append(namespaceNames, ns.Name)
-			status := NamespaceActive
-			if ns.Status.Phase == "Terminating" {
-				status = NamespaceTerminating
-			}
-			createdAt := ns.CreationTimestamp.Time
-			namespaceObjs = append(namespaceObjs, Namespace{
-				Name:      ns.Name,
-				Status:    status,
-				Age:       FormatAge(createdAt),
-				CreatedAt: createdAt,
-			})
-		}
-		sort.Strings(namespaceNames)
-		sort.Slice(namespaceObjs, func(i, j int) bool {
-			return namespaceObjs[i].Name < namespaceObjs[j].Name
+		createdAt := ns.CreationTimestamp.Time
+		namespaceObjs = append(namespaceObjs, Namespace{
+			Name:      ns.Name,
+			Status:    status,
+			Age:       FormatAge(createdAt),
+			CreatedAt: createdAt,
 		})
-		if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetNamespaces(namespaceObjs, requested) }) {
-			slog.Info("loadAllNamespaces discarded: context changed while loading")
-			return
-		}
+	}
+	sort.Strings(namespaceNames)
+	sort.Slice(namespaceObjs, func(i, j int) bool {
+		return namespaceObjs[i].Name < namespaceObjs[j].Name
+	})
+	if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetNamespaces(namespaceObjs, requested) }) {
+		slog.Info("loadAllNamespaces discarded: context changed while loading")
+		return
 	}
 
 	if b.emitter != nil {
@@ -626,7 +614,8 @@ func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Inte
 	slog.Info("loadAllNamespaces returned", "count", len(namespaceNames))
 }
 
-// loadAuxiliaryWorkloads queries deployments, statefulsets, jobs, cronjobs, nodes, and services/ingress concurrently.
+// loadAuxiliaryWorkloads queries deployments, statefulsets, jobs, cronjobs, nodes, and services/ingress concurrently,
+// and caches them.
 func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes.Interface, activeNamespace string) {
 	slog.Info("loadAuxiliaryWorkloads called", "namespace", activeNamespace)
 	cacheGen := b.cache.Generation()
@@ -634,18 +623,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 	defer cancel()
 
 	k8sNs := toK8sNamespace(activeNamespace)
-
-	// For the badges of the sidebar. What can't be listed stays unknown
-	counts := map[string]int{
-		"deployments":  CountUnknown,
-		"statefulsets": CountUnknown,
-		"jobs":         CountUnknown,
-		"cronjobs":     CountUnknown,
-		"nodes":        CountUnknown,
-		"services":     CountUnknown,
-		"ingresses":    CountUnknown,
-	}
-	var mu sync.Mutex // guards counts
 
 	g, gCtx := errgroup.WithContext(workloadCtx)
 
@@ -661,9 +638,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			for i := range list.Items {
 				summaries = append(summaries, MapDeploymentToSummary(&list.Items[i]))
 			}
-			mu.Lock()
-			counts["deployments"] = len(summaries)
-			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetDeployments(k8sNs, summaries) })
 		}
 		return nil
@@ -681,9 +655,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			for i := range list.Items {
 				summaries = append(summaries, MapStatefulSetToSummary(&list.Items[i]))
 			}
-			mu.Lock()
-			counts["statefulsets"] = len(summaries)
-			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetStatefulSets(k8sNs, summaries) })
 		}
 		return nil
@@ -701,9 +672,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			for i := range list.Items {
 				summaries = append(summaries, MapJobToSummary(&list.Items[i]))
 			}
-			mu.Lock()
-			counts["jobs"] = len(summaries)
-			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetJobs(k8sNs, summaries) })
 		}
 		return nil
@@ -721,9 +689,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			for i := range list.Items {
 				summaries = append(summaries, MapCronJobToSummary(&list.Items[i]))
 			}
-			mu.Lock()
-			counts["cronjobs"] = len(summaries)
-			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetCronJobs(k8sNs, summaries) })
 		}
 		return nil
@@ -741,9 +706,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			for i := range list.Items {
 				summaries = append(summaries, MapNodeToSummary(&list.Items[i]))
 			}
-			mu.Lock()
-			counts["nodes"] = len(summaries)
-			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetNodes(summaries) })
 		}
 		return nil
@@ -761,9 +723,6 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			for i := range svcList.Items {
 				summaries = append(summaries, MapServiceToSummary(&svcList.Items[i]))
 			}
-			mu.Lock()
-			counts["services"] = len(summaries)
-			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetServices(k8sNs, summaries) })
 		}
 		return nil
@@ -780,25 +739,13 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 			for i := range ingList.Items {
 				summaries = append(summaries, MapIngressToSummary(&ingList.Items[i]))
 			}
-			mu.Lock()
-			counts["ingresses"] = len(summaries)
-			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetIngresses(k8sNs, summaries) })
 		}
 		return nil
 	})
 
 	_ = g.Wait()
-
-	if ctx.Err() != nil || b.cache.Generation() != cacheGen {
-		slog.Info("loadAuxiliaryWorkloads discarded: context changed while loading", "namespace", activeNamespace)
-		return
-	}
-
-	if b.emitter != nil {
-		b.emitter(EventSidebarCountsUpdated, counts)
-	}
-	slog.Info("loadAuxiliaryWorkloads returned", "namespace", activeNamespace, "counts", counts)
+	slog.Info("loadAuxiliaryWorkloads returned", "namespace", activeNamespace)
 }
 
 // ============================================================================

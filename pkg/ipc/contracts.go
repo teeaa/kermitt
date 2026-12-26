@@ -45,10 +45,6 @@ const (
 	// Payload: []string
 	EventNamespacesReady = "k8s:namespaces:ready"
 
-	// EventSidebarCountsUpdated is fired when resource counts for sidebar badges are updated.
-	// Payload: map[string]int, with CountUnknown for what could not be counted
-	EventSidebarCountsUpdated = "k8s:sidebar-counts:updated"
-
 	// EventResourceChanged is fired when a Kubernetes resource is added, updated, or deleted via informers.
 	// Payload: ResourceChangeEvent
 	EventResourceChanged = "k8s:resource:changed"

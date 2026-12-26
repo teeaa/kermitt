@@ -1,7 +1,6 @@
 package ipc
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -58,20 +57,20 @@ func TestCountsTellUnknownFromNone(t *testing.T) {
 	if want := (ClusterConfigCounts{0, -1, -1, -1, -1, -1, -1, -1, -1}); err != nil || got != want {
 		t.Errorf("counts %+v, %v; want %+v", got, err, want)
 	}
+}
 
-	counts := make(chan map[string]int, 1)
-	b.SetCustomEmitter(emitterFunc(func(name string, data ...any) {
-		if name == EventSidebarCountsUpdated {
-			counts <- data[0].(map[string]int)
-		}
-	}))
+// The window asks for the namespaces itself, and gets the one of the context when it may not list them.
+func TestWarmUpDoesNotGuessTheNamespaces(t *testing.T) {
+	b := newBridgeFor(t, apiContext{"a", forbiddenAPI(t)})
+	events := &mockEmitter{}
+	b.SetCustomEmitter(events)
 	clientset, err := b.clientManager.GetClientset()
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.bootstrapper.loadAuxiliaryWorkloads(context.Background(), clientset, "shop")
-	if got := <-counts; len(got) != 7 || got["deployments"] != 0 || got["jobs"] != -1 || got["nodes"] != -1 {
-		t.Errorf("counts after the start: %v", got)
+	b.bootstrapper.loadAllNamespaces(t.Context(), clientset)
+	if len(events.events) != 0 {
+		t.Errorf("sent %v without the right to list the namespaces", events.events)
 	}
 }
 

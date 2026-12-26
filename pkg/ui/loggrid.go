@@ -70,6 +70,9 @@ func offsetAt(s string, col int) int {
 	if col <= 0 {
 		return 0
 	}
+	if col < len(s) && isPlain(s[:col+1]) { // eachRun would read on to the end of a long line
+		return col
+	}
 	found := len(s)
 	eachRun(s, func(r run, cells int) bool {
 		if col >= r.col+cells {

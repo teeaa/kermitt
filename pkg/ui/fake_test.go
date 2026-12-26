@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +19,10 @@ type fakeBridge struct {
 	ipc.KubeBridgeContract
 	mu    sync.Mutex
 	calls []string
-	emit  func(name string, data ...any)
+	extra []ipc.PodSummary // more pods of every workload
+
+	forwards []ipc.PortForward
+	emit     func(name string, data ...any)
 }
 
 func (b *fakeBridge) called(format string, args ...any) {
@@ -101,10 +106,12 @@ func (b *fakeBridge) GetConfigMaps(string) ([]ipc.ConfigMapSummary, error) { ret
 func (b *fakeBridge) GetSecrets(string) ([]ipc.SecretSummary, error)       { return nil, nil }
 
 func (b *fakeBridge) GetContainerDetails(string, string) ([]ipc.ContainerDetail, error) {
-	return []ipc.ContainerDetail{{Name: "app", Ready: true, Image: "acme/api:1.4.2"}, {Name: "sidecar", Image: "envoy:1.30"}}, nil
+	return []ipc.ContainerDetail{{Name: "app", Ready: true, Image: "acme/api:1.4.2", Ports: []string{"8080/TCP (http)", "9090/TCP"}}, {Name: "sidecar", Image: "envoy:1.30"}}, nil
 }
-func (b *fakeBridge) GetControllerPods(string, string, string) ([]ipc.PodSummary, error) {
-	return fakePods()[:3], nil
+func (b *fakeBridge) GetControllerPods(string, string, string, string) ([]ipc.PodSummary, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append(fakePods()[:3], b.extra...), nil
 }
 
 var fakeLines = []string{
@@ -150,6 +157,29 @@ func (b *fakeBridge) ExecResize(id string, cols, rows uint16) error {
 }
 func (b *fakeBridge) StopPodExec(id string) error {
 	b.called("stop %s", id)
+	return nil
+}
+
+func (b *fakeBridge) StartPortForward(r ipc.PortForwardRequest) (*ipc.PortForward, error) {
+	b.called("forward %s %s %s/%s %d to %d", r.ContextName, r.Kind, r.Namespace, r.Name, r.Port, r.LocalPort)
+	if r.LocalPort == 9999 {
+		return nil, &ipc.AppError{Message: "Port 9999 on this computer can't be used."}
+	}
+	f := ipc.PortForward{ID: r.Name, Namespace: r.Namespace, Kind: r.Kind, Name: r.Name, Port: r.Port, LocalPort: cmp.Or(r.LocalPort, 50123)}
+	b.mu.Lock()
+	b.forwards = append(b.forwards, f)
+	active := slices.Clone(b.forwards)
+	b.mu.Unlock()
+	b.emit(ipc.EventPortForwardsChanged, ipc.PortForwardsChanged{Active: active})
+	return &f, nil
+}
+func (b *fakeBridge) StopPortForward(id string) error {
+	b.called("stop %s", id)
+	b.mu.Lock()
+	b.forwards = slices.DeleteFunc(b.forwards, func(f ipc.PortForward) bool { return f.ID == id })
+	active := slices.Clone(b.forwards)
+	b.mu.Unlock()
+	b.emit(ipc.EventPortForwardsChanged, ipc.PortForwardsChanged{Active: active})
 	return nil
 }
 

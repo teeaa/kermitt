@@ -39,6 +39,7 @@ type KubeBridge struct {
 	emitter         EventEmitter
 	streamSequence  uint64
 	logBatcher      *logBatcher
+	forwards        portForwards
 }
 
 // Compile-time interface verification.
@@ -80,15 +81,8 @@ func NewKubeBridge(cm *kube.ClientManager, emitter ...EventEmitter) *KubeBridge 
 			if eventName == EventClusterRefresh {
 				b.workloadCache.ClearNamespaces()
 			} else if eventName == EventResourceChanged && len(optionalData) > 0 {
-				switch ev := optionalData[0].(type) {
-				case kube.ResourceChangeEvent:
-					if ev.ResourceType == "namespace" {
-						b.workloadCache.ClearNamespaces()
-					}
-				case ResourceChangeEvent:
-					if ev.ResourceType == "namespace" {
-						b.workloadCache.ClearNamespaces()
-					}
+				if ev, ok := optionalData[0].(ResourceChangeEvent); ok && ev.ResourceType == "namespace" {
+					b.workloadCache.ClearNamespaces()
 				}
 			}
 		}
@@ -144,6 +138,7 @@ func (b *KubeBridge) Close() {
 	if b.execManager != nil {
 		b.execManager.StopAll()
 	}
+	b.stopAllForwards()
 	if b.clientManager != nil {
 		b.clientManager.Close()
 	}
@@ -355,6 +350,7 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 	if b.execManager != nil {
 		b.execManager.StopAll()
 	}
+	b.stopAllForwards()
 
 	nextNamespace := "all"
 	if b.settingsStore != nil {
@@ -830,6 +826,17 @@ func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 		Previous:      req.Previous,
 		SinceSeconds:  req.SinceSeconds,
 		AllLines:      req.AllLines,
+		Reconnect: func() (kubernetes.Interface, error) {
+			cs, err := b.clientManager.GetStreamingClientsetForContext(req.ContextName)
+			if err != nil {
+				return nil, err
+			}
+			return cs, nil
+		},
+		OnStatus: func(status string) {
+			b.logBatcher.flush() // the lines from before must arrive first
+			b.emit(EventLogStreamStatus, StreamStatusPayload{StreamID: streamID, Status: status})
+		},
 	}
 
 	err = b.logManager.StartStream(
@@ -1157,17 +1164,14 @@ func (b *KubeBridge) GetJobLatestPod(kind, namespace, name string) (*PodSummary,
 }
 
 // GetControllerPods returns all active matching pods belonging to a controller workload (Deployment, StatefulSet, DaemonSet, Job, or Pod).
-func (b *KubeBridge) GetControllerPods(namespace, kind, name string) ([]PodSummary, error) {
-	slog.Info("GetControllerPods called", "kind", kind, "namespace", namespace, "name", name)
+func (b *KubeBridge) GetControllerPods(contextName, namespace, kind, name string) ([]PodSummary, error) {
+	slog.Info("GetControllerPods called", "context", contextName, "kind", kind, "namespace", namespace, "name", name)
 	ctx := b.getContext()
-	if b.clientManager == nil {
-		slog.Error("GetControllerPods failed: no active Kubernetes client manager", "kind", kind, "namespace", namespace, "name", name)
-		return make([]PodSummary, 0), NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
-	}
-	clientset, err := b.clientManager.GetClientset()
+	// Log windows stay open after a switch, and the new cluster can have a workload with the same name
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("GetControllerPods failed: unable to acquire clientset", "kind", kind, "namespace", namespace, "name", name, "error", err)
-		return make([]PodSummary, 0), NewAppError(ErrCodeConnectionRefused, "unable to acquire clientset", err.Error(), false)
+		return make([]PodSummary, 0), err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

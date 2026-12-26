@@ -12,9 +12,10 @@ func TestLogRouterKeepsLinesThatComeBeforeTheStreamID(t *testing.T) {
 	var r logRouter
 	var got []string
 	h := logHandler{
-		line: func(l ipc.LogPayload) { got = append(got, l.Line) },
-		end:  func(reason string) { got = append(got, "end:"+reason) },
-		fail: func(string) { got = append(got, "fail") },
+		line:   func(l ipc.LogPayload) { got = append(got, l.Line) },
+		status: func(status string) { got = append(got, status) },
+		end:    func(reason string) { got = append(got, "end:"+reason) },
+		fail:   func(string) { got = append(got, "fail") },
 	}
 	id, err := r.start(func() (string, error) {
 		r.event([]ipc.LogPayload{{StreamID: "a", Line: "1"}, {StreamID: "other", Line: "x"}})
@@ -24,10 +25,11 @@ func TestLogRouterKeepsLinesThatComeBeforeTheStreamID(t *testing.T) {
 		t.Fatalf("start() = %q, %v", id, err)
 	}
 	r.event([]ipc.LogPayload{{StreamID: "a", Line: "2"}, {StreamID: "b", Line: "not ours"}})
+	r.event(ipc.StreamStatusPayload{StreamID: "a", Status: ipc.StreamRestarted})
 	r.event(ipc.StreamErrorPayload{StreamID: "a"})
 	r.event(ipc.StreamEndPayload{StreamID: "a", Reason: "eof"})
 	r.event([]ipc.LogPayload{{StreamID: "a", Line: "after the end"}})
-	if want := []string{"1", "2", "fail", "end:eof"}; !slices.Equal(got, want) {
+	if want := []string{"1", "2", "restarted", "fail", "end:eof"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	if len(r.early) != 0 || len(r.active) != 0 {

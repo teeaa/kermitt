@@ -114,7 +114,7 @@ func TestPodErrors_KeepTheirCause(t *testing.T) {
 		"restart":   func(b *KubeBridge) error { return b.RestartPod("a", "shop", "p") },
 		"job pod":   func(b *KubeBridge) error { _, err := b.GetJobLatestPod("Job", "shop", "j"); return err },
 		"cron pod":  func(b *KubeBridge) error { _, err := b.GetJobLatestPod("CronJob", "shop", "c"); return err },
-		"ctrl pods": func(b *KubeBridge) error { _, err := b.GetControllerPods("shop", "Deployment", "d"); return err },
+		"ctrl pods": func(b *KubeBridge) error { _, err := b.GetControllerPods("a", "shop", "Deployment", "d"); return err },
 		"configmap": func(b *KubeBridge) error { _, err := b.GetConfigMapData("shop", "c"); return err },
 		"secret":    func(b *KubeBridge) error { return b.DeleteSecret("a", "shop", "s") },
 	}

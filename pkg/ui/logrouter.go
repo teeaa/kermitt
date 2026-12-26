@@ -8,9 +8,10 @@ import (
 
 // logHandler gets what one log stream sends, on the goroutine that reads it.
 type logHandler struct {
-	line func(ipc.LogPayload)
-	end  func(reason string)
-	fail func(message string)
+	line   func(ipc.LogPayload)
+	status func(status string)
+	end    func(reason string)
+	fail   func(message string)
 }
 
 // logRouter gives log events to the view that started their stream. It keeps those that arrive before the
@@ -62,6 +63,8 @@ func (r *logRouter) event(data any) bool {
 		for _, l := range e {
 			r.route(l.StreamID, l)
 		}
+	case ipc.StreamStatusPayload:
+		r.route(e.StreamID, e)
 	case ipc.StreamEndPayload:
 		r.route(e.StreamID, e)
 	case ipc.StreamErrorPayload:
@@ -91,6 +94,8 @@ func (r *logRouter) deliver(id string, event any) {
 	switch e := event.(type) {
 	case ipc.LogPayload:
 		h.line(e)
+	case ipc.StreamStatusPayload:
+		h.status(e.Status)
 	case ipc.StreamEndPayload:
 		delete(r.active, id)
 		h.end(e.Reason)

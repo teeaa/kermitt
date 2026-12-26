@@ -22,6 +22,9 @@ func (w *win) logWindow(target LogTarget) *logPane {
 	if len(target.Streams) == 1 {
 		kind, name = "Pod", target.Streams[0].Pod
 	}
+	if target.Kind != "" {
+		kind, name = target.Kind, target.Name
+	}
 	p := newLogPane(w, kind, namespace, name, target.Title)
 	p.context, p.previous = target.Context, target.Previous
 	p.text.timestamps, p.text.prefixes = true, len(target.Streams) > 1

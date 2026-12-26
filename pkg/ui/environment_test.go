@@ -1,6 +1,13 @@
 package ui
 
-import "testing"
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"github.com/teeaa/kermitt/pkg/ipc"
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
+)
 
 func TestClassifyEnvironment(t *testing.T) {
 	for _, tc := range []struct {
@@ -43,5 +50,93 @@ func TestClassifyEnvironment(t *testing.T) {
 		if env, _ := classifyEnvironment(name); env == envProduction {
 			t.Errorf("%q is taken for production", name)
 		}
+	}
+}
+
+func TestChosenEnvironmentWinsOverTheName(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the contexts", func() bool { return len(m.contexts) > 1 && !m.loadingContexts })
+	const context = "acme-staging"
+	m.openPicker("context")
+	at := slices.IndexFunc(m.contexts, func(c ipc.KubeContext) bool { return c.Name == context })
+	settle := func() {
+		t.Helper()
+		frames := 0
+		m.until(t, "a few frames", func() bool { frames++; return frames > 4 })
+	}
+	settle()
+	list, _ := m.ui.Bounds("picker-scroll")
+	b, ok := m.ui.Bounds(fmt.Sprintf("environment-%d", at))
+	if !ok {
+		t.Fatal("no button for the environment")
+	}
+	m.ui.PointerDown(b.X+5, b.Y+5)
+	settle()
+	m.ui.PointerUp(b.X+5, b.Y+5)
+	m.until(t, "room for the choice", func() bool { now, _ := m.ui.Bounds("picker-scroll"); return now.H > list.H })
+	if !m.isOpen(pickerID+"context") || m.context == context {
+		t.Fatal("the button chose the context")
+	}
+
+	for env, want := range map[environment]string{envProduction: "PROD", envStaging: "STAGE", envDev: "DEV", envUnknown: "", guessEnvironment: "STAGE"} {
+		m.prefs.setEnvironment(context, env)
+		if _, label := m.prefs.environment(context); label != want || m.prefs.chosenEnvironment(context) != env {
+			t.Errorf("%q gives %q, want %q", env, label, want)
+		}
+	}
+	if env, _ := m.prefs.environment("acme-prod"); env != envProduction {
+		t.Errorf("another context became %q", env)
+	}
+}
+
+func TestDeletingInProductionNeedsTheName(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	pod := fakePods()[0]
+	typed := func() bool { _, ok := m.ui.Lookup("confirm-name"); return ok }
+	ask := func() {
+		t.Helper()
+		m.runTool("kill", pod)
+		m.until(t, "the question", func() bool { b, _ := m.ui.Bounds("confirm-do"); return b.H > 0 })
+	}
+
+	ask()
+	if typed() {
+		t.Error("asks for the name although the option is off")
+	}
+	m.close("confirm")
+	m.prefs.set(typeToDeleteKey, "true")
+	m.prefs.setEnvironment("acme-prod", envDev)
+	ask()
+	if typed() {
+		t.Error("asks for the name in development")
+	}
+	m.close("confirm")
+
+	m.prefs.setEnvironment("acme-prod", guessEnvironment)
+	ask()
+	disabled := func() bool { w, _ := m.ui.Lookup("confirm-do"); return w.Disabled }
+	if !typed() || !disabled() || m.ui.Focused() != "confirm-name" {
+		t.Fatalf("field %v, button disabled %v, focus on %q", typed(), disabled(), m.ui.Focused())
+	}
+	m.ui.TextInput(pod.Name[:5])
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	settle := func() {
+		t.Helper()
+		frames := 0
+		m.until(t, "a few frames", func() bool { frames++; return frames > 4 })
+	}
+	settle()
+	if !disabled() || !m.isOpen("confirm") {
+		t.Error("a part of the name is enough")
+	}
+	m.ui.TextInput(pod.Name[5:])
+	m.until(t, "the button", func() bool { return !disabled() })
+	_ = m.ui.Focus("confirm-do")
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	m.until(t, "the dialog to close", func() bool { return !m.isOpen("confirm") })
+	if !b.has("delete acme-prod default/" + pod.Name) {
+		t.Errorf("calls %q", b.calls)
 	}
 }

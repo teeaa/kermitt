@@ -24,6 +24,12 @@ type LogStreamOptions struct {
 	Previous      bool
 	SinceSeconds  *int64
 	AllLines      bool
+
+	// Reconnect gives the client to go on with when a followed stream ends before its container has finished.
+	// An error means to try again later. It needs Timestamps; without Reconnect, the stream ends there.
+	Reconnect func() (kubernetes.Interface, error)
+	// OnStatus is told when the stream is interrupted and goes on, in order with the lines.
+	OnStatus func(status string)
 }
 
 type streamEntry struct {
@@ -149,7 +155,6 @@ func (m *LogStreamManager) StartStream(
 				slog.Error("[LOGS] Panic recovered in log stream reader", "streamId", streamID, "panic", r)
 			}
 		}()
-		defer stream.Close()
 		defer func() {
 			m.mu.Lock()
 			if current, ok := m.activeStreams[streamID]; ok && current == entry {
@@ -159,25 +164,20 @@ func (m *LogStreamManager) StartStream(
 			cancel()
 		}()
 
-		reader := bufio.NewReaderSize(stream, 64*1024)
+		var follower *logFollower
+		if follow && opts.Reconnect != nil {
+			follower = newLogFollower(opts, podLogOpts)
+		}
 		var readErr error
 		for {
-			var line string
-			if line, readErr = readLogLine(reader); readErr != nil {
+			readErr = readLog(streamCtx, stream, follower, onLine)
+			_ = stream.Close()
+			if follower == nil || streamCtx.Err() != nil {
 				break
 			}
-			select {
-			case <-streamCtx.Done():
-				slog.Debug("[LOGS] Stream context cancelled", "streamId", streamID)
-				if onEnd != nil {
-					onEnd("context_cancelled")
-				}
-				return
-			default:
-			}
-
-			if onLine != nil {
-				onLine(line)
+			if stream = follower.reopen(streamCtx, errors.Is(readErr, io.EOF)); stream == nil {
+				readErr = io.EOF
+				break
 			}
 		}
 
@@ -189,12 +189,33 @@ func (m *LogStreamManager) StartStream(
 		}
 
 		if onEnd != nil {
-			onEnd("eof")
+			if streamCtx.Err() != nil {
+				onEnd("context_cancelled")
+			} else {
+				onEnd("eof")
+			}
 		}
 		slog.Debug("[LOGS] Stream session concluded", "streamId", streamID)
 	}()
 
 	return nil
+}
+
+// readLog gives the lines of a stream to onLine until it ends, without those that follower has had before.
+func readLog(ctx context.Context, stream io.Reader, follower *logFollower, onLine func(line string)) error {
+	reader := bufio.NewReaderSize(stream, 64*1024)
+	for {
+		line, err := readLogLine(reader)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			return err
+		}
+		if onLine != nil && (follower == nil || follower.isNew(line)) {
+			onLine(line)
+		}
+	}
 }
 
 const (

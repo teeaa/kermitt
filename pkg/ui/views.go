@@ -405,6 +405,7 @@ func newServices(m *mainWindow) *listView[ipc.ServiceSummary] {
 			menu: func(s item) []menuItem {
 				return slices.Concat([]menuItem{
 					{icon: lucide.FileCode, label: "View YAML", do: func() { m.openYAML("service", s.Namespace, s.Name) }},
+					m.forwardServiceItem(s),
 					menuLine,
 					{icon: lucide.Copy, label: "Copy name", do: func() { m.copy(s.Name, "Service name copied") }},
 				}, m.copyIfSet(lucide.Network, "Copy cluster IP", s.ClusterIP, "Cluster IP copied"),

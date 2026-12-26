@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"log/slog"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -26,7 +27,7 @@ func (m *mainWindow) openSettings() {
 	d := &settingsDialog{m: m, tab: "appearance"}
 	m.open(dialog{id: settingsID, title: "Settings", width: 600, height: max(420, m.ui.Viewport.H*.8)},
 		m.region("settings-tabs", func() fluidui.Element {
-			return row(m.segmented("Settings", []choice{{value: "appearance", label: "Appearance"}, {value: "tools", label: "Quick tools"}, {value: "alerts", label: "Alerts"}}, d.tab, func(tab string) {
+			return row(m.segmented("Settings", []choice{{value: "appearance", label: "Appearance"}, {value: "tools", label: "Quick tools"}, {value: "alerts", label: "Alerts"}, {value: "safety", label: "Safety"}}, d.tab, func(tab string) {
 				d.tab = tab
 				m.redraw("settings-tabs", "settings-body")
 			}))
@@ -43,6 +44,8 @@ func (d *settingsDialog) body() fluidui.Element {
 		sections = d.appearance()
 	case "tools":
 		sections = d.tools()
+	case "safety":
+		sections = d.safety()
 	default:
 		sections = d.alerts()
 	}
@@ -252,6 +255,15 @@ func (d *settingsDialog) alerts() []fluidui.Element {
 				d.redraw()
 			})).Gap(8),
 	}
+}
+
+// ---- Safety ----
+
+func (d *settingsDialog) safety() []fluidui.Element {
+	m := d.m
+	return []fluidui.Element{d.section("Production", row(),
+		m.checkbox("Type the name before deleting something", m.prefs.typeToDelete(), func(on bool) { m.prefs.set(typeToDeleteKey, strconv.FormatBool(on)) }),
+		text("Kermitt guesses from a context's name whether it is production. To set it yourself, open the list of contexts and press the label beside the name.", textBody, m.pal.muted))}
 }
 
 // alert tells the user about pods in the ways that they chose.

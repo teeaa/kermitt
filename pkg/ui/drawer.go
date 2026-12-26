@@ -478,7 +478,9 @@ func (d *drawer) openWorkload(kind, name, namespace string) {
 	p.text.prefixes, p.resolved = true, false
 	d.showNew(p)
 	generation := p.generation
-	async(d.m.win, func() ([]ipc.PodSummary, error) { return d.m.Bridge.GetControllerPods(namespace, kind, name) }, func(pods []ipc.PodSummary, err error) {
+	async(d.m.win, func() ([]ipc.PodSummary, error) {
+		return d.m.Bridge.GetControllerPods(p.context, namespace, kind, name)
+	}, func(pods []ipc.PodSummary, err error) {
 		if generation != p.generation { // closed
 			return
 		}
@@ -492,10 +494,14 @@ func (d *drawer) openWorkload(kind, name, namespace string) {
 		case len(pods) == 0:
 			say(fmt.Sprintf("%s %q in namespace %q has no pods now.", kind, name, namespace), false)
 		default:
-			if !p.renamed {
-				p.title = name + " (" + podCount(len(pods)) + ")"
-			}
 			p.addPods(pods)
+			for i, pod := range pods {
+				delete(p.others, pod.Name)
+				if i >= maxStreams {
+					p.others[pod.Name] = podWaiting
+				}
+			}
+			p.retitle()
 			p.startAll()
 		}
 		p.stateChanged()

@@ -3,6 +3,8 @@ package ipc
 import (
 	"fmt"
 	"time"
+
+	"github.com/teeaa/kermitt/pkg/kube"
 )
 
 // ============================================================================
@@ -21,6 +23,14 @@ const (
 	// EventLogStreamEnd is fired when a log stream reaches EOF or is closed.
 	// Payload: StreamEndPayload
 	EventLogStreamEnd = "k8s:log:end"
+
+	// EventLogStreamStatus is fired when a log stream is interrupted, and when it goes on.
+	// Payload: StreamStatusPayload
+	EventLogStreamStatus = "k8s:log:status"
+
+	// EventPortForwardsChanged is fired when a port forward starts or ends.
+	// Payload: PortForwardsChanged
+	EventPortForwardsChanged = "k8s:port-forwards:changed"
 
 	// EventContextChanged is fired when the active Kubernetes context is changed.
 	// Payload: KubeContext
@@ -60,15 +70,9 @@ const (
 // RefreshFromWatch is the EventClusterRefresh payload sent for informer changes.
 const RefreshFromWatch = "watch"
 
-// ResourceChangeEvent represents a real-time event dispatched when a Kubernetes resource changes.
-type ResourceChangeEvent struct {
-	ResourceType string `json:"resourceType"` // "pod", "namespace", etc.
-	Action       string `json:"action"`       // "add", "update", "delete"
-	Name         string `json:"name"`
-	Namespace    string `json:"namespace"`
-	Phase        string `json:"phase,omitempty"`
-	Context      string `json:"context"` // the cluster it happened in
-}
+// ResourceChangeEvent tells that a pod or namespace changed. It is the type that the informers send, as
+// events go to the interface as they are.
+type ResourceChangeEvent = kube.ResourceChangeEvent
 
 // ============================================================================
 // Error Envelope & Types
@@ -387,6 +391,46 @@ type StreamEndPayload struct {
 	Reason   string `json:"reason"` // "eof", "stopped", "context_switched"
 }
 
+// Values of StreamStatusPayload.Status.
+const (
+	StreamReconnecting = kube.LogReconnecting
+	StreamReconnected  = kube.LogReconnected
+	StreamRestarted    = kube.LogRestarted // reconnected, and the container has restarted
+)
+
+// StreamStatusPayload tells that a log stream was interrupted, or goes on. It arrives between the lines
+// from before and after.
+type StreamStatusPayload struct {
+	StreamID string `json:"streamId"`
+	Status   string `json:"status"`
+}
+
+// PortForwardRequest asks to make a port of a pod or service available on this computer.
+type PortForwardRequest struct {
+	ContextName string `json:"contextName"`
+	Namespace   string `json:"namespace"`
+	Kind        string `json:"kind"` // "Pod" or "Service"
+	Name        string `json:"name"`
+	Port        int    `json:"port"`
+	LocalPort   int    `json:"localPort"` // 0 for any free one
+}
+
+// PortForward is a port on 127.0.0.1 that leads to one in the cluster.
+type PortForward struct {
+	ID        string `json:"id"`
+	Namespace string `json:"namespace"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Port      int    `json:"port"`
+	LocalPort int    `json:"localPort"`
+}
+
+// PortForwardsChanged holds the port forwards that are open now.
+type PortForwardsChanged struct {
+	Active []PortForward `json:"active"`
+	Lost   *PortForward  `json:"lost,omitempty"` // one that just ended by itself
+}
+
 // ExecRequest defines the parameters required to establish an interactive pod exec session.
 type ExecRequest struct {
 	ContextName   string `json:"contextName"`
@@ -563,7 +607,7 @@ type KubeBridgeContract interface {
 	GetJobLatestPod(kind, namespace, name string) (*PodSummary, error)
 
 	// GetControllerPods returns all active matching pods for a given workload controller.
-	GetControllerPods(namespace, kind, name string) ([]PodSummary, error)
+	GetControllerPods(contextName, namespace, kind, name string) ([]PodSummary, error)
 
 	// GetApplicationLogs returns all log lines currently stored in the in-memory application ring buffer.
 	GetApplicationLogs() ([]string, error)
@@ -633,6 +677,12 @@ type KubeBridgeContract interface {
 
 	// StopPodExec gracefully terminates an active pod exec session.
 	StopPodExec(sessionID string) error
+
+	// StartPortForward makes a port of a pod or service available on 127.0.0.1.
+	StartPortForward(req PortForwardRequest) (*PortForward, error)
+
+	// StopPortForward ends a port forward.
+	StopPortForward(id string) error
 
 	// CopyToClipboard copies text to the native system clipboard using Wails runtime.
 	CopyToClipboard(text string) error

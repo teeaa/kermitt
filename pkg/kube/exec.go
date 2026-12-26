@@ -145,6 +145,7 @@ type ExecSession struct {
 type ExecSessionManager struct {
 	mu       sync.RWMutex
 	sessions map[string]*ExecSession
+	sequence atomic.Uint64
 }
 
 // NewExecSessionManager initializes an ExecSessionManager instance.
@@ -189,7 +190,7 @@ func (m *ExecSessionManager) StartSession(
 		}
 	}
 
-	sessionID := fmt.Sprintf("exec-%d-%s", time.Now().UnixNano(), podName)
+	sessionID := fmt.Sprintf("exec-%d-%s", m.sequence.Add(1), podName)
 
 	stdinReader, stdinWriter := io.Pipe()
 	sizeQueue := newTerminalSizeQueue()
@@ -270,7 +271,8 @@ func (m *ExecSessionManager) StartSession(
 			if err != nil {
 				slog.Warn("Failed to create SPDY executor", "error", err, "command", cmd)
 				finalErr = err
-				continue
+				finalExitCode = 1
+				break // another shell would fail the same way
 			}
 
 			var firstOutput atomic.Pointer[string]

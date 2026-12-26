@@ -949,6 +949,11 @@ func (b *KubeBridge) StartPodExec(req ExecRequest) (string, error) {
 		slog.Error("StartPodExec failed", "pod", req.PodName, "namespace", req.Namespace, "error", err)
 		return "", apiError(err, "failed to start pod exec session")
 	}
+	// A context switch or Close from before the session was registered did not stop it
+	if b.getContext().Err() != nil || b.clientManager.GetCurrentContext() != req.ContextName {
+		_ = b.execManager.StopSession(sessionID)
+		return "", clientError(kube.ErrContextChanged)
+	}
 
 	slog.Info("StartPodExec returned", "sessionId", sessionID, "pod", req.PodName)
 	return sessionID, nil

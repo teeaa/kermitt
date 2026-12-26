@@ -151,3 +151,24 @@ func TestStartStream_StopsConnectingWithItsContext(t *testing.T) {
 		t.Fatal("still connecting")
 	}
 }
+
+func TestStartStream_FailsWhenItsContextEndsAsItConnects(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: "http://cluster", Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		cancel()
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("a\n"))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewLogStreamManager()
+	defer mgr.StopAll()
+	err = mgr.StartStream(ctx, clientset, "s", LogStreamOptions{Namespace: "ns", PodName: "api"}, nil, nil, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	if mgr.HasStream("s") {
+		t.Error("the stream is still registered")
+	}
+}

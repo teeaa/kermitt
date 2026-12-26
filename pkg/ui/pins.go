@@ -56,7 +56,7 @@ func podPattern(podName string) string {
 			return m[1] + "-*"
 		}
 	}
-	return podName + "-*"
+	return podName
 }
 
 func pinLabel(pattern string) string {

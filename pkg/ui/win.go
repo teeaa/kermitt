@@ -424,6 +424,9 @@ func (w *win) close(id string) {
 		}
 	}
 	delete(w.dialogs, id)
+	if id == suggestionsID {
+		w.suggested = "" // or Enter would still pick it
+	}
 	_ = w.ui.CloseOverlay(id)              // gives the focus back
 	_ = w.ui.RemoveTree(id + anchorSuffix) // only popovers have one
 	if err := w.ui.RemoveTree(id); err != nil {

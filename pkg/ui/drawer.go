@@ -210,7 +210,7 @@ func (d *drawer) tabBar() fluidui.Element {
 		if t.pane != nil && t.pane.terminated() {
 			ink = m.pal.dim
 		}
-		e := row(icon(glyph, 14, mark), clipped(t.name(), textBody, ink), iconButton("Close "+t.name(), lucide.X, 20, func() { d.closeTab(t) }).TabDisabled()).
+		e := row(icon(glyph, 14, mark), clipped(t.name(), textBody, ink), iconButton("Close "+t.name(), lucide.X, 20, func() { d.closeTab(t) }).WithTabStop(never)).
 			Gap(6).Padding(0, 4, 0, 10).Height(fluidui.Px(30)).MaxWidth(fluidui.Px(260)).MinWidth(fluidui.Px(70)).Radius(6)
 		if t == d.active {
 			e = e.Background(fluidui.Solid(m.pal.active))

@@ -332,7 +332,9 @@ func (m *mainWindow) openPicker(what string) {
 			if i == at {
 				e = e.Background(fluidui.Solid(p.hover))
 			}
-			rows = append(rows, m.pressable(e.ID("option-"+strconv.Itoa(i)), o.label, o.value == current, func() { choose(o) }).TabDisabled())
+			e = m.pressable(e.ID("option-"+strconv.Itoa(i)), o.label, o.value == current, func() { choose(o) })
+			e.Children[0] = e.Children[0].WithTabStop(never) // the arrow keys choose
+			rows = append(rows, e)
 			if what == "context" && o.value == labelling {
 				height += rowHeight + 4
 				rows = append(rows, row(m.segmented("Environment of "+o.label, []choice{

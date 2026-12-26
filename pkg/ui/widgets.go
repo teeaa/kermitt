@@ -152,21 +152,26 @@ func (w *win) historyInput(id, key, placeholder string, value *fluidui.Property[
 	}
 	var offer func()
 	offer = func() {
-		found := matches()
-		w.close(suggestionsID)
+		found, chosen := matches(), w.suggested
+		w.hideSuggestions()
 		if len(found) == 0 {
 			return
+		}
+		if slices.Contains(found, chosen) { // it may have been forgotten
+			w.suggested = chosen
 		}
 		rows := []fluidui.Element{text("Used before", textSmall, w.pal.muted).Height(fluidui.Px(suggestionH)).Padding(4, 8).NoShrink()}
 		for _, h := range found {
 			r := row(clipped(h, textBody, w.pal.text).Grow(1), iconButton("Forget "+h, lucide.X, smallH, func() {
 				w.prefs.forget(key, h)
 				offer()
-			}).TabDisabled()).Gap(6).Height(fluidui.Px(suggestionH)).Padding(0, 0, 0, 8).Radius(6).NoShrink()
+			}).WithTabStop(never)).Gap(6).Height(fluidui.Px(suggestionH)).Padding(0, 0, 0, 8).Radius(6).NoShrink()
 			if h == w.suggested {
 				r = r.Background(fluidui.Solid(w.pal.hover))
 			}
-			rows = append(rows, w.pressable(r, h, h == w.suggested, func() { pick(h) }).TabDisabled())
+			r = w.pressable(r, h, h == w.suggested, func() { pick(h) })
+			r.Children[0] = r.Children[0].WithTabStop(never) // the arrow keys choose
+			rows = append(rows, r)
 		}
 		w.showSuggestions(id, rows)
 	}
@@ -281,7 +286,10 @@ func (w *win) showSuggestions(field string, rows []fluidui.Element) {
 	w.view.Invalidate()
 }
 
-// pressable makes a container one button. Controls inside it still work on their own.
+// never is the WithTabStop of what the Tab key skips, as other keys do the same.
+func never() bool { return false }
+
+// pressable makes a container one button, which is its first child. Controls inside it still work on their own.
 func (w *win) pressable(e fluidui.Element, name string, on bool, do func()) fluidui.Element {
 	area := &pressArea{w: w, on: on, do: do, cursor: fluidui.CursorPointer}
 	if e.Widget != nil {

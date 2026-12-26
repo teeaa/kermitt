@@ -434,7 +434,6 @@ func (b *KubeBridge) SetNamespace(namespace string) error {
 	}
 
 	b.emit(EventNamespaceChanged, map[string]string{"namespace": namespace})
-	b.emit(EventClusterRefresh, nil)
 	slog.Info("SetNamespace returned", "namespace", namespace)
 	return nil
 }

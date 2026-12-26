@@ -478,6 +478,7 @@ func (m *mainWindow) switchContext(name string, done func()) {
 		m.closeAll()
 		m.drawer.close()
 		m.pods.reset()
+		m.monitor = alertMonitor{}
 		m.overview, m.health, m.namespaces = nil, nil, nil
 		m.counts, m.errors, m.expandedError = ipc.ClusterConfigCounts{}, nil, ""
 		m.redraw("problems")

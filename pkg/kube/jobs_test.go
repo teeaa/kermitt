@@ -8,6 +8,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -47,6 +48,13 @@ func TestGenerateJobName(t *testing.T) {
 			timestamp: 1712222222,
 			wantMax:   63,
 		},
+		{
+			name:      "Name cut off after a dot",
+			baseName:  strings.Repeat("a", 44) + ".daily",
+			action:    "manual",
+			timestamp: 1712345678,
+			wantMax:   63,
+		},
 	}
 
 	for _, tt := range tests {
@@ -55,8 +63,8 @@ func TestGenerateJobName(t *testing.T) {
 			if len(got) > tt.wantMax {
 				t.Errorf("GenerateJobName() len = %d, want <= %d (result: %q)", len(got), tt.wantMax, got)
 			}
-			if strings.HasSuffix(got, "-") || strings.HasPrefix(got, "-") {
-				t.Errorf("GenerateJobName() produced invalid leading/trailing dash: %q", got)
+			if problems := validation.IsDNS1123Subdomain(got); len(problems) > 0 {
+				t.Errorf("GenerateJobName() = %q: %v", got, problems)
 			}
 			if !strings.Contains(got, tt.action) {
 				t.Errorf("GenerateJobName() missing action %q in %q", tt.action, got)

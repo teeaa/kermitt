@@ -86,6 +86,79 @@ func TestStreamReconnectsUntilTheContainerHasFinished(t *testing.T) {
 	})
 }
 
+// While a pod gets a new sandbox, for example after its node restarted, its container has no ID, and the
+// server gives the log of the run that ended.
+func TestStreamWaitsWhileTheContainerIsReplaced(t *testing.T) {
+	first, second := time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC), time.Date(2026, 1, 1, 0, 0, 9, 0, time.UTC)
+	running := func(id string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: "app", ContainerID: id, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
+	}
+	ended := corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ContainerID: "r1", FinishedAt: metav1.NewTime(first.Add(time.Second))}}
+	replaced := corev1.ContainerStatus{Name: "app", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}}, LastTerminationState: ended}
+	restarted := running("r2")
+	restarted.LastTerminationState = ended
+
+	for name, tt := range map[string]struct {
+		statuses []corev1.ContainerStatus // one for each time the pod is read, after which it is done
+		want     []string
+	}{
+		"at the first reconnect": {
+			[]corev1.ContainerStatus{replaced, replaced, restarted},
+			[]string{"a", LogReconnecting, LogRestarted, "b", LogReconnecting, "eof"},
+		},
+		"at a later reconnect": {
+			[]corev1.ContainerStatus{running("r1"), replaced, replaced, restarted},
+			[]string{"a", LogReconnecting, LogReconnected, LogReconnecting, LogRestarted, "b", LogReconnecting, "eof"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clientset := fake.NewClientset()
+				var mu sync.Mutex
+				var got []string
+				say := func(s string) {
+					mu.Lock()
+					defer mu.Unlock()
+					got = append(got, s)
+				}
+				log := first.Format(time.RFC3339Nano) + " a\n"
+				left := tt.statuses
+				clientset.PrependReactor("get", "pods", func(a clienttesting.Action) (bool, runtime.Object, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					if a.GetSubresource() == "log" {
+						return true, &runtime.Unknown{Raw: []byte(log)}, nil
+					}
+					pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}}
+					if len(left) == 0 {
+						pod.Status.Phase = corev1.PodSucceeded
+						return true, pod, nil
+					}
+					pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: left[:1]}
+					if left[0].ContainerID == "r2" {
+						log = second.Format(time.RFC3339Nano) + " b\n"
+					}
+					left = left[1:]
+					return true, pod, nil
+				})
+				err := NewLogStreamManager().StartStream(context.Background(), clientset, "s", LogStreamOptions{
+					Namespace: "ns", PodName: "api", ContainerName: "app", Follow: true, Timestamps: true,
+					Reconnect: func() (kubernetes.Interface, error) { return clientset, nil },
+					OnStatus:  say,
+				}, func(line string) { say(line[len(line)-1:]) }, func(reason string) { say(reason) }, func(err error) { t.Error(err) })
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Minute)
+				synctest.Wait()
+				if !slices.Equal(got, tt.want) {
+					t.Errorf("got  %q\nwant %q", got, tt.want)
+				}
+			})
+		})
+	}
+}
+
 func TestStreamEndsWhenItsContainerIsGone(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// A pod of a StatefulSet can come back under the same name with other containers

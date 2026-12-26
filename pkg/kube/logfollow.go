@@ -108,11 +108,13 @@ func (f *logFollower) reopen(ctx context.Context, complete bool) io.ReadCloser {
 		if container.Name == "" { // the pod was replaced by one without this container
 			return nil
 		}
-		if complete && (f.run == "" || f.run == status.ContainerID) {
+		// Without an ID the container is being replaced, and its log is still that of the run that ended
+		replaced := status.ContainerID == ""
+		if complete && (f.run == "" || replaced || f.run == status.ContainerID) {
 			if containerFinished(pod, container, status) {
 				return nil
 			}
-			if f.run != "" && status.State.Running == nil {
+			if (f.run != "" || replaced) && status.State.Running == nil {
 				continue // it has not started again
 			}
 		}
@@ -136,7 +138,7 @@ func (f *logFollower) reopen(ctx context.Context, complete bool) io.ReadCloser {
 		} else {
 			f.status(LogReconnected)
 		}
-		f.run = status.ContainerID
+		f.run = cmp.Or(status.ContainerID, f.run)
 		slog.Info("[LOGS] Reconnected log stream", "pod", f.opts.PodName, "container", container.Name)
 		return stream
 	}
@@ -144,8 +146,11 @@ func (f *logFollower) reopen(ctx context.Context, complete bool) io.ReadCloser {
 
 // restarted is whether another run of the container is being read than before.
 func (f *logFollower) restarted(status corev1.ContainerStatus) bool {
+	if status.ContainerID == "" {
+		return false
+	}
 	if f.run != "" {
-		return status.ContainerID != "" && status.ContainerID != f.run
+		return status.ContainerID != f.run
 	}
 	// Which run was read first is not known, but the one before this ended after the newest line
 	before, since := status.LastTerminationState.Terminated, f.last

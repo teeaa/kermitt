@@ -74,6 +74,49 @@ func TestPopoversOutliveARedrawOfTheirControl(t *testing.T) {
 	}
 }
 
+func TestPickerFollowsWhatChangesWhileItIsOpen(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the contexts", func() bool { return len(m.contexts) == 3 && !m.loadingContexts && len(m.namespaces) == 3 })
+	m.prefs.set(themeModeKey, "dark")
+	m.until(t, "the dark theme", func() bool { return m.pal.dark && len(m.dirty) == 0 })
+	m.context = "docker-desktop" // the last one
+	m.openPicker("context")
+	m.until(t, "the list", func() bool { _, ok := m.ui.Bounds("option-2"); return ok && !m.loadingContexts && len(m.dirty) == 0 })
+
+	m.prefs.set(themeModeKey, "light")
+	m.until(t, "the light theme", func() bool { return !m.pal.dark && len(m.dirty) == 0 })
+	if chosen, _ := m.ui.Lookup("option-2"); chosen.Surface.Fill.Color != m.pal.hover {
+		t.Errorf("the chosen line has the color %v of the previous theme, want %v", chosen.Surface.Fill.Color, m.pal.hover)
+	}
+
+	// Enter before the shorter list is drawn must not choose a context that was not marked
+	m.contexts = m.contexts[:2]
+	if err := m.ui.KeyDownWithModifiers(fluidui.KeyEnter, fluidui.Modifiers{}); err != nil {
+		t.Fatal(err)
+	}
+	m.redraw("picker-list")
+	m.until(t, "the shorter list", func() bool { _, ok := m.ui.Lookup("option-2"); return !ok && len(m.dirty) == 0 })
+	if m.context != "docker-desktop" {
+		t.Fatalf("Enter chose %q", m.context)
+	}
+	if err := m.ui.KeyDownWithModifiers(fluidui.KeyEnter, fluidui.Modifiers{}); err != nil {
+		t.Fatal(err)
+	}
+	m.until(t, "the last context that is left", func() bool { return m.context == "acme-staging" })
+}
+
+// A screen reader can press the button of the other picker, which a click or the Tab key can't reach.
+func TestOpeningAPickerClosesTheOther(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	for _, what := range []string{"context", "namespace", "context"} {
+		m.openPicker(what)
+		if !m.isOpen(pickerID+what) || len(m.dialogs) != 1 {
+			t.Fatalf("the %s picker is not the only one open", what)
+		}
+	}
+}
+
 func TestCmdClickSelectsSeveralPods(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	m.until(t, "the pods on screen", func() bool { b, _ := m.ui.Bounds(m.pods.id()); return len(m.pods.items) > 2 && b.H > 300 })

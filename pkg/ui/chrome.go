@@ -259,7 +259,11 @@ func (m *mainWindow) pickerChanged(what string) {
 
 // openPicker shows a list to search. The focus stays in the field, and the arrow keys move in the list.
 func (m *mainWindow) openPicker(what string) {
-	p := m.pal
+	for _, other := range []string{"context", "namespace"} {
+		if other != what {
+			m.close(pickerID + other) // a screen reader can press the button of one while the other is open
+		}
+	}
 	query := ""
 	options, current, _ := m.pickerOptions(what)
 	at := max(0, slices.IndexFunc(options, func(o pickerOption) bool { return o.value == current }))
@@ -291,6 +295,7 @@ func (m *mainWindow) openPicker(what string) {
 		width = 460 // for the environments
 	}
 	list := func() fluidui.Element {
+		p := m.pal
 		found := matches()
 		at = max(0, min(at, len(found)-1))
 		_, _, loading := m.pickerOptions(what)
@@ -348,7 +353,7 @@ func (m *mainWindow) openPicker(what string) {
 			return false
 		}
 		found := matches()
-		if len(found) == 0 {
+		if at >= len(found) { // empty, or shorter than the list on screen, which is about to be redrawn
 			return false
 		}
 		switch key {

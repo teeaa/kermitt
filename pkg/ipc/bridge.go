@@ -332,12 +332,12 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 		return NewAppError(ErrCodeContextNotFound, fmt.Sprintf("Failed to switch context to %q", contextName), err.Error(), false)
 	}
 
+	b.bootstrapper.StopWarmUp() // so that nothing from the previous cluster is reported or cached after this
 	// Flush only once the new clientset is live. Requests still in flight against the previous
 	// cluster hold an older cache generation, so their results are discarded rather than cached.
 	if b.workloadCache != nil {
 		b.workloadCache.Clear()
 	}
-	b.bootstrapper.StopWarmUp() // so that nothing from the previous cluster is reported after this
 
 	// Notice: Log streams are preserved across context switches so dedicated
 	// streaming log windows continue updating even if main context changes.
@@ -641,11 +641,11 @@ func (b *KubeBridge) addPodMetrics(ctx context.Context, pods []PodSummary, names
 		usage, ok = b.workloadCache.GetPodMetrics(namespace)
 	}
 	if !ok {
+		cacheGen := b.workloadCache.Generation()
 		metricsClient, err := b.clientManager.GetMetricsClientset()
 		if err != nil || metricsClient == nil {
 			return
 		}
-		cacheGen := b.workloadCache.Generation()
 		usage = kube.FetchPodMetrics(ctx, metricsClient, namespace)
 		b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetPodMetrics(namespace, usage) })
 	}

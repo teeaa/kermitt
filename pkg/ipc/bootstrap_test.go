@@ -506,6 +506,47 @@ func TestSwitchContext_StopsWarmUpOfPreviousCluster(t *testing.T) {
 	}
 }
 
+// What the warm-up still stores while it is being stopped is of the previous cluster.
+func TestSwitchContext_ForgetsWhatTheWarmUpStoredLast(t *testing.T) {
+	b := newBridgeFor(t, apiContext{"a", emptyAPI(t)}, apiContext{"b", emptyAPI(t)})
+	cache, warmUp := b.workloadCache, b.bootstrapper
+	ctx, cancel := context.WithCancel(t.Context())
+	warmUp.cancelWarmUp = cancel
+	warmUp.warmUp.Go(func() {
+		<-ctx.Done()
+		cache.IfCurrent(cache.Generation(), func() { cache.SetNodes([]NodeSummary{{Name: "node-of-a"}}) })
+	})
+	if err := b.SwitchContext("b"); err != nil {
+		t.Fatal(err)
+	}
+	if nodes, ok := cache.GetNodes(); ok {
+		t.Errorf("the cache of b has %v", nodes)
+	}
+}
+
+func TestAddPodMetrics_DoesNotCacheThoseOfThePreviousCluster(t *testing.T) {
+	a := emptyAPI(t)
+	b := newBridgeFor(t, apiContext{"a", a}, apiContext{"b", emptyAPI(t)})
+	cache := b.workloadCache
+	cache.genMu.Lock() // so that the request waits where it reads the generation
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.addPodMetrics(t.Context(), nil, "shop", false)
+	}()
+	time.Sleep(200 * time.Millisecond)
+	err := b.clientManager.SwitchContext("b")
+	cache.generation++ // as Clear does
+	cache.genMu.Unlock()
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, cached := cache.GetPodMetrics("shop"); cached && a.count(http.MethodGet, "/apis/metrics.k8s.io/v1beta1/namespaces/shop/pods") != 0 {
+		t.Error("the metrics of a are cached for b")
+	}
+}
+
 // emptyAPI has nothing in it, and keeps watches open.
 func emptyAPI(t *testing.T) *fakeAPI {
 	return newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {

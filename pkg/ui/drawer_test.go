@@ -179,7 +179,7 @@ func TestLogShowsRestartsAndReconnects(t *testing.T) {
 	m.drawer.openPod(fakePods()[0], false)
 	pane := m.drawer.active.pane
 	m.until(t, "the log", func() bool { return len(pane.lines) == len(fakeLines) && pane.any(streamLive) })
-	id := pane.streams[0].id
+	id := "log-" + pane.target + "-app"
 	b.emit(ipc.EventLogStreamStatus, ipc.StreamStatusPayload{StreamID: id, Status: ipc.StreamReconnecting})
 	m.until(t, "the interruption", func() bool { _, state := pane.state(); return state == "Reconnecting…" && !pane.ended() })
 	b.emit(ipc.EventLogStreamStatus, ipc.StreamStatusPayload{StreamID: id, Status: ipc.StreamRestarted})

@@ -629,7 +629,7 @@ func TestAuthGateRoundTripper_OnlyAuthFailuresPause(t *testing.T) {
 				cancel()
 			}
 			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
-			resp, err := authGateWrapper(gate, true)(tc.base).RoundTrip(req)
+			resp, err := authGateWrapper(gate, true, &atomic.Bool{})(tc.base).RoundTrip(req)
 			if err == nil {
 				_ = resp.Body.Close()
 			}

@@ -18,11 +18,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
 
@@ -308,6 +311,56 @@ func newTwoContextManager(t *testing.T) *ClientManager {
 	cm := NewClientManager()
 	t.Cleanup(cm.Close)
 	return cm
+}
+
+// A request that got its client just before the switch is sent after it.
+func TestSwitchContext_OldLoginLeavesTheNewContextAlone(t *testing.T) {
+	const provider = "kermitt-test-refused"
+	if err := rest.RegisterAuthProviderPlugin(provider, func(string, map[string]string, rest.AuthProviderConfigPersister) (rest.AuthProvider, error) {
+		return refusingProvider{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte(strings.Replace(twoContexts, "token: t", "auth-provider: {name: "+provider+"}", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KUBECONFIG", path)
+	cm := NewClientManager()
+	t.Cleanup(cm.Close)
+	old, err := cm.GetStreamingClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(cs *kubernetes.Clientset) error {
+		_, err := cs.CoreV1().Pods("shop").List(t.Context(), metav1.ListOptions{})
+		return err
+	}
+	if err := cm.SwitchContext("two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := list(old); !errors.Is(err, context.Canceled) {
+		t.Errorf("a request of the old context: %v", err)
+	}
+	if s := cm.AuthGate().Snapshot(); s.AuthInFlight || s.AuthFailedPending {
+		t.Errorf("the old context changed the gate of the new one: %+v", s)
+	}
+	// The new context's own login still counts
+	current, err := cm.GetStreamingClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := list(current); err == nil || !cm.AuthGate().Snapshot().AuthFailedPending {
+		t.Errorf("the login of the new context: %v, %+v", err, cm.AuthGate().Snapshot())
+	}
+}
+
+// refusingProvider can't log in.
+type refusingProvider struct{}
+
+func (refusingProvider) Login() error { return nil }
+func (refusingProvider) WrapTransport(http.RoundTripper) http.RoundTripper {
+	return roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("no valid id-token") })
 }
 
 func TestSwitchContext_AuthCallbackMayUseManager(t *testing.T) {

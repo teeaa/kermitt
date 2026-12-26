@@ -351,17 +351,18 @@ type authGateRoundTripper struct {
 	guardAuthProvider bool
 
 	attempt *atomic.Uint64 // the one that authenticated, 0 if none did
+	retired *atomic.Bool   // the context was switched, so it may not log in any more
 }
 
 // authGateWrapper returns a wrapper for the transports of one context. They share the login: shells, file
 // copies and port forwards each have a transport of their own.
-func authGateWrapper(gate *AuthGate, guardAuthProvider bool) transport.WrapperFunc {
+func authGateWrapper(gate *AuthGate, guardAuthProvider bool, retired *atomic.Bool) transport.WrapperFunc {
 	attempt := &atomic.Uint64{}
 	return func(base http.RoundTripper) http.RoundTripper {
 		if gate == nil {
 			return base
 		}
-		return &authGateRoundTripper{base: base, gate: gate, guardAuthProvider: guardAuthProvider, attempt: attempt}
+		return &authGateRoundTripper{base: base, gate: gate, guardAuthProvider: guardAuthProvider, attempt: attempt, retired: retired}
 	}
 }
 
@@ -388,7 +389,7 @@ func (rt *authGateRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 
 // authenticate sends a request as an authentication attempt.
 func (rt *authGateRoundTripper) authenticate(req *http.Request) (*http.Response, error) {
-	attempt, err := rt.gate.TryBeginAuth(false)
+	attempt, err := rt.gate.tryBeginAuth(false, rt.retired.Load)
 	if err != nil {
 		return nil, err
 	}

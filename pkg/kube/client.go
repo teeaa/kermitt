@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/version"
@@ -39,6 +40,7 @@ type ClientManager struct {
 	lifecycleCancel context.CancelFunc
 	authGate        *AuthGate
 	execAuth        *GuardedExecAuthenticator
+	retired         *atomic.Bool // tells the clients of the active context when it no longer is
 }
 
 // NewClientManager initializes a new ClientManager, discovering kubeconfig files from
@@ -113,16 +115,20 @@ func (cm *ClientManager) buildClientsetLocked(rawConfig clientcmdapi.Config, con
 	// Apply a sensible timeout to prevent hanging UI on unreachable networks
 	restConfig.Timeout = 10 * time.Second
 
-	effectiveConfig, clientset, streamingClientset, metricsClientset, execAuth, err := cm.buildClientsetsForConfig(restConfig)
+	retired := &atomic.Bool{}
+	effectiveConfig, clientset, streamingClientset, metricsClientset, execAuth, err := cm.buildClientsetsForConfig(restConfig, retired)
 	if err != nil {
 		return err
 	}
 
-	// Retire the previous context's exec authenticator and reset per-context auth state. This comes
+	// Retire the previous context's logins and reset per-context auth state. This comes
 	// after the new clients exist, so a failed switch leaves the previous context working, but before they
 	// can be used, so it can't undo a login that they started.
 	if cm.execAuth != nil {
 		cm.execAuth.Close()
+	}
+	if cm.retired != nil {
+		cm.retired.Store(true)
 	}
 	if cm.authGate != nil {
 		cm.authGate.Reset()
@@ -134,6 +140,7 @@ func (cm *ClientManager) buildClientsetLocked(rawConfig clientcmdapi.Config, con
 	cm.streamingClientset = streamingClientset
 	cm.metricsClientset = metricsClientset
 	cm.execAuth = execAuth
+	cm.retired = retired
 
 	cm.currentContext = contextName
 	return nil
@@ -142,7 +149,7 @@ func (cm *ClientManager) buildClientsetLocked(rawConfig clientcmdapi.Config, con
 // buildClientsetsForConfig wraps Kubernetes transports with AuthGate / GuardedExecAuthenticator
 // so that interactive credential plugins (e.g. AWS SSO / EKS) never open duplicate browser tabs
 // or retry while the system is asleep or unfocused.
-func (cm *ClientManager) buildClientsetsForConfig(restConfig *rest.Config) (
+func (cm *ClientManager) buildClientsetsForConfig(restConfig *rest.Config, retired *atomic.Bool) (
 	*rest.Config,
 	*kubernetes.Clientset,
 	*kubernetes.Clientset,
@@ -208,7 +215,7 @@ func (cm *ClientManager) buildClientsetsForConfig(restConfig *rest.Config) (
 			effectiveConfig.AuthProvider = nil
 			effectiveConfig.Wrap(provider.WrapTransport)
 		}
-		effectiveConfig.Wrap(authGateWrapper(cm.authGate, hasProvider))
+		effectiveConfig.Wrap(authGateWrapper(cm.authGate, hasProvider, retired))
 		var err error
 		rt, err = rest.TransportFor(effectiveConfig)
 		if err != nil {

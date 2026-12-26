@@ -27,8 +27,7 @@ func (w *win) logWindow(target LogTarget) *logPane {
 	}
 	p := newLogPane(w, kind, namespace, name, target.Title)
 	p.context, p.previous = target.Context, target.Previous
-	p.text.timestamps, p.text.prefixes = true, len(target.Streams) > 1
-	p.text.following = !target.Previous
+	p.text.prefixes, p.text.following = target.Prefixes, !target.Previous
 	for i, s := range target.Streams {
 		color := colorFor(s.Pod)
 		if len(target.Streams) > 1 {

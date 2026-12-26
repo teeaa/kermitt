@@ -18,6 +18,8 @@ func TestParseLogLevel(t *testing.T) {
 		"2026-01-01 INFO server started": levelInfo,
 		"PANIC: nil pointer":             levelError,
 		"INFO then ERROR":                levelError,
+		"[debug] then [warning]":         levelWarn,
+		"DEBUG [x] INFO":                 levelInfo,
 		"plain output":                   levelDefault,
 		"":                               levelDefault,
 		// The structured level wins over words in the message
@@ -90,6 +92,17 @@ func TestNewLogLine(t *testing.T) {
 	l := newLogLine(logLine{streamID: "s1", text: `WARN Got {"A":1}`})
 	if l.lower != `warn got {"a":1}` || l.level != levelWarn || !l.hasJSON {
 		t.Errorf("unexpected line %+v", l)
+	}
+	if l.payload.json != `{"A":1}` || l.cells != 16 || !l.plain {
+		t.Errorf("unexpected line %+v", l)
+	}
+	if l := newLogLine(logLine{text: "日本"}); l.cells != 4 || l.plain {
+		t.Errorf("wide text takes %d columns, plain %v", l.cells, l.plain)
+	}
+	for _, l := range []logLine{{pod: "api-1"}, {pod: "api-1", container: "app"}} {
+		if l.prefixLen() != len(l.prefix()) {
+			t.Errorf("%q has length %d", l.prefix(), l.prefixLen())
+		}
 	}
 	if l := newLogLine(logLine{text: "INFO hi", isStderr: true}); l.level != levelError {
 		t.Errorf("stderr has level %s", l.level)

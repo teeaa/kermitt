@@ -160,8 +160,19 @@ func (s *shell) resized(size fluidui.ElementSize) {
 
 // do runs what talks to the session off the UI thread, in order.
 func (s *shell) do(work func()) {
-	if s.work != nil {
-		s.work <- work
+	if s.work == nil {
+		return
+	}
+	select {
+	case s.work <- work:
+	default: // the connection hangs, and the shell must not get input with a gap in it
+		s.stop()
+		attempt := s.attempt
+		s.w.post(func() { // as the terminal may be in the middle of a write
+			if attempt == s.attempt {
+				s.end("The shell does not take input any more")
+			}
+		})
 	}
 }
 
@@ -246,6 +257,11 @@ func (s *shell) end(problem string) {
 	s.changed()
 }
 
+// owns is whether an event is from the session of this shell.
+func (s *shell) owns(name string) bool {
+	return s.session != "" && (name == ipc.EventExecStdoutPrefix+s.session || name == ipc.EventExecExitPrefix+s.session)
+}
+
 func (s *shell) event(name string, data any) {
 	switch {
 	case s.starting:
@@ -272,7 +288,9 @@ func (s *shell) event(name string, data any) {
 }
 
 func (s *shell) loadContainers() {
-	async(s.w, func() ([]ipc.ContainerDetail, error) { return s.w.Bridge.GetContainerDetails(s.namespace, s.pod) }, func(all []ipc.ContainerDetail, err error) {
+	async(s.w, func() ([]ipc.ContainerDetail, error) {
+		return s.w.Bridge.GetContainerDetails(s.context, s.namespace, s.pod)
+	}, func(all []ipc.ContainerDetail, err error) {
 		if err == nil {
 			s.details = all
 			s.changed()

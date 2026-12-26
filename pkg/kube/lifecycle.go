@@ -26,12 +26,13 @@ func DeletePod(ctx context.Context, clientset kubernetes.Interface, namespace, p
 		return fmt.Errorf("namespace and podName must not be empty")
 	}
 
-	deleteOptions := metav1.DeleteOptions{}
+	deleteOptions := metav1.DeleteOptions{GracePeriodSeconds: gracePeriodSeconds}
+	grace := any("default")
 	if gracePeriodSeconds != nil {
-		deleteOptions.GracePeriodSeconds = gracePeriodSeconds
+		grace = *gracePeriodSeconds
 	}
 
-	slog.Info("[LIFECYCLE] Deleting pod", "namespace", namespace, "podName", podName, "gracePeriodSeconds", gracePeriodSeconds)
+	slog.Info("[LIFECYCLE] Deleting pod", "namespace", namespace, "podName", podName, "gracePeriodSeconds", grace)
 	err := clientset.CoreV1().Pods(namespace).Delete(ctx, podName, deleteOptions)
 	if err != nil {
 		slog.Error("[LIFECYCLE] Failed to delete pod", "namespace", namespace, "pod", podName, "error", err)
@@ -81,6 +82,12 @@ var ErrNoJobPods = errors.New("no pods found")
 // GetCronJobLatestJob returns the name of the newest Job that a CronJob started, on schedule or
 // through TriggerCronJob. Triggered jobs have no owner reference, so those are matched by name.
 func GetCronJobLatestJob(ctx context.Context, clientset kubernetes.Interface, namespace, cronJobName string) (string, error) {
+	if clientset == nil {
+		return "", fmt.Errorf("kubernetes clientset is nil")
+	}
+	if namespace == "" || cronJobName == "" {
+		return "", fmt.Errorf("namespace and cronJobName must not be empty")
+	}
 	jobs, err := clientset.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return "", fmt.Errorf("failed to list jobs for cronjob %s/%s: %w", namespace, cronJobName, err)

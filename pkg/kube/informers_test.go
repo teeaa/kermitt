@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,5 +245,47 @@ func TestInformerManager_WatchesTheChosenNamespaceWithoutClusterAccess(t *testin
 			im.UpdateClientset(fake.NewSimpleClientset(pod("x", "x"), pod("y", "y")), "b", "x")
 			waitFor(t, im, "", 2) // the next cluster gets its own chance
 		})
+	}
+}
+
+func TestInformerManager_ABurstOfChangesIsOneRefresh(t *testing.T) {
+	refreshes := make(chan struct{}, 10)
+	im := NewInformerManager(nil, "a", func(string, ...interface{}) { refreshes <- struct{}{} })
+	stop, changed := make(chan struct{}), make(chan struct{}, 1)
+	defer close(stop)
+	go im.debounceLoop(stop, changed)
+	for range 20 {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if got := len(refreshes); got != 1 {
+		t.Errorf("%d refreshes, want 1", got)
+	}
+}
+
+func TestInformerManager_RefusedWatchesEnd(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	var asked sync.Map // resource -> *atomic.Int32
+	client.PrependReactor("list", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		n, _ := asked.LoadOrStore(action.GetResource().Resource, &atomic.Int32{})
+		n.(*atomic.Int32).Add(1)
+		return true, nil, apierrors.NewForbidden(corev1.Resource(action.GetResource().Resource), "", nil)
+	})
+	im := NewInformerManager(client, "a", nil)
+	defer im.Stop()
+	im.Start()                  // all namespaces are on screen
+	time.Sleep(2 * time.Second) // client-go asks again after at most 1.6
+	for _, resource := range []string{"pods", "namespaces"} {
+		n, ok := asked.Load(resource)
+		if !ok || n.(*atomic.Int32).Load() != 1 {
+			t.Errorf("%s: asked %v times, want 1", resource, n)
+		}
+	}
+	if _, ok := im.ListPods(""); ok {
+		t.Error("expected no copy of the pods")
 	}
 }

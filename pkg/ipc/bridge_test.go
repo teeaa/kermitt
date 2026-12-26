@@ -11,10 +11,7 @@ import (
 )
 
 func TestKubeBridge_GetContexts(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error creating client manager: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	contexts, err := bridge.GetContexts()
@@ -36,13 +33,10 @@ func TestKubeBridge_GetContexts(t *testing.T) {
 }
 
 func TestKubeBridge_SwitchContext_Invalid(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
-	err = bridge.SwitchContext("totally-invalid-context-12345")
+	err := bridge.SwitchContext("totally-invalid-context-12345")
 	if err == nil {
 		t.Fatalf("expected error switching to invalid context, got nil")
 	}
@@ -57,10 +51,7 @@ func TestKubeBridge_SwitchContext_Invalid(t *testing.T) {
 }
 
 func TestKubeBridge_GetNamespaces(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	namespaces, err := bridge.GetNamespaces()
@@ -84,10 +75,7 @@ func TestKubeBridge_GetNamespaces(t *testing.T) {
 }
 
 func TestKubeBridge_Workloads_NeverNil(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	deps, _ := bridge.GetDeployments("nonexistent-namespace-xyz")
@@ -130,10 +118,7 @@ func TestKubeBridge_Workloads_AllNamespace(t *testing.T) {
 }
 
 func TestKubeBridge_GetPods_NeverNil(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	pods, _ := bridge.GetPods("nonexistent-namespace-xyz-123", false)
@@ -143,10 +128,7 @@ func TestKubeBridge_GetPods_NeverNil(t *testing.T) {
 }
 
 func TestKubeBridge_GetPods_AllNamespace(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	for _, ns := range []string{"all", "", "*"} {
@@ -167,7 +149,7 @@ func TestDeterminePodStatus(t *testing.T) {
 		},
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
-	if status := determinePodStatus(podDeleting); status != "Terminating" {
+	if status := DeterminePodStatus(podDeleting); status != "Terminating" {
 		t.Errorf("expected Terminating, got %s", status)
 	}
 
@@ -187,7 +169,7 @@ func TestDeterminePodStatus(t *testing.T) {
 			},
 		},
 	}
-	if status := determinePodStatus(podCrash); status != "CrashLoopBackOff" {
+	if status := DeterminePodStatus(podCrash); status != "CrashLoopBackOff" {
 		t.Errorf("expected CrashLoopBackOff, got %s", status)
 	}
 
@@ -207,7 +189,7 @@ func TestDeterminePodStatus(t *testing.T) {
 			},
 		},
 	}
-	if status := determinePodStatus(podImagePull); status != "ImagePullBackOff" {
+	if status := DeterminePodStatus(podImagePull); status != "ImagePullBackOff" {
 		t.Errorf("expected ImagePullBackOff, got %s", status)
 	}
 
@@ -228,7 +210,7 @@ func TestDeterminePodStatus(t *testing.T) {
 			},
 		},
 	}
-	if status := determinePodStatus(podOOM); status != "OOMKilled" {
+	if status := DeterminePodStatus(podOOM); status != "OOMKilled" {
 		t.Errorf("expected OOMKilled, got %s", status)
 	}
 
@@ -247,16 +229,13 @@ func TestDeterminePodStatus(t *testing.T) {
 			},
 		},
 	}
-	if status := determinePodStatus(podRunning); status != "Running" {
+	if status := DeterminePodStatus(podRunning); status != "Running" {
 		t.Errorf("expected Running, got %s", status)
 	}
 }
 
 func TestKubeBridge_GetClusterOverview(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	overview, err := bridge.GetClusterOverview()
@@ -267,15 +246,12 @@ func TestKubeBridge_GetClusterOverview(t *testing.T) {
 }
 
 func TestKubeBridge_StartStopLogStream_Validation(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 
 	// Missing PodName should error with ErrCodeInvalidRequest
-	_, err = bridge.StartLogStream(LogStreamRequest{
+	_, err := bridge.StartLogStream(LogStreamRequest{
 		PodName: "",
 	})
 	if err == nil {
@@ -294,14 +270,11 @@ func TestKubeBridge_StartStopLogStream_Validation(t *testing.T) {
 }
 
 func TestKubeBridge_ApplicationLogs(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 
-	err = bridge.ClearApplicationLogs()
+	err := bridge.ClearApplicationLogs()
 	if err != nil {
 		t.Fatalf("unexpected error clearing logs: %v", err)
 	}
@@ -332,7 +305,7 @@ func TestKubeBridge_RestartPod_Validation(t *testing.T) {
 
 func TestKubeBridge_GetJobLatestPod_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	_, err := bridgeNoCM.GetJobLatestPod("Job", "default", "my-job")
+	_, err := bridgeNoCM.GetJobLatestPod("", "Job", "default", "my-job")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}
@@ -355,7 +328,7 @@ func TestMapPodToSummary_Containers(t *testing.T) {
 		},
 	}
 
-	summary := mapPodToSummary(pod)
+	summary := MapPodToSummary(&pod)
 	if len(summary.Containers) != 2 {
 		t.Fatalf("expected 2 containers, got %d", len(summary.Containers))
 	}
@@ -375,7 +348,7 @@ func TestMapPodToSummary_DefaultContainerFirst(t *testing.T) {
 		"gone": "istio-proxy metrics app",
 	} {
 		pod.Annotations = map[string]string{"kubectl.kubernetes.io/default-container": named}
-		if got := strings.Join(mapPodToSummary(pod).Containers, " "); got != want {
+		if got := strings.Join(MapPodToSummary(&pod).Containers, " "); got != want {
 			t.Errorf("default container %q: got %q, want %q", named, got, want)
 		}
 	}
@@ -452,13 +425,10 @@ func TestKubeBridge_RerunJob_Validation(t *testing.T) {
 }
 
 func TestKubeBridge_SetNamespace(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error creating client manager: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
-	err = bridge.SetNamespace("kube-system")
+	err := bridge.SetNamespace("kube-system")
 	if err != nil {
 		t.Fatalf("expected SetNamespace to succeed: %v", err)
 	}

@@ -2,12 +2,19 @@ package kube
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 func TestLogStreamManager_Lifecycle(t *testing.T) {
@@ -17,10 +24,7 @@ func TestLogStreamManager_Lifecycle(t *testing.T) {
 		t.Fatalf("expected 0 active streams, got %d", count)
 	}
 
-	// Verify StopStream is idempotent and returns nil for nonexistent stream
-	if err := mgr.StopStream("nonexistent"); err != nil {
-		t.Fatalf("expected nil error stopping nonexistent stream, got %v", err)
-	}
+	mgr.StopStream("nonexistent") // does nothing
 
 	if mgr.HasStream("test-stream") {
 		t.Fatal("expected HasStream to return false")
@@ -41,7 +45,7 @@ func TestLogStreamManager_ConcurrentSafety(t *testing.T) {
 			defer wg.Done()
 			_ = mgr.HasStream(id)
 			_ = mgr.ActiveStreamCount()
-			_ = mgr.StopStream(id)
+			mgr.StopStream(id)
 		}(streamID)
 	}
 
@@ -64,5 +68,86 @@ func TestReadLogLine_LongLineDoesNotEndTheStream(t *testing.T) {
 	}
 	if _, err := readLogLine(r); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected EOF, got %v", err)
+	}
+}
+
+func TestStopStreamClosesAReconnectedConnection(t *testing.T) {
+	const pod = `{"kind":"Pod","apiVersion":"v1","spec":{"containers":[{"name":"app"}]},"status":{"phase":"Running","containerStatuses":[{"name":"app","state":{"running":{}}}]}}`
+	var mu sync.Mutex
+	opened := 0
+	reconnected, closed := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/log") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, pod)
+			return
+		}
+		mu.Lock()
+		opened++
+		first := opened == 1
+		mu.Unlock()
+		if first {
+			_, _ = io.WriteString(w, "2026-01-01T00:00:00Z a\n")
+			return
+		}
+		w.(http.Flusher).Flush()
+		close(reconnected)
+		<-r.Context().Done()
+		close(closed)
+	}))
+	defer srv.Close()
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewLogStreamManager()
+	defer mgr.StopAll()
+	ended := make(chan string, 1)
+	err = mgr.StartStream(context.Background(), clientset, "s", LogStreamOptions{
+		Namespace: "ns", PodName: "api", ContainerName: "app", Follow: true, Timestamps: true,
+		Reconnect: func() (kubernetes.Interface, error) { return clientset, nil },
+	}, nil, func(reason string) { ended <- reason }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.After(20 * time.Second)
+	select {
+	case <-reconnected:
+	case <-timeout:
+		t.Fatal("the stream did not reconnect")
+	}
+	mgr.StopStream("s")
+	select {
+	case <-closed:
+	case <-timeout:
+		t.Fatal("the connection is still open")
+	}
+	if reason := <-ended; reason != "stopped" {
+		t.Errorf("ended with %q", reason)
+	}
+}
+
+func TestStartStream_StopsConnectingWithItsContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer srv.Close()
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	mgr := NewLogStreamManager()
+	defer mgr.StopAll()
+	failed := make(chan error, 1)
+	go func() {
+		failed <- mgr.StartStream(ctx, clientset, "s", LogStreamOptions{Namespace: "ns", PodName: "api"}, nil, nil, nil)
+	}()
+	select {
+	case err := <-failed:
+		if err == nil {
+			t.Error("expected an error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("still connecting")
 	}
 }

@@ -27,7 +27,7 @@ func TestKubeBridge_ClusterConfig_NilClientManager(t *testing.T) {
 		"statefulsets": func() error { _, err := bridge.GetStatefulSets("default"); return err },
 		"jobs":         func() error { _, err := bridge.GetJobs("default"); return err },
 		"cronjobs":     func() error { _, err := bridge.GetCronJobs("default"); return err },
-		"containers":   func() error { _, err := bridge.GetContainerDetails("default", "pod"); return err },
+		"containers":   func() error { _, err := bridge.GetContainerDetails("", "default", "pod"); return err },
 	}
 	for name, list := range lists {
 		if appErr, ok := errors.AsType[*AppError](list()); !ok || appErr.Code != ErrCodeConnectionRefused {
@@ -37,21 +37,21 @@ func TestKubeBridge_ClusterConfig_NilClientManager(t *testing.T) {
 
 	// 6. Counts
 	counts, err := bridge.GetClusterConfigCounts("default")
-	if err != nil {
-		t.Fatalf("expected nil error for nil client manager, got %v", err)
+	if err == nil {
+		t.Fatal("expected error for nil client manager")
 	}
-	if counts != (ClusterConfigCounts{}) {
-		t.Errorf("expected all 0 counts, got %+v", counts)
+	if counts != (ClusterConfigCounts{-1, -1, -1, -1, -1, -1, -1, -1, -1}) {
+		t.Errorf("expected only unknown counts, got %+v", counts)
 	}
 
 	// 7. GetConfigMapData
-	_, err = bridge.GetConfigMapData("default", "test-cm")
+	_, err = bridge.GetConfigMapData("", "default", "test-cm")
 	if err == nil {
 		t.Fatal("expected error for nil client manager")
 	}
 
 	// 8. GetSecretData
-	_, err = bridge.GetSecretData("default", "test-sec")
+	_, err = bridge.GetSecretData("", "default", "test-sec")
 	if err == nil {
 		t.Fatal("expected error for nil client manager")
 	}
@@ -69,17 +69,14 @@ func TestKubeBridge_ClusterConfig_NilClientManager(t *testing.T) {
 	}
 
 	// 11. GetResourceYAML
-	_, err = bridge.GetResourceYAML("node", "", "node-1")
+	_, err = bridge.GetResourceYAML("", "node", "", "node-1")
 	if err == nil {
 		t.Fatal("expected error for nil client manager")
 	}
 }
 
 func TestKubeBridge_ClusterConfig_WithClientManager(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error creating client manager: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 
@@ -92,7 +89,7 @@ func TestKubeBridge_ClusterConfig_WithClientManager(t *testing.T) {
 	_, _ = bridge.GetClusterConfigCounts("all")
 
 	// Unsupported kind test
-	_, err = bridge.GetResourceYAML("unsupported-kind", "default", "item")
+	_, err := bridge.GetResourceYAML("", "unsupported-kind", "default", "item")
 	if err == nil {
 		t.Fatal("expected error for unsupported kind")
 	}
@@ -109,13 +106,13 @@ func TestPodErrors_KeepTheirCause(t *testing.T) {
 	forbidden, missing := status(http.StatusForbidden, "Forbidden"), status(http.StatusNotFound, "NotFound")
 
 	calls := map[string]func(b *KubeBridge) error{
-		"details":   func(b *KubeBridge) error { _, err := b.GetContainerDetails("shop", "p"); return err },
+		"details":   func(b *KubeBridge) error { _, err := b.GetContainerDetails("a", "shop", "p"); return err },
 		"delete":    func(b *KubeBridge) error { return b.DeletePod("a", "shop", "p", nil) },
 		"restart":   func(b *KubeBridge) error { return b.RestartPod("a", "shop", "p") },
-		"job pod":   func(b *KubeBridge) error { _, err := b.GetJobLatestPod("Job", "shop", "j"); return err },
-		"cron pod":  func(b *KubeBridge) error { _, err := b.GetJobLatestPod("CronJob", "shop", "c"); return err },
+		"job pod":   func(b *KubeBridge) error { _, err := b.GetJobLatestPod("a", "Job", "shop", "j"); return err },
+		"cron pod":  func(b *KubeBridge) error { _, err := b.GetJobLatestPod("a", "CronJob", "shop", "c"); return err },
 		"ctrl pods": func(b *KubeBridge) error { _, err := b.GetControllerPods("a", "shop", "Deployment", "d"); return err },
-		"configmap": func(b *KubeBridge) error { _, err := b.GetConfigMapData("shop", "c"); return err },
+		"configmap": func(b *KubeBridge) error { _, err := b.GetConfigMapData("a", "shop", "c"); return err },
 		"secret":    func(b *KubeBridge) error { return b.DeleteSecret("a", "shop", "s") },
 	}
 	for name, call := range calls {
@@ -226,5 +223,27 @@ func TestNewConfigData_KeepsBinaryValuesIntact(t *testing.T) {
 	}
 	if len(got.BinaryKeys) != 1 || got.BinaryKeys[0] != "gz" {
 		t.Errorf("expected only gz to be marked binary, got %v", got.BinaryKeys)
+	}
+}
+
+func TestGetClusterConfigCounts_UsesFreshLists(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"metadata":{"remainingItemCount":4},"items":[{"metadata":{"name":"x"}}]}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	b.workloadCache.SetDeployments("shop", []DeploymentSummary{{Name: "a"}, {Name: "b"}})
+	b.workloadCache.SetJobs("shop", nil) // an empty list counts too
+	b.workloadCache.SetServices("other", []ServiceSummary{{Name: "a"}})
+
+	got, err := b.GetClusterConfigCounts("shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ClusterConfigCounts{DeploymentCount: 2, StatefulSetCount: 5, JobCount: 0, CronJobCount: 5, NodeCount: 5, ServiceCount: 5, IngressCount: 5, ConfigMapCount: 5, SecretCount: 5}
+	if got != want {
+		t.Errorf("counts %+v, want %+v", got, want)
+	}
+	if api.find(http.MethodGet, "/apis/apps/v1/namespaces/shop/deployments") != nil {
+		t.Error("the deployments were counted again")
 	}
 }

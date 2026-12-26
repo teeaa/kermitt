@@ -193,7 +193,7 @@ func (d *drawer) tabIcon(t *drawerTab) (lucide.Icon, bool) {
 func (d *drawer) tabBar() fluidui.Element {
 	m := d.m
 	var tabs []fluidui.Element
-	for i, t := range d.tabs {
+	for _, t := range d.tabs {
 		if t == d.renaming {
 			tabs = append(tabs, d.renameField(t))
 			continue
@@ -227,10 +227,14 @@ func (d *drawer) tabBar() fluidui.Element {
 			case fluidui.KeyLeft, fluidui.KeyRight:
 				step := 1
 				if key == fluidui.KeyLeft {
-					step = len(d.tabs) - 1
+					step = -1
 				}
 				m.post(func() {
-					d.show(d.tabs[(i+step)%len(d.tabs)])
+					i := slices.Index(d.tabs, t)
+					if i < 0 { // closed meanwhile
+						return
+					}
+					d.show(d.tabs[(i+step+len(d.tabs))%len(d.tabs)])
 					m.post(func() { _ = m.ui.Focus(tabsFocusID) })
 				})
 			default:
@@ -286,18 +290,30 @@ func (d *drawer) renameField(t *drawerTab) fluidui.Element {
 				return
 			}
 			d.renaming = nil
-			if to := strings.TrimSpace(name); save && to != "" {
+			if to := strings.TrimSpace(name); save && to != "" && to != t.name() {
 				if t.pane != nil {
 					t.pane.title, t.pane.renamed = to, true
+					d.m.redraw("log-bar")
 				} else {
 					t.title = to
 				}
 			}
-			d.m.redraw("drawer-tabs", "log-bar")
+			d.m.redraw("drawer-tabs")
 		}
 	}
 	field := fluidui.NewInput(fluidui.InputProps{Value: name, OnChange: func(s string) { name = s }, OnCommit: func(string) { d.m.post(done(true)) }}).
 		ID("drawer-rename").AccessibleName("Name of the tab").Width(fluidui.Px(200)).Height(fluidui.Px(28)).NoShrink()
+	events := field.Widget.OnEvent
+	field.Widget.OnEvent = func(e fluidui.Event) {
+		events(e)
+		if e.Type == fluidui.Blur {
+			d.m.post(func() {
+				if d.m.ui.Focused() != "drawer-rename" { // otherwise it was only drawn again
+					done(true)()
+				}
+			})
+		}
+	}
 	field.Widget.OnKey = func(key fluidui.Key, _ fluidui.Modifiers) bool {
 		switch key {
 		case fluidui.KeyEnter:
@@ -382,6 +398,12 @@ func (d *drawer) search() bool {
 
 func (d *drawer) event(name string, data any) {
 	for _, t := range d.tabs {
+		if t.shell != nil && t.shell.owns(name) {
+			t.shell.event(name, data)
+			return // the other shells would keep it while they start
+		}
+	}
+	for _, t := range d.tabs {
 		if t.pane != nil {
 			t.pane.event(data)
 		} else {
@@ -416,8 +438,6 @@ func (d *drawer) add(id, kind, namespace, target, title string) *logPane {
 		ns := d.m.namespace
 		async(d.m.win, func() ([]ipc.PodSummary, error) { return d.m.Bridge.GetPods(ns, false) }, done)
 	}
-	p.text.timestamps = d.m.prefs.choice(timestampsKey, "true", "false") == "true"
-	p.text.wrapped = d.m.prefs.choice(wrapKey, "false", "true") == "true"
 	d.tabs = append(d.tabs, t)
 	return p
 }

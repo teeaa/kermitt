@@ -197,7 +197,7 @@ func (t *table[T]) paintHeading(r *fluidui.Renderer, i int, col column[T], b flu
 	if sorted {
 		arrow = 18 * z
 	}
-	label := ellipsis(r, col.label, textSmall, 500, inner.W-arrow)
+	label := t.w.ellipsis(r, fluidui.SansFont, col.label, textSmall, 500, inner.W-arrow)
 	w, _ := r.Measure(label, textSmall, 500)
 	x := inner.X + aligned(col.align, inner.W-w-arrow)
 	r.Text(fluidui.Rect{X: x, Y: b.Y, W: w + 2, H: b.H}, label, textSmall, 500, ink, false)
@@ -309,7 +309,7 @@ func (t *table[T]) paintCell(r *fluidui.Renderer, i, ci int, col column[T], item
 		label = "–"
 	}
 	if look.tone != toneNone {
-		t.w.pal.paintBadge(r, b, look.tone, label, size)
+		t.w.paintBadge(r, b, look.tone, label, size)
 		return
 	}
 	weight, family, width := 400, fluidui.SansFont, b.W
@@ -326,13 +326,13 @@ func (t *table[T]) paintCell(r *fluidui.Renderer, i, ci int, col column[T], item
 		}
 	}
 	r.WithFontFamily(family, func() {
-		label = ellipsis(r, label, size, weight, width)
+		label = t.w.ellipsis(r, family, label, size, weight, width)
 		w, _ := r.Measure(label, size, weight)
 		at := fluidui.Rect{X: b.X + aligned(col.align, b.W-w), Y: b.Y, W: w + 2, H: b.H}
 		r.Text(at, label, size, weight, look.ink, false)
 		if look.after != "" {
 			at.X, at.W = at.X+w, b.W-w
-			r.Text(at, ellipsis(r, look.after, size, 400, at.W), size, 400, t.w.pal.muted, false)
+			r.Text(at, t.w.ellipsis(r, family, look.after, size, 400, at.W), size, 400, t.w.pal.muted, false)
 		}
 		if col.required {
 			if t.hover == (part{kind: partName, row: i, column: ci}) && !t.openOnClick {
@@ -656,11 +656,13 @@ func (t *table[T]) columnMenu() []menuItem {
 	items := []menuItem{menuHeading("Columns")}
 	for _, col := range t.cols.all {
 		items = append(items, menuItem{label: col.label, checkbox: true, checked: t.cols.isVisible(col), disabled: col.required, do: func() {
+			t.endDrag() // the column being resized may be the one that goes
 			t.cols.toggle(col.key)
 			t.w.view.Invalidate()
 		}})
 	}
 	return append(items, menuLine, menuItem{label: "Reset columns", do: func() {
+		t.endDrag()
 		t.cols.reset()
 		t.w.view.Invalidate()
 	}})
@@ -790,7 +792,7 @@ func (t *table[T]) PerformAccessibilityChildRequest(key string, request fluidui.
 		return false
 	}
 	i, err := strconv.Atoi(which)
-	if err != nil || i >= len(t.items) {
+	if err != nil || i < 0 || i >= len(t.items) {
 		return false
 	}
 	t.moveTo(i)

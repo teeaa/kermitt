@@ -19,10 +19,10 @@ type PodMetricsUsage struct {
 }
 
 // FetchPodMetrics attempts to query metrics.k8s.io for all pods in the given namespace.
-// If metrics-server is not installed, unreachable, or returns an error, it gracefully returns an empty map without error.
-func FetchPodMetrics(ctx context.Context, metricsClient *metricsv1beta1.Clientset, namespace string) (map[string]PodMetricsUsage, error) {
+// If metrics-server is not installed, unreachable, or returns an error, it logs that and returns nil.
+func FetchPodMetrics(ctx context.Context, metricsClient *metricsv1beta1.Clientset, namespace string) map[string]PodMetricsUsage {
 	if metricsClient == nil {
-		return nil, nil
+		return nil
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -36,7 +36,7 @@ func FetchPodMetrics(ctx context.Context, metricsClient *metricsv1beta1.Clientse
 	metricsList, err := metricsClient.MetricsV1beta1().PodMetricses(targetNs).List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Warn("[METRICS] metrics.k8s.io not available or failed", "namespace", targetNs, "error", err)
-		return nil, nil
+		return nil
 	}
 
 	result := make(map[string]PodMetricsUsage, len(metricsList.Items))
@@ -56,7 +56,7 @@ func FetchPodMetrics(ctx context.Context, metricsClient *metricsv1beta1.Clientse
 		}
 	}
 
-	return result, nil
+	return result
 }
 
 // CalculateContainerResources sums CPU and Memory requests and limits across all containers of a pod.

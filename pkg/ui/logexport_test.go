@@ -21,7 +21,7 @@ func at(t *testing.T, s string) time.Time {
 
 func TestFormatLogs(t *testing.T) {
 	lines := []*logLine{timedLine("INFO one <&>", "2026-01-01T10:00:00Z"), timedLine(`{"level":"warn","n":2}`, "")}
-	if got, _ := formatLogs(lines, "log", true, true); got != "2026-01-01T10:00:00Z [api-0/app] INFO one <&>\n[api-0/app] {\"level\":\"warn\",\"n\":2}\n" {
+	if got, _ := formatLogs(lines, "log", true, true); got != "[api-0/app] 2026-01-01T10:00:00Z INFO one <&>\n[api-0/app] {\"level\":\"warn\",\"n\":2}\n" {
 		t.Errorf("log = %q", got)
 	}
 	if got, _ := formatLogs(lines, "txt", false, false); got != "INFO one <&>\n{\"level\":\"warn\",\"n\":2}\n" {
@@ -77,6 +77,7 @@ func TestParseJumpTime(t *testing.T) {
 		"09:30:05.5Z":          "2026-01-15T09:30:05.5Z",
 		"2026-01-15T14:10:00Z": "2026-01-15T14:10:00Z",
 		"2026-01-15 09:10:00":  "2026-01-15T14:10:00Z",
+		"2026-01-15":           "2026-01-15T05:00:00Z",
 	} {
 		if got, ok := parseJumpTime(input, lines, now); !ok || !got.Equal(at(t, want)) {
 			t.Errorf("parseJumpTime(%q) = %v, %v, want %s", input, got.UTC(), ok, want)
@@ -101,5 +102,37 @@ func TestNearestRow(t *testing.T) {
 	}
 	if got := nearestRow(lines[1:2], time.Now()); got != -1 {
 		t.Errorf("no timed lines gave %d", got)
+	}
+}
+
+// exportingBridge keeps what is exported.
+type exportingBridge struct {
+	*fakeBridge
+	exported chan string
+}
+
+func (b exportingBridge) ExportLogsToFile(_, _, content string) (string, error) {
+	b.exported <- content
+	return "", nil
+}
+
+func TestExportKeepsLinesThatNewOnesPushOut(t *testing.T) {
+	b := exportingBridge{&fakeBridge{}, make(chan string, 1)}
+	m := openMain(t, b)
+	b.emit = m.Emit
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openPod(fakePods()[0], false)
+	p := m.drawer.active.pane
+	m.until(t, "the lines", func() bool { return len(p.visible) == len(fakeLines) })
+	p.text.prefixes = true // the export looks like the screen
+	want, _ := formatLogs(p.visible, "log", true, p.text.timestamps)
+	fresh := make([]*logLine, maxLogLines)
+	for i := range fresh {
+		fresh[i] = newLogLine(logLine{namespace: p.streams[0].Namespace, pod: p.streams[0].Pod, text: "new"})
+	}
+	p.export("log")
+	p.append(fresh)
+	if got := <-b.exported; got != want {
+		t.Errorf("exported %d bytes, want the %d of the lines on screen", len(got), len(want))
 	}
 }

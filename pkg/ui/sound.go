@@ -11,13 +11,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const chimeRate = 44100
 
 // chimeWAV is a bell of two tones, E5 and then A5.
-func chimeWAV() []byte {
+var chimeWAV = sync.OnceValue(func() []byte {
 	samples := make([]int16, chimeRate/2)
 	for _, tone := range []struct{ freq, start, duration float64 }{{659.25, 0, 0.15}, {880, 0.12, 0.35}} {
 		for i := range samples {
@@ -41,11 +42,18 @@ func chimeWAV() []byte {
 		_ = binary.Write(&out, binary.LittleEndian, v) // a bytes.Buffer takes everything
 	}
 	return out.Bytes()
-}
+})
 
-// playChime plays the alert sound with the system's own player, without waiting for it.
+var chimePlaying atomic.Bool
+
+// playChime plays the alert sound with the system's own player, without waiting for it. It does nothing while
+// the sound still plays.
 func playChime() {
+	if !chimePlaying.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
+		defer chimePlaying.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		dir, err := os.MkdirTemp("", "kermitt-chime-")

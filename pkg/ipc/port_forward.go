@@ -13,13 +13,18 @@ import (
 	"github.com/teeaa/kermitt/pkg/kube"
 )
 
-// portForwards are the open port forwards. The interface is told of changes while mu is held, which keeps
-// the events in order.
+// portForwards are the open port forwards.
 type portForwards struct {
 	mu     sync.Mutex
 	count  int
 	active []PortForward
 	cancel map[string]context.CancelFunc
+
+	all     context.Context // of all forwards, including those still connecting, until the next stopAllForwards
+	stopAll context.CancelFunc
+
+	changes []PortForwardsChanged // what the interface has not been told yet
+	telling bool                  // a goroutine is sending the changes
 }
 
 // StartPortForward makes a port of a pod or service available on 127.0.0.1. For a service, it is that of
@@ -29,6 +34,15 @@ func (b *KubeBridge) StartPortForward(req PortForwardRequest) (*PortForward, err
 	if req.Port < 1 || req.Port > 65535 || req.LocalPort < 0 || req.LocalPort > 65535 {
 		return nil, NewAppError(ErrCodeInvalidRequest, "A port is a number from 1 to 65535.", "", false)
 	}
+	kind, err := canonicalKind(req.Kind)
+	if err != nil {
+		return nil, err
+	}
+	if kind != "Pod" && kind != "Service" {
+		return nil, NewAppError(ErrCodeInvalidRequest, fmt.Sprintf("Can't forward to a %s, only to a pod or service.", kind), "", false)
+	}
+	req.Kind = kind
+	all := b.forwardsContext() // before the context is checked, so that any later switch cancels it
 	clientset, config, err := b.execClientFor(req.ContextName)
 	if err != nil {
 		return nil, err
@@ -44,19 +58,21 @@ func (b *KubeBridge) StartPortForward(req PortForwardRequest) (*PortForward, err
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(all)
 	localPort, done, err := kube.ForwardPort(ctx, clientset, config, req.Namespace, pod, req.LocalPort, podPort)
 	if err != nil {
 		cancel()
+		if all.Err() != nil {
+			return nil, clientError(kube.ErrContextChanged)
+		}
 		return nil, forwardError(err, req)
 	}
 
 	b.forwards.mu.Lock()
-	defer b.forwards.mu.Unlock()
-	// A switch while this was connecting has not stopped it, as it was not in the list yet
-	if _, err := b.clientManager.GetStreamingClientsetForContext(req.ContextName); err != nil {
+	if all.Err() != nil {
+		b.forwards.mu.Unlock()
 		cancel()
-		return nil, clientError(err)
+		return nil, clientError(kube.ErrContextChanged)
 	}
 	b.forwards.count++
 	forward := PortForward{
@@ -68,15 +84,19 @@ func (b *KubeBridge) StartPortForward(req PortForwardRequest) (*PortForward, err
 	b.forwards.active = append(b.forwards.active, forward)
 	b.forwards.cancel[forward.ID] = cancel
 	b.forwardsChangedLocked(nil)
-	go func() {
+	b.unlockForwards()
+	go func(forward PortForward) { // a copy, as the caller gets the other one
 		err := <-done
 		b.forwards.mu.Lock()
-		defer b.forwards.mu.Unlock()
-		if b.dropForwardLocked(forward.ID) { // nobody stopped it
-			slog.Warn("[FORWARD] Port forward ended", "name", forward.Name, "port", forward.Port, "error", err)
+		lost := b.dropForwardLocked(forward.ID) // otherwise it was stopped
+		if lost {
 			b.forwardsChangedLocked(&forward)
 		}
-	}()
+		b.unlockForwards()
+		if lost {
+			slog.Warn("[FORWARD] Port forward ended", "name", forward.Name, "port", forward.Port, "error", err)
+		}
+	}(forward)
 	slog.Info("StartPortForward returned", "id", forward.ID, "pod", pod, "podPort", podPort, "localPort", localPort)
 	return &forward, nil
 }
@@ -97,23 +117,36 @@ func forwardError(err error, req PortForwardRequest) error {
 func (b *KubeBridge) StopPortForward(id string) error {
 	slog.Info("StopPortForward called", "id", id)
 	b.forwards.mu.Lock()
-	defer b.forwards.mu.Unlock()
+	defer b.unlockForwards()
 	if b.dropForwardLocked(id) {
 		b.forwardsChangedLocked(nil)
 	}
 	return nil
 }
 
-func (b *KubeBridge) stopAllForwards() {
+// forwardsContext is cancelled by the next stopAllForwards.
+func (b *KubeBridge) forwardsContext() context.Context {
 	b.forwards.mu.Lock()
 	defer b.forwards.mu.Unlock()
-	if len(b.forwards.active) == 0 {
+	if b.forwards.all == nil {
+		b.forwards.all, b.forwards.stopAll = context.WithCancel(context.Background())
+	}
+	return b.forwards.all
+}
+
+// stopAllForwards ends all port forwards, including those that are still connecting.
+func (b *KubeBridge) stopAllForwards() {
+	b.forwards.mu.Lock()
+	defer b.unlockForwards()
+	if b.forwards.all == nil {
 		return
 	}
-	for _, f := range slices.Clone(b.forwards.active) {
-		b.dropForwardLocked(f.ID)
+	b.forwards.stopAll()
+	b.forwards.all = nil
+	if len(b.forwards.active) > 0 {
+		b.forwards.active, b.forwards.cancel = nil, nil
+		b.forwardsChangedLocked(nil)
 	}
-	b.forwardsChangedLocked(nil)
 }
 
 func (b *KubeBridge) dropForwardLocked(id string) bool {
@@ -127,6 +160,26 @@ func (b *KubeBridge) dropForwardLocked(id string) bool {
 	return true
 }
 
+// forwardsChangedLocked notes a change, which unlockForwards tells the interface.
 func (b *KubeBridge) forwardsChangedLocked(lost *PortForward) {
-	b.emit(EventPortForwardsChanged, PortForwardsChanged{Active: slices.Clone(b.forwards.active), Lost: lost})
+	b.forwards.changes = append(b.forwards.changes, PortForwardsChanged{Active: slices.Clone(b.forwards.active), Lost: lost})
+}
+
+// unlockForwards releases mu and tells the interface of the changes. One goroutine at a time does that, which
+// keeps them in order, and without holding mu, so what gets them may start or stop forwards itself.
+func (b *KubeBridge) unlockForwards() {
+	f := &b.forwards
+	defer f.mu.Unlock()
+	if f.telling {
+		return
+	}
+	f.telling = true
+	for len(f.changes) > 0 {
+		next := f.changes[0]
+		f.changes = f.changes[1:]
+		f.mu.Unlock()
+		b.emit(EventPortForwardsChanged, next)
+		f.mu.Lock()
+	}
+	f.telling = false
 }

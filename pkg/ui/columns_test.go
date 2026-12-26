@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -28,7 +29,7 @@ func visibleKeys(c *tableColumns[testRow]) []string {
 }
 
 func TestAgeSeconds(t *testing.T) {
-	for age, want := range map[string]int{"45s": 45, "5m": 300, "3h": 10800, "2d": 172800, "1h30m": 5400, "Unknown": 0, "": 0} {
+	for age, want := range map[string]int{"45s": 45, "5m": 300, "3h": 10800, "2d": 172800, "1h30m": 5400, "1D2H": 93600, "45": 0, "Unknown": 0, "": 0} {
 		if got := ageSeconds(age); got != want {
 			t.Errorf("ageSeconds(%q) = %d, want %d", age, got, want)
 		}
@@ -38,13 +39,20 @@ func TestAgeSeconds(t *testing.T) {
 func TestColumnsAreRememberedUntilReset(t *testing.T) {
 	p := testPrefs(t)
 	c := testColumns(p)
+	c.visible()
 	c.toggle("node")
 	c.toggle("name") // required, so nothing happens
+	if got := visibleKeys(c); !slices.Equal(got, []string{"name", "age"}) {
+		t.Errorf("after hiding one: %v", got)
+	}
 	c = testColumns(p)
 	if got := visibleKeys(c); !slices.Equal(got, []string{"name", "age"}) {
 		t.Errorf("after a restart: %v", got)
 	}
 	c.reset()
+	if got := visibleKeys(c); !slices.Equal(got, []string{"name", "age", "node"}) {
+		t.Errorf("after reset, before a restart: %v", got)
+	}
 	if got := visibleKeys(testColumns(p)); !slices.Equal(got, []string{"name", "age", "node"}) {
 		t.Errorf("after reset: %v", got)
 	}
@@ -98,12 +106,12 @@ func TestResizeStopsAtMinimum(t *testing.T) {
 }
 
 func TestAmountsOfCPUAndMemory(t *testing.T) {
-	for in, want := range map[string]float64{"250m": 250, "2": 2000, "0.5": 500, "1500000n": 1.5, "": -1, "–": -1} {
+	for in, want := range map[string]float64{"250m": 250, "2": 2000, "0.5": 500, "1500000n": 1.5, "1500u": 1.5, "m": -1, "": -1, "–": -1} {
 		if got := millicores(in); got != want {
 			t.Errorf("millicores(%q) = %v, want %v", in, got, want)
 		}
 	}
-	for in, want := range map[string]float64{"128Mi": 128 << 20, "1.5Gi": 1.5 * (1 << 30), "1024": 1024, "": -1} {
+	for in, want := range map[string]float64{"128Mi": 128 << 20, "1.5Gi": 1.5 * (1 << 30), "1024": 1024, "2Ki": 2048, "1Ti": 1 << 40, "": -1} {
 		if got := memoryBytes(in); got != want {
 			t.Errorf("memoryBytes(%q) = %v, want %v", in, got, want)
 		}
@@ -131,6 +139,20 @@ func TestPodsWithIssues(t *testing.T) {
 	for status, want := range map[ipc.PodPhase]bool{"Running": false, "Pending": false, "Init:Running": false, "Completed": false, "Succeeded": false, "CrashLoopBackOff": true, "Init:Error": true, "Evicted": true} {
 		if got := podHasIssue(ipc.PodSummary{Status: status}); got != want {
 			t.Errorf("%s: an issue is %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestSortingDoesNotAllocatePerComparison(t *testing.T) {
+	pods := make([]ipc.PodSummary, 1000)
+	for i := range pods {
+		pods[i] = ipc.PodSummary{Name: fmt.Sprintf("Api-%d", i*7919%1000), Age: fmt.Sprintf("%dh", i*31%1000), MemoryUsage: fmt.Sprintf("%dMi", i*17%1000)}
+	}
+	c := newTableColumns(testPrefs(t), "pods", podColumns)
+	for key, most := range map[string]float64{"name": 1010, "age": 10, "memory": 10, "cpu": 10} { // the names are made lower case once
+		c.sortKey = key
+		if got := testing.AllocsPerRun(3, func() { c.sorted(pods) }); got > most {
+			t.Errorf("sorting 1000 pods by %s allocates %v times", key, got)
 		}
 	}
 }

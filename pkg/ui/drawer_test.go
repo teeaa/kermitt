@@ -230,6 +230,33 @@ func TestDrawerRunsAShell(t *testing.T) {
 	m.until(t, "the drawer to close", func() bool { return m.drawer.active == nil && m.context == "acme-staging" })
 }
 
+func TestShellEndsWhenItsConnectionHangs(t *testing.T) {
+	b := &fakeBridge{stall: make(chan struct{})}
+	defer close(b.stall)
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openShell(fakePods()[0])
+	s := m.drawer.active.shell
+	m.until(t, "the session", func() bool { return s.session == "s1" })
+	for range 5000 {
+		s.send("x") // must not block, as this is the UI thread
+	}
+	m.until(t, "the end", func() bool { return s.left && s.problem != "" && b.has("stop s1") })
+}
+
+func TestStartingShellIgnoresTheOutputOfOthers(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	running, starting := &shell{w: m.win, session: "s1"}, &shell{w: m.win, starting: true}
+	running.element()
+	m.drawer.tabs = []*drawerTab{{shell: starting}, {shell: running}}
+	defer func() { m.drawer.tabs = nil }()
+	m.drawer.event(ipc.EventExecStdoutPrefix+"s1", "a lot")
+	m.drawer.event(ipc.EventExecStdoutPrefix+"s2", "$ ")
+	if len(starting.early) != 1 || starting.early[0].name != ipc.EventExecStdoutPrefix+"s2" {
+		t.Errorf("kept %+v", starting.early)
+	}
+}
+
 func TestLogWindowOutlivesAContextSwitch(t *testing.T) {
 	b := &fakeBridge{}
 	w := newWin(fakeApp(t, b))
@@ -349,5 +376,28 @@ func TestEscapeInADialogStepsBackFirst(t *testing.T) {
 		if m.isOpen(dialog) {
 			t.Errorf("%s is still open", dialog)
 		}
+	}
+}
+
+func TestALogWindowLooksLikeTheDrawer(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.prefs.set(timestampsKey, "false")
+	m.prefs.set(wrapKey, "true")
+	var target LogTarget
+	m.OpenLogWindow = func(to LogTarget) error { target = to; return nil }
+	m.drawer.openCombined(fakePods()[:1])
+	p := m.drawer.active.pane
+	m.until(t, "the lines", func() bool { return len(p.visible) == len(fakeLines) && len(m.dirty) == 0 })
+	p.openMore()
+	i := slices.IndexFunc(m.menuOptions, func(o fluidui.SelectOption) bool { return o.Label == "Open in new window" })
+	m.menuActions[m.menuOptions[i].Value]()
+	m.until(t, "the window", func() bool { return target.Title != "" })
+
+	w := newWin(m.App)
+	t.Cleanup(w.view.Close)
+	popped := w.logWindow(target).text
+	if popped.timestamps || !popped.wrapped || !popped.prefixes {
+		t.Errorf("timestamps %v, wrapped %v, pod names %v", popped.timestamps, popped.wrapped, popped.prefixes)
 	}
 }

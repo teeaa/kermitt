@@ -178,6 +178,7 @@ func TestRerunJob(t *testing.T) {
 			},
 		},
 		Spec: batchv1.JobSpec{
+			ManualSelector: new(true),
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					"controller-uid": "abc-123",
@@ -224,6 +225,10 @@ func TestRerunJob(t *testing.T) {
 	// Verify immutable selectors stripped
 	if newJob.Spec.Selector != nil {
 		t.Errorf("expected Spec.Selector to be nil, got: %v", newJob.Spec.Selector)
+	}
+
+	if newJob.Spec.ManualSelector != nil { // Kubernetes refuses it without a selector
+		t.Error("expected Spec.ManualSelector to be nil")
 	}
 
 	// Verify template controller-uid and job-name stripped

@@ -10,6 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -86,7 +87,8 @@ func (im *InformerManager) startLocked() {
 	if im.clusterForbidden {
 		im.podsNamespace = im.namespace
 	}
-	factory := informers.NewSharedInformerFactoryWithOptions(im.clientset, 30*time.Second, informers.WithNamespace(im.podsNamespace))
+	// No resync: it would only repeat what the handlers have already seen
+	factory := informers.NewSharedInformerFactoryWithOptions(im.clientset, 0, informers.WithNamespace(im.podsNamespace))
 
 	// A stopped informer can still deliver events after a switch, so the context is fixed here
 	contextName := im.contextName
@@ -99,9 +101,12 @@ func (im *InformerManager) startLocked() {
 	podInformer := factory.Core().V1().Pods().Informer()
 	im.pods = podInformer
 	stopCh := im.stopCh
+	// A watch that is refused ends, or it would ask again forever
+	podsCtx, stopPods := context.WithCancel(wait.ContextForChannel(stopCh))
 	_ = podInformer.SetWatchErrorHandlerWithContext(func(ctx context.Context, r *cache.Reflector, err error) {
 		cache.DefaultWatchErrorHandler(ctx, r, err)
 		if apierrors.IsForbidden(err) {
+			stopPods()
 			im.podsForbidden(stopCh)
 		}
 	})
@@ -170,6 +175,13 @@ func (im *InformerManager) startLocked() {
 
 	// 2. Namespace Informer
 	nsInformer := factory.Core().V1().Namespaces().Informer()
+	namespacesCtx, stopNamespaces := context.WithCancel(wait.ContextForChannel(stopCh))
+	_ = nsInformer.SetWatchErrorHandlerWithContext(func(ctx context.Context, r *cache.Reflector, err error) {
+		cache.DefaultWatchErrorHandler(ctx, r, err)
+		if apierrors.IsForbidden(err) {
+			stopNamespaces()
+		}
+	})
 	_, _ = nsInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			ns, ok := obj.(*corev1.Namespace)
@@ -208,7 +220,8 @@ func (im *InformerManager) startLocked() {
 	})
 
 	// Start informers
-	factory.Start(im.stopCh)
+	go podInformer.RunWithContext(podsCtx)
+	go nsInformer.RunWithContext(namespacesCtx)
 
 	// Start 500ms debouncing loop for cluster refresh events
 	go im.debounceLoop(im.stopCh, im.refreshCh)
@@ -216,12 +229,17 @@ func (im *InformerManager) startLocked() {
 	slog.Info("[INFORMER] Started SharedInformerFactory for active cluster")
 }
 
-// podsForbidden narrows the pod watch to the namespace on screen, which the user may still have access to.
+// podsForbidden is told that the pod watch was refused and has ended. If that was for the whole cluster, the
+// namespace on screen is watched instead, which the user may still have access to.
 // stopCh tells which run was refused, as that one can be over by now.
 func (im *InformerManager) podsForbidden(stopCh chan struct{}) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
-	if im.clusterForbidden || im.stopCh != stopCh {
+	if im.stopCh != stopCh {
+		return
+	}
+	im.pods = nil // no longer kept up to date
+	if im.clusterForbidden {
 		return
 	}
 	slog.Info("[INFORMER] Not allowed to watch all pods; watching the chosen namespace", "namespace", im.namespace)
@@ -373,29 +391,26 @@ func (im *InformerManager) scheduleRefresh() {
 	}
 }
 
+// debounceLoop asks for one refresh for all changes within 500ms. It does not wait for a quiet moment, as a
+// busy cluster has none.
 func (im *InformerManager) debounceLoop(stopCh <-chan struct{}, refreshCh <-chan struct{}) {
-	var timer *time.Timer
 	for {
 		select {
 		case <-stopCh:
-			if timer != nil {
-				timer.Stop()
-			}
 			return
 		case <-refreshCh:
-			if timer != nil {
-				timer.Stop()
-			}
-			timer = time.NewTimer(500 * time.Millisecond)
-			select {
-			case <-stopCh:
-				timer.Stop()
-				return
-			case <-timer.C:
-				if im.emitter != nil {
-					im.emitter("k8s:cluster:refresh", nil)
-				}
-			}
+		}
+		select {
+		case <-stopCh:
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+		select {
+		case <-refreshCh: // this refresh covers what changed meanwhile
+		default:
+		}
+		if im.emitter != nil {
+			im.emitter("k8s:cluster:refresh", nil)
 		}
 	}
 }

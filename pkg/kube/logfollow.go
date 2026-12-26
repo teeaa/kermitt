@@ -105,6 +105,9 @@ func (f *logFollower) reopen(ctx context.Context, complete bool) io.ReadCloser {
 			continue
 		}
 		container, status := containerIn(pod, cmp.Or(f.opts.ContainerName, DefaultContainer(pod)))
+		if container.Name == "" { // the pod was replaced by one without this container
+			return nil
+		}
 		if complete && (f.run == "" || f.run == status.ContainerID) {
 			if containerFinished(pod, container, status) {
 				return nil
@@ -157,6 +160,13 @@ func containerIn(pod *corev1.Pod, name string) (container corev1.Container, stat
 	for _, c := range slices.Concat(pod.Spec.Containers, pod.Spec.InitContainers) {
 		if c.Name == name {
 			container = c
+		}
+	}
+	for _, c := range pod.Spec.EphemeralContainers {
+		if c.Name == name {
+			never := corev1.ContainerRestartPolicyNever // the pod's policy is not for these either
+			container = corev1.Container(c.EphemeralContainerCommon)
+			container.RestartPolicy = &never
 		}
 	}
 	for _, s := range slices.Concat(pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses, pod.Status.EphemeralContainerStatuses) {

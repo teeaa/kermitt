@@ -84,8 +84,11 @@ func TestHighlights(t *testing.T) {
 			t.Errorf("%s marked %q, want %q", quickHighlights[i].Name, got, tc[1])
 		}
 	}
-	if got := compileHighlights([]highlightRule{{Pattern: "x"}, {Pattern: " ", Active: true}, {Pattern: "(", IsRegex: true, Active: true}}); len(got) != 0 {
-		t.Errorf("inactive, blank and invalid rules gave %v", got)
+	if got := marked("call(x)", highlightRule{Pattern: "call(", IsRegex: true}); got != "call(" {
+		t.Errorf("an invalid regex marked %q, want it as plain text", got)
+	}
+	if got := compileHighlights([]highlightRule{{Pattern: "x"}, {Pattern: " ", Active: true}}); len(got) != 0 {
+		t.Errorf("inactive and blank rules gave %v", got)
 	}
 }
 

@@ -31,6 +31,12 @@ var (
 // ForwardPort makes a port of a pod available on 127.0.0.1 until ctx is cancelled. A localPort of 0 is any
 // free one; the one in use is returned. done gets a value when forwarding has ended.
 func ForwardPort(ctx context.Context, clientset kubernetes.Interface, config *rest.Config, namespace, pod string, localPort, podPort int) (port int, done <-chan error, err error) {
+	if clientset == nil || config == nil {
+		return 0, nil, fmt.Errorf("kubernetes client is not initialized")
+	}
+	if namespace == "" || pod == "" {
+		return 0, nil, fmt.Errorf("namespace and pod must not be empty")
+	}
 	transport, upgrader, err := spdy.RoundTripperFor(config)
 	if err != nil {
 		return 0, nil, fmt.Errorf("failed to create SPDY transport: %w", err)
@@ -38,10 +44,10 @@ func ForwardPort(ctx context.Context, clientset kubernetes.Interface, config *re
 	url := clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(namespace).Name(pod).SubResource("portforward").URL()
 	dialer := spdy.NewDialer(upgrader, &http.Client{Transport: transport}, http.MethodPost, url)
 
-	ctx, cancel := context.WithCancel(ctx)
+	forwarding, cancel := context.WithCancel(ctx)
 	ready := make(chan struct{})
 	var problems bytes.Buffer // why it could not listen, which the error itself does not say
-	forwarder, err := portforward.NewOnAddressesWithContext(ctx, dialer, []string{"127.0.0.1"}, []string{fmt.Sprintf("%d:%d", localPort, podPort)}, ready, nil, &problems)
+	forwarder, err := portforward.NewOnAddressesWithContext(forwarding, dialer, []string{"127.0.0.1"}, []string{fmt.Sprintf("%d:%d", localPort, podPort)}, ready, nil, &problems)
 	if err != nil {
 		cancel()
 		return 0, nil, err
@@ -62,6 +68,8 @@ func ForwardPort(ctx context.Context, clientset kubernetes.Interface, config *re
 			err = context.Canceled
 		}
 		return 0, nil, err
+	case <-ctx.Done(): // connecting does not stop by itself
+		return 0, nil, ctx.Err()
 	case <-time.After(forwardTimeout):
 		cancel()
 		return 0, nil, fmt.Errorf("connecting to pod %s/%s: %w", namespace, pod, context.DeadlineExceeded)
@@ -76,6 +84,12 @@ func ForwardPort(ctx context.Context, clientset kubernetes.Interface, config *re
 
 // ServicePod finds a ready pod behind a port of a service, and which port of the pod it leads to.
 func ServicePod(ctx context.Context, clientset kubernetes.Interface, namespace, name string, port int) (pod string, podPort int, err error) {
+	if clientset == nil {
+		return "", 0, fmt.Errorf("kubernetes clientset is nil")
+	}
+	if namespace == "" || name == "" {
+		return "", 0, fmt.Errorf("namespace and name must not be empty")
+	}
 	service, err := clientset.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", 0, err

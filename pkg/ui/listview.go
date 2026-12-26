@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -70,11 +71,19 @@ func (v *listView[T]) refresh() {
 	}
 }
 
+func (v *listView[T]) lists() []any { return []any{v} }
+
+// inView is whether the main area shows this list, or the one that it shares a view with.
+func (v *listView[T]) inView() bool { return slices.Contains(v.m.view.lists(), any(v)) }
+
 // read lists the resources. A failed background read keeps the rows on screen.
 func (v *listView[T]) read(silent bool) {
+	if !v.inView() { // something was changed from a view that the user has left since
+		return
+	}
 	seq, ns := v.setLoading(), v.m.namespace
 	async(v.w, func() ([]T, error) { return v.fetch(ns) }, func(rows []T, err error) {
-		if seq != v.seq {
+		if seq != v.seq || !v.inView() {
 			return
 		}
 		if silent && err != nil {
@@ -107,18 +116,20 @@ func (v *listView[T]) loaded(rows []T, err error) {
 // update applies the search, the filter and the order to the rows.
 func (v *listView[T]) update() {
 	q := strings.ToLower(strings.TrimRight(strings.TrimSpace(v.query.Get()), "*"))
-	v.found = v.found[:0:0]
-	for _, item := range v.all {
-		for _, field := range v.fields(item) {
-			if strings.Contains(strings.ToLower(field), q) {
+	v.found = v.found[:0]
+	if q == "" {
+		v.found = append(v.found, v.all...)
+	} else {
+		for _, item := range v.all {
+			if slices.ContainsFunc(v.fields(item), func(field string) bool { return strings.Contains(strings.ToLower(field), q) }) {
 				v.found = append(v.found, item)
-				break
 			}
 		}
 	}
 	var rows []T
+	filter := v.filter()
 	for _, item := range v.found {
-		if v.status == "ALL" && (v.hides == nil || !v.hides(item)) || v.status != "ALL" && v.filter().matches(item) {
+		if v.status == "ALL" && (v.hides == nil || !v.hides(item)) || v.status != "ALL" && filter.matches(item) {
 			rows = append(rows, item)
 		}
 	}
@@ -145,8 +156,14 @@ func (v *listView[T]) setStatus(status string) {
 	v.update()
 }
 
-// changed redraws what is around the rows.
+// changed redraws what is around the rows. All lists use the same regions, so only the one on screen may.
 func (v *listView[T]) changed() {
+	if v.m.view.lists()[0] != any(v) {
+		if v.inView() {
+			v.w.redraw("list-title") // the switch between the two lists counts both
+		}
+		return
+	}
 	v.w.redraw("list-title", "list-filters", "list-refresh", "list-overlay")
 	if v.bodyState() != v.showing {
 		v.w.redraw("list-body")

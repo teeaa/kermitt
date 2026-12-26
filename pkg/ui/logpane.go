@@ -116,6 +116,9 @@ type logPane struct {
 	finding  bool   // the search field is open
 	problem  string // why a stream does not work
 	resolved bool   // a workload's pods are known
+	showing  string // what the body shows now
+	counted  string // what the footer says
+	matched  string // what the search field says
 
 	changed func()                              // its title or state is different now
 	active  func() bool                         // whether the user is looking at it
@@ -134,6 +137,8 @@ func newLogPane(w *win, kind, namespace, target, title string) *logPane {
 		hidden: map[string]bool{}, others: map[string]podFate{}, text: newLogText(w), query: fluidui.NewProperty(""),
 		changed: func() {}, active: func() bool { return true },
 	}
+	p.text.timestamps = w.prefs.choice(timestampsKey, "true", "false") == "true"
+	p.text.wrapped = w.prefs.choice(wrapKey, "false", "true") == "true"
 	p.text.followed = func() { w.redraw("log-bar") }
 	return p
 }
@@ -158,7 +163,7 @@ func (p *logPane) start(s *podStream, started func()) {
 	s.state, s.gone = streamConnecting, false
 	request := ipc.LogStreamRequest{
 		ContextName: p.context, Namespace: s.Namespace, PodName: s.Pod, ContainerName: s.Container,
-		Follow: !p.previous, Previous: p.previous, Timestamps: true,
+		Previous: p.previous,
 	}
 	if !p.previous {
 		request.AllLines = p.span.allLines
@@ -218,7 +223,14 @@ func (p *logPane) start(s *podStream, started func()) {
 		},
 	}
 	async(p.w, func() (string, error) {
-		return p.w.logs.start(func() (string, error) { return p.w.Bridge.StartLogStream(request) }, h)
+		id, err := p.w.logs.start(func() (string, error) { return p.w.Bridge.StartLogStream(request) }, h)
+		p.mu.Lock()
+		stopped := generation != p.generation
+		p.mu.Unlock()
+		if err == nil && stopped { // here too, as a window that has closed does not run what follows
+			p.stopStream(id)
+		}
+		return id, err
 	}, func(id string, err error) {
 		if generation != p.generation || !slices.Contains(p.streams, s) {
 			if err == nil {
@@ -480,9 +492,14 @@ func (p *logPane) loadContainers() {
 		return
 	}
 	s := p.streams[0]
-	async(p.w, func() ([]ipc.ContainerDetail, error) { return p.w.Bridge.GetContainerDetails(s.Namespace, s.Pod) }, func(all []ipc.ContainerDetail, err error) {
-		if err == nil {
-			p.details = all
+	async(p.w, func() ([]ipc.ContainerDetail, error) {
+		return p.w.Bridge.GetContainerDetails(p.context, s.Namespace, s.Pod)
+	}, func(all []ipc.ContainerDetail, err error) {
+		if err != nil || !slices.Contains(p.streams, s) {
+			return
+		}
+		p.details = all
+		if p.active() {
 			p.w.redraw("log-bar")
 		}
 	})
@@ -515,23 +532,25 @@ func (p *logPane) drain() {
 }
 
 func (p *logPane) append(fresh []*logLine) {
+	shown := len(p.visible)
 	p.lines = append(p.lines, fresh...)
 	for _, l := range fresh {
 		if p.shows(l) {
 			p.visible = append(p.visible, l)
 		}
 	}
-	if over := len(p.lines) - maxLogLines; over > 0 {
-		gone := 0
-		for _, l := range p.lines[:over] {
-			if gone < len(p.visible) && p.visible[gone] == l {
-				gone++
-			}
+	over, gone := max(0, len(p.lines)-maxLogLines), 0
+	for _, l := range p.lines[:over] {
+		if gone < len(p.visible) && p.visible[gone] == l {
+			gone++
 		}
-		// Copies, so that the old lines are freed
-		p.lines, p.visible = slices.Clone(p.lines[over:]), slices.Clone(p.visible[gone:])
 	}
-	p.show()
+	p.text.appendLines(p.visible[shown:], gone)
+	// Cleared, so that the old lines are freed before append moves the rest to a new array
+	clear(p.lines[:over])
+	clear(p.visible[:gone])
+	p.lines, p.visible = p.lines[over:], p.visible[gone:]
+	p.linesChanged()
 }
 
 func (p *logPane) shows(l *logLine) bool {
@@ -546,19 +565,35 @@ func (p *logPane) refilter() {
 			p.visible = append(p.visible, l)
 		}
 	}
-	p.show()
+	p.text.setLines(p.visible)
+	p.linesChanged()
 }
 
-func (p *logPane) show() {
-	wasEmpty := len(p.text.rows) == 0
-	p.text.setLines(p.visible)
+// bodyState is what the body shows, as far as that depends on the lines.
+func (p *logPane) bodyState() string {
+	switch {
+	case len(p.visible) > 0:
+		return "lines"
+	case len(p.lines) > 0:
+		return "hidden"
+	}
+	return "none"
+}
+
+// linesChanged redraws what says something else now.
+func (p *logPane) linesChanged() {
 	if !p.active() {
 		return
 	}
-	if wasEmpty != (len(p.visible) == 0) || wasEmpty {
-		p.w.redraw("log-body")
+	if p.bodyState() != p.showing {
+		p.w.redraw("log-body", "log-note")
 	}
-	p.w.redraw("log-note", "log-foot", "log-matches")
+	if p.counts() != p.counted {
+		p.w.redraw("log-foot")
+	}
+	if p.text.status() != p.matched {
+		p.w.redraw("log-matches")
+	}
 }
 
 func (p *logPane) setRules(rules logRules) {
@@ -637,16 +672,15 @@ func (p *logPane) event(data any) {
 	if !ok || e.ResourceType != "pod" || e.Context != "" && e.Context != p.context {
 		return
 	}
-	if p.followsPods() && e.Namespace == p.namespace {
-		if e.Action == "delete" {
-			delete(p.others, e.Name)
-			defer p.stateChanged() // it may have been waiting
-		} else if e.Phase == "Running" || e.Phase == "Succeeded" || e.Phase == "Failed" {
+	follows := p.followsPods() && e.Namespace == p.namespace
+	if e.Action != "delete" { // the stream of a pod that has finished ends by itself, after its last lines
+		if follows && (e.Phase == "Running" || e.Phase == "Succeeded" || e.Phase == "Failed") {
 			p.podStarted(e.Name, e.Phase)
 		}
-	}
-	if e.Action != "delete" { // the stream of a pod that has finished ends by itself, after its last lines
 		return
+	}
+	if follows {
+		delete(p.others, e.Name)
 	}
 	var container string
 	found := false
@@ -661,6 +695,9 @@ func (p *logPane) event(data any) {
 		container, found = s.Container, true
 	}
 	if !found {
+		if follows {
+			p.stateChanged() // it may have been waiting
+		}
 		return
 	}
 	if p.active() {

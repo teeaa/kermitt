@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strconv"
 	"time"
 
@@ -37,6 +39,7 @@ type win struct {
 	pal        palette
 	systemDark bool
 	renderer   *fluidui.Renderer // known after the first frame
+	cuts       map[cutKey]string // see ellipsis
 
 	regions map[string]func() fluidui.Element
 	dirty   map[string]bool
@@ -66,6 +69,7 @@ func newWin(a *App) *win {
 	w := &win{
 		App: a, ui: fluidui.NewUI(), systemDark: true,
 		regions: map[string]func() fluidui.Element{}, dirty: map[string]bool{}, dialogs: map[string]*openDialog{},
+		cuts: map[cutKey]string{},
 	}
 	w.pal = a.prefs.palette(w.systemDark)
 	w.view = &window.View{UI: w.ui, Theme: w.pal.theme(), Update: func() bool { return false }}
@@ -200,11 +204,21 @@ func (w *win) redraw(ids ...string) {
 	}
 }
 
+// isIn is whether an element is inside one of these regions.
+func (w *win) isIn(id string, regions map[string]bool) bool {
+	for v, ok := w.ui.Lookup(id); ok; v, ok = w.ui.Lookup(v.Parent) {
+		if regions[v.Parent] {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *win) redrawDirty() {
 	dirty := w.dirty
 	w.dirty = map[string]bool{}
 	for id := range dirty {
-		if _, ok := w.ui.Lookup(id); !ok {
+		if _, ok := w.ui.Lookup(id); !ok || w.isIn(id, dirty) { // the region around it builds it too
 			continue
 		}
 		focused := w.ui.Focused()
@@ -220,6 +234,11 @@ func (w *win) redrawDirty() {
 			w.ui.RestoreFocus(focused)
 		}
 	}
+	// What is off screen is forgotten, along with the data it shows, such as the values of a Secret
+	maps.DeleteFunc(w.regions, func(id string, _ func() fluidui.Element) bool {
+		_, ok := w.ui.Lookup(id)
+		return !ok
+	})
 	w.view.Invalidate()
 }
 
@@ -265,6 +284,7 @@ type openDialog struct {
 
 type dialog struct {
 	id, title, description string
+	parent                 string      // the dialog that it opens over, if any
 	width, height          float64     // no height: as high as its content
 	footer                 string      // the ID of the child that stays below the content
 	focus                  string      // what gets the focus; the first control by default
@@ -294,7 +314,7 @@ func (w *win) open(d dialog, children ...fluidui.Element) {
 	if d.height > 0 {
 		e = e.Height(fluidui.Px(d.height)).MaxHeight(fluidui.Percent(90))
 	}
-	w.show(dialogsID, d.id, e, d.focus, d.closed)
+	w.show(cmp.Or(d.parent, dialogsID), d.id, e, d.focus, d.closed)
 	if o := w.dialogs[d.id]; o != nil {
 		o.back = d.back
 	}
@@ -380,6 +400,12 @@ func (w *win) closing(id string) func(bool) {
 
 func (w *win) isOpen(id string) bool { return w.dialogs[id] != nil }
 
+// stillOpen returns a check whether the dialog that is open now still is, and not a later one with the same ID.
+func (w *win) stillOpen(id string) func() bool {
+	d := w.dialogs[id]
+	return func() bool { return d != nil && w.dialogs[id] == d }
+}
+
 func (w *win) close(id string) {
 	d := w.dialogs[id]
 	if d == nil {
@@ -399,6 +425,7 @@ func (w *win) close(id string) {
 	if d.closed != nil {
 		d.closed()
 	}
+	w.redraw() // forgets its regions
 	w.view.Invalidate()
 }
 

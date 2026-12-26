@@ -98,6 +98,7 @@ func RerunJob(ctx context.Context, clientset kubernetes.Interface, namespace, jo
 
 	// CRITICAL: Strip immutable selectors and controller UIDs
 	newJob.Spec.Selector = nil
+	newJob.Spec.ManualSelector = nil // would require a selector
 	if newJob.Spec.Template.Labels != nil {
 		delete(newJob.Spec.Template.Labels, "controller-uid")
 		delete(newJob.Spec.Template.Labels, "batch.kubernetes.io/controller-uid")

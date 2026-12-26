@@ -34,10 +34,10 @@ func TestFirstFace(t *testing.T) {
 
 func TestSampleHasTheLookOfItsFont(t *testing.T) {
 	ink := rgb(0xffffff)
-	if e := logFonts[0].sampler(12, 2)("INFO", ink); e.Widget.Image == nil {
+	if e := logFonts[0].sampler(12, 2)("INFO", ink)(); e.Widget.Image == nil {
 		t.Fatal("the bundled font was not drawn")
 	}
-	if e := (logFont{name: "Missing", files: []string{"none.ttf"}}).sampler(12, 2)("INFO", ink); e.Widget.Text != "INFO" {
+	if e := (logFont{name: "Missing", files: []string{"none.ttf"}}).sampler(12, 2)("INFO", ink)(); e.Widget.Text != "INFO" {
 		t.Error("a font that is gone must leave plain text")
 	}
 }

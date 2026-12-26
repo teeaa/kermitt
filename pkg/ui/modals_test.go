@@ -57,7 +57,7 @@ func TestPodDetailsLoadEachTab(t *testing.T) {
 
 func TestSecretsStayHidden(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
-	data, _ := m.Bridge.GetSecretData("", "")
+	data, _ := m.Bridge.GetSecretData("", "", "")
 	v := &configValues{m: m, data: data, secret: true, shown: map[string]bool{}, query: fluidui.NewProperty("hunter")}
 	if keys := v.keys(); len(keys) != 0 {
 		t.Errorf("a search told what is in %q", keys)

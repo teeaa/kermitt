@@ -92,7 +92,20 @@ func (f logFont) bundled() []byte {
 	return nil
 }
 
-func (f logFont) available() bool { return f.bundled() != nil || f.file() != "" }
+// installedFonts are the choices of a font for the logs. It searches the disk, so not on the UI thread.
+func installedFonts() []fluidui.SelectOption {
+	var fonts []fluidui.SelectOption
+	for _, f := range logFonts {
+		if f.bundled() != nil || f.file() != "" {
+			fonts = append(fonts, f.option())
+		}
+	}
+	return fonts
+}
+
+func (f logFont) option() fluidui.SelectOption {
+	return fluidui.SelectOption{Value: f.id, Label: f.name}
+}
 
 func (f logFont) data() []byte {
 	if data := f.bundled(); data != nil {
@@ -113,9 +126,10 @@ func (p *prefs) logFontData() []byte {
 	return nil
 }
 
-// sampler draws text in this font, whichever font the window opened with. size is in points, and scale is
-// how many pixels a point has.
-func (f logFont) sampler(size, scale float64) func(s string, ink color.NRGBA) fluidui.Element {
+// sampler draws text in this font, whichever font the window opened with, and gives what makes an element of
+// it. size is in points, and scale is how many pixels a point has. Only making the element is fast enough for
+// the UI thread.
+func (f logFont) sampler(size, scale float64) func(s string, ink color.NRGBA) func() fluidui.Element {
 	parsed, err := opentype.Parse(f.data())
 	var face font.Face
 	if err == nil {
@@ -124,9 +138,10 @@ func (f logFont) sampler(size, scale float64) func(s string, ink color.NRGBA) fl
 	if err != nil {
 		slog.Warn("[UI] Could not show the font", "font", f.name, "error", err)
 	}
-	return func(s string, ink color.NRGBA) fluidui.Element {
+	return func(s string, ink color.NRGBA) func() fluidui.Element {
+		plain := func() fluidui.Element { return text(s, size, ink).WithFontFamily(fluidui.MonospaceFont) }
 		if face == nil {
-			return text(s, size, ink).WithFontFamily(fluidui.MonospaceFont)
+			return plain
 		}
 		m := face.Metrics()
 		img := image.NewRGBA(image.Rect(0, 0, font.MeasureString(face, s).Ceil(), int(size*scale*1.65)))
@@ -134,10 +149,12 @@ func (f logFont) sampler(size, scale float64) func(s string, ink color.NRGBA) fl
 		(&font.Drawer{Dst: img, Src: image.NewUniform(ink), Face: face, Dot: fixed.Point26_6{Y: fixed.I((top + m.Ascent).Round())}}).DrawString(s)
 		bitmap, err := fluidui.NewBitmap(img)
 		if err != nil {
-			return text(s, size, ink).WithFontFamily(fluidui.MonospaceFont)
+			return plain
 		}
-		return fluidui.NewImage(fluidui.ImageProps{Image: bitmap}).AccessibleName(s).NoShrink().
-			Width(fluidui.Px(float64(img.Rect.Dx()) / scale)).Height(fluidui.Px(float64(img.Rect.Dy()) / scale))
+		return func() fluidui.Element {
+			return fluidui.NewImage(fluidui.ImageProps{Image: bitmap}).AccessibleName(s).NoShrink().
+				Width(fluidui.Px(float64(img.Rect.Dx()) / scale)).Height(fluidui.Px(float64(img.Rect.Dy()) / scale))
+		}
 	}
 }
 

@@ -85,21 +85,17 @@ func main() {
 	settingsStore := settings.NewStore()
 
 	// Initialize live Kubernetes ClientManager
-	clientMgr, err := kube.NewClientManager()
-	if err != nil {
-		slog.Error("Failed to initialize Kubernetes ClientManager", "error", err)
-	} else if clientMgr != nil {
-		savedSettings := settingsStore.Get()
-		if savedSettings.LastContext != "" && savedSettings.LastContext != clientMgr.GetCurrentContext() {
-			if switchErr := clientMgr.SwitchContext(savedSettings.LastContext); switchErr != nil {
-				slog.Warn("Could not restore saved context on startup", "context", savedSettings.LastContext, "error", switchErr)
-			} else {
-				slog.Info("Restored saved Kubernetes context on startup", "context", savedSettings.LastContext)
-			}
+	clientMgr := kube.NewClientManager()
+	savedSettings := settingsStore.Get()
+	if savedSettings.LastContext != "" && savedSettings.LastContext != clientMgr.GetCurrentContext() {
+		if switchErr := clientMgr.SwitchContext(savedSettings.LastContext); switchErr != nil {
+			slog.Warn("Could not restore saved context on startup", "context", savedSettings.LastContext, "error", switchErr)
+		} else {
+			slog.Info("Restored saved Kubernetes context on startup", "context", savedSettings.LastContext)
 		}
-		if savedNs := settingsStore.GetNamespaceForContext(clientMgr.GetCurrentContext()); savedNs != "" {
-			clientMgr.SetActiveNamespace(savedNs)
-		}
+	}
+	if savedNs := settingsStore.GetNamespaceForContext(clientMgr.GetCurrentContext()); savedNs != "" {
+		clientMgr.SetActiveNamespace(savedNs)
 	}
 
 	// Initialize live IPC bridge
@@ -129,6 +125,12 @@ func main() {
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+		// Not after Run, which does not return on every system
+		OnShutdown: func() {
+			if err := settingsStore.Flush(); err != nil {
+				slog.Error("Could not save the settings", "error", err)
+			}
 		},
 	})
 
@@ -268,8 +270,7 @@ func main() {
 	app.Menu.Set(appMenu)
 
 	// Run the application
-	err = app.Run()
-	if err != nil {
+	if err := app.Run(); err != nil {
 		slog.Error("Application exited with error", "error", err)
 	}
 }

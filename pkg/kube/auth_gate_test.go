@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,7 +21,8 @@ import (
 func TestAuthGate_SingleInFlightAuth(t *testing.T) {
 	gate := NewAuthGate()
 
-	if err := gate.TryBeginAuth(); err != nil {
+	attempt, err := gate.TryBeginAuth(true)
+	if err != nil {
 		t.Fatalf("expected first TryBeginAuth to succeed, got %v", err)
 	}
 
@@ -29,7 +32,7 @@ func TestAuthGate_SingleInFlightAuth(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := gate.TryBeginAuth(); errors.Is(err, ErrAuthInProgress) {
+			if _, err := gate.TryBeginAuth(true); errors.Is(err, ErrAuthInProgress) {
 				rejected.Add(1)
 			}
 		}()
@@ -40,11 +43,10 @@ func TestAuthGate_SingleInFlightAuth(t *testing.T) {
 		t.Fatalf("expected all 10 concurrent TryBeginAuth calls to fail with ErrAuthInProgress, got %d", got)
 	}
 
-	gate.CompleteAuthSuccess()
-	if err := gate.TryBeginAuth(); err != nil {
+	gate.CompleteAuthSuccess(attempt)
+	if _, err := gate.TryBeginAuth(true); err != nil {
 		t.Fatalf("expected TryBeginAuth after success to succeed, got %v", err)
 	}
-	gate.CompleteAuthSuccess()
 }
 
 func TestAuthGate_UnfinishedAuthBlocksWhileUnfocusedOrAsleep(t *testing.T) {
@@ -66,21 +68,22 @@ func TestAuthGate_UnfinishedAuthBlocksWhileUnfocusedOrAsleep(t *testing.T) {
 	)
 
 	// Start attempt #1, browser opens and steals focus, attempt fails without user finishing.
-	if err := gate.TryBeginAuth(); err != nil {
+	attempt, err := gate.TryBeginAuth(true)
+	if err != nil {
 		t.Fatalf("attempt 1 should start: %v", err)
 	}
 	gate.SetFocused(false)
-	gate.CompleteAuthFailure()
+	gate.CompleteAuthFailure(attempt)
 
 	// While unfocused, retries must be blocked.
-	if err := gate.TryBeginAuth(); !errors.Is(err, ErrAuthPaused) {
+	if _, err := gate.TryBeginAuth(true); !errors.Is(err, ErrAuthPaused) {
 		t.Fatalf("expected ErrAuthPaused while unfocused after failure, got %v", err)
 	}
 
 	// Computer and display enter sleep.
 	gate.SetScreenAsleep(true)
 	gate.SetSystemAsleep(true)
-	if err := gate.TryBeginAuth(); !errors.Is(err, ErrAuthPaused) {
+	if _, err := gate.TryBeginAuth(true); !errors.Is(err, ErrAuthPaused) {
 		t.Fatalf("expected ErrAuthPaused while asleep, got %v", err)
 	}
 
@@ -89,13 +92,13 @@ func TestAuthGate_UnfinishedAuthBlocksWhileUnfocusedOrAsleep(t *testing.T) {
 	if !gate.IsAsleep() {
 		t.Fatal("expected IsAsleep to remain true during Dark Wake while screen is asleep")
 	}
-	if err := gate.TryBeginAuth(); !errors.Is(err, ErrAuthPaused) {
+	if _, err := gate.TryBeginAuth(true); !errors.Is(err, ErrAuthPaused) {
 		t.Fatalf("expected ErrAuthPaused during Dark Wake, got %v", err)
 	}
 
 	// Display wakes, but Kermitt still does not have focus.
 	gate.SetScreenAsleep(false)
-	if err := gate.TryBeginAuth(); !errors.Is(err, ErrAuthPaused) {
+	if _, err := gate.TryBeginAuth(true); !errors.Is(err, ErrAuthPaused) {
 		t.Fatalf("expected ErrAuthPaused while awake but unfocused, got %v", err)
 	}
 	if got := resumeCount.Load(); got != 0 {
@@ -107,17 +110,20 @@ func TestAuthGate_UnfinishedAuthBlocksWhileUnfocusedOrAsleep(t *testing.T) {
 	if got := resumeCount.Load(); got != 1 {
 		t.Fatalf("expected 1 resume callback on focus regain, got %d", got)
 	}
-	if err := gate.TryBeginAuth(); err != nil {
+	if _, err := gate.TryBeginAuth(true); err != nil {
 		t.Fatalf("expected fresh TryBeginAuth to succeed after regaining focus, got %v", err)
 	}
-	gate.CompleteAuthSuccess()
 }
 
 func TestAuthGate_ResetPreservesOSState(t *testing.T) {
 	gate := NewAuthGate()
+	attempt, err := gate.TryBeginAuth(true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	gate.SetFocused(false)
 	gate.SetSystemAsleep(true)
-	gate.CompleteAuthFailure()
+	gate.CompleteAuthFailure(attempt)
 
 	gate.Reset()
 	snap := gate.Snapshot()
@@ -447,12 +453,212 @@ func TestAuthGateStaysPausedWhileDisplayWakesLocked(t *testing.T) {
 	gate.SetScreenAsleep(true)
 
 	gate.SetScreenAsleep(false) // the display wakes and shows the lock screen
-	if err := gate.TryBeginAuth(); !errors.Is(err, ErrAuthPaused) {
+	if _, err := gate.TryBeginAuth(true); !errors.Is(err, ErrAuthPaused) {
 		t.Fatalf("expected ErrAuthPaused while the screen is locked, got %v", err)
 	}
 
 	gate.SetScreenLocked(false)
-	if err := gate.TryBeginAuth(); err != nil {
+	if _, err := gate.TryBeginAuth(true); err != nil {
 		t.Fatalf("expected auth to be allowed after unlocking, got %v", err)
+	}
+}
+
+func TestAuthGate_IgnoresOutdatedAttempts(t *testing.T) {
+	gate := NewAuthGate()
+	begin := func() uint64 {
+		t.Helper()
+		attempt, err := gate.TryBeginAuth(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return attempt
+	}
+	old := begin()
+	gate.CompleteAuthSuccess(old)
+
+	current := begin()
+	gate.CompleteAuthSuccess(old)
+	gate.CompleteAuthFailure(old)
+	gate.AbandonAuth(old)
+	gate.RecordUnauthorized(old)
+	if s := gate.Snapshot(); !s.AuthInFlight || s.AuthFailedPending {
+		t.Errorf("an old attempt changed the one in flight: %+v", s)
+	}
+	gate.CompleteAuthSuccess(current)
+	gate.RecordUnauthorized(old)
+	if s := gate.Snapshot(); s.AuthFailedPending {
+		t.Errorf("rejected old credentials block new ones: %+v", s)
+	}
+	gate.Reset()
+	gate.RecordUnauthorized(current)
+	if s := gate.Snapshot(); s.AuthFailedPending {
+		t.Errorf("credentials from before a reset count: %+v", s)
+	}
+
+	gate.CompleteAuthSuccess(begin())
+	gate.RecordUnauthorized(gate.attempt)
+	if _, err := gate.TryBeginAuth(true); !errors.Is(err, ErrAuthPaused) {
+		t.Errorf("after the current credentials were rejected, a new attempt gives %v", err)
+	}
+}
+
+// The callbacks run in the order of the changes, and may change the gate themselves.
+func TestAuthGate_CallbacksInOrder(t *testing.T) {
+	gate := NewAuthGate()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var got []bool // only touched by callbacks, which never overlap
+	gate.SetCallbacks(func(paused bool) {
+		if len(got) == 0 {
+			close(entered)
+			<-release
+		}
+		got = append(got, paused)
+		if len(got) == 2 {
+			gate.SetScreenLocked(true)
+		}
+	}, nil, nil)
+
+	done := make(chan struct{})
+	go func() {
+		gate.SetSystemAsleep(true)
+		close(done)
+	}()
+	<-entered
+	gate.SetSystemAsleep(false) // overtakes the callback that is still running
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock")
+	}
+	if want := []bool{true, false, true}; !slices.Equal(got, want) {
+		t.Errorf("paused: got %v, want %v", got, want)
+	}
+}
+
+func TestAuthGateRoundTripper_OnlyAuthFailuresPause(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler) // drops the connection
+	}))
+	defer srv.Close()
+	fail := func(err error) roundTripFunc {
+		return func(*http.Request) (*http.Response, error) { return nil, err }
+	}
+	for name, tc := range map[string]struct {
+		base   http.RoundTripper
+		cancel bool
+		pauses bool
+	}{
+		"timeout":            {base: fail(context.DeadlineExceeded)},
+		"cancelled":          {base: fail(errors.New("stopped")), cancel: true},
+		"connection dropped": {base: http.DefaultTransport},
+		"provider failed":    {base: fail(errors.New("no valid id-token")), pauses: true},
+		"unauthorized": {pauses: true, base: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gate := NewAuthGate()
+			var paused []bool
+			gate.SetCallbacks(func(p bool) { paused = append(paused, p) }, nil, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+			resp, err := authGateWrapper(gate, true)(tc.base).RoundTrip(req)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			if s := gate.Snapshot(); s.AuthInFlight || s.AuthFailedPending != tc.pauses {
+				t.Errorf("after %v: %+v", err, s)
+			}
+			// Pausing during the attempt would cancel it, if an informer makes it
+			if slices.Contains(paused, true) != tc.pauses || slices.Contains(paused, false) {
+				t.Errorf("paused: %v", paused)
+			}
+		})
+	}
+}
+
+func TestGuardedExecAuthenticator_StaleUnauthorizedKeepsLoginInFlight(t *testing.T) {
+	gate := NewAuthGate()
+	auth, err := NewGuardedExecAuthenticator(context.Background(), &clientcmdapi.ExecConfig{
+		Command:    "aws",
+		APIVersion: clientauthenticationv1.SchemeGroupVersion.String(),
+	}, nil, gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auth.Close()
+	var logins atomic.Int32
+	loggingIn, finish := make(chan struct{}), make(chan struct{})
+	auth.runner = func(context.Context, string, []string, []string) ([]byte, []byte, error) {
+		if logins.Add(1) == 2 {
+			close(loggingIn)
+			<-finish
+		}
+		return makeExecTokenOutput("token", time.Now().Add(time.Hour)), nil, nil
+	}
+	sent, reject := make(chan struct{}), make(chan struct{})
+	rt := auth.WrapTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/slow" {
+			close(sent)
+			<-reject
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	get := func(path string) error {
+		req, _ := http.NewRequest(http.MethodGet, "https://eks.example.com"+path, nil)
+		resp, err := rt.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+
+	slow, second := make(chan error, 1), make(chan error, 1)
+	go func() { slow <- get("/slow") }()
+	<-sent
+	auth.invalidateCredentials(auth.getCachedCredentials())
+	go func() { second <- get("/pods") }()
+	<-loggingIn
+	gate.SetFocused(false) // the browser opened
+	close(reject)
+	if err := <-slow; err != nil {
+		t.Fatal(err)
+	}
+	gate.SetFocused(true)
+	if err := get("/pods"); !errors.Is(err, ErrAuthInProgress) {
+		t.Errorf("during the login, a request gives %v", err)
+	}
+	close(finish)
+	if err := <-second; err != nil {
+		t.Error(err)
+	}
+	if n := logins.Load(); n != 2 {
+		t.Errorf("%d logins, want 2", n)
+	}
+}
+
+func TestGuardedExecAuthenticator_RenewsCredentialsBeforeTheyExpire(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	auth := &GuardedExecAuthenticator{now: func() time.Time { return now }}
+	for _, tt := range []struct {
+		name         string
+		age, expires time.Duration
+		usable       bool
+	}{
+		{"long to go", time.Hour, time.Minute, true},
+		{"about to expire", time.Hour, 10 * time.Second, false},
+		{"about to expire, but new", time.Second, 10 * time.Second, true}, // or a plugin with short-lived ones runs for every request
+		{"expired", time.Second, -time.Second, false},
+	} {
+		auth.cachedCreds = &execCredentials{token: "t", fetchedAt: now.Add(-tt.age), exp: now.Add(tt.expires)}
+		if got := auth.getCachedCredentials() != nil; got != tt.usable {
+			t.Errorf("%s: usable is %v", tt.name, got)
+		}
 	}
 }

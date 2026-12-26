@@ -79,12 +79,15 @@ func (p *prefs) environment(context string) (environment, string) {
 		return chosen, "STAGE"
 	case envDev:
 		return chosen, "DEV"
+	case envLocal:
+		return chosen, "LOCAL"
 	}
 	return envUnknown, ""
 }
 
 func (p *prefs) chosenEnvironment(context string) environment {
-	if env, ok := loadJSON(p, environmentsKey, map[string]environment{})[context]; ok {
+	all := cached(p, environmentsKey, func() map[string]environment { return loadJSON(p, environmentsKey, map[string]environment{}) })
+	if env, ok := all[context]; ok {
 		return env
 	}
 	return guessEnvironment

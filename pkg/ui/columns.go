@@ -3,9 +3,7 @@ package ui
 import (
 	"cmp"
 	"math"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -35,6 +33,7 @@ type tableColumns[T any] struct {
 	key     string
 	all     []column[T]
 	saved   savedColumns
+	shown   []column[T] // see visible
 	sortKey string
 	desc    bool
 }
@@ -58,8 +57,12 @@ func (c *tableColumns[T]) isVisible(col column[T]) bool {
 	return col.required || !known || visible
 }
 
+// visible is asked for on every frame, so it is kept until toggle or reset changes it.
 func (c *tableColumns[T]) visible() []column[T] {
-	return slices.DeleteFunc(slices.Clone(c.all), func(col column[T]) bool { return !c.isVisible(col) })
+	if c.shown == nil {
+		c.shown = slices.DeleteFunc(slices.Clone(c.all), func(col column[T]) bool { return !c.isVisible(col) })
+	}
+	return c.shown
 }
 
 func (c *tableColumns[T]) width(col column[T]) float64 {
@@ -92,6 +95,7 @@ func (c *tableColumns[T]) toggle(key string) {
 	for _, col := range c.all {
 		if col.key == key && !col.required {
 			c.saved.Visibility[key] = !c.isVisible(col)
+			c.shown = nil
 			c.save()
 		}
 	}
@@ -99,6 +103,7 @@ func (c *tableColumns[T]) toggle(key string) {
 
 func (c *tableColumns[T]) reset() {
 	c.saved = savedColumns{Widths: map[string]float64{}, Visibility: map[string]bool{}}
+	c.shown = nil
 	c.save()
 }
 
@@ -116,28 +121,49 @@ func (c *tableColumns[T]) sorted(rows []T) []T {
 		return rows
 	}
 	col := c.all[i]
-	compare := col.compare
-	if compare == nil {
-		compare = func(a, b T) int { return cmp.Compare(strings.ToLower(col.text(a)), strings.ToLower(col.text(b))) }
+	compare := func(a, b int) int { return col.compare(rows[a], rows[b]) }
+	if col.compare == nil {
+		texts := make([]string, len(rows)) // made once per row instead of for every comparison
+		for i, row := range rows {
+			texts[i] = strings.ToLower(col.text(row))
+		}
+		compare = func(a, b int) int { return cmp.Compare(texts[a], texts[b]) }
 	}
-	rows = slices.Clone(rows)
-	slices.SortStableFunc(rows, func(a, b T) int {
+	order := make([]int, len(rows))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
 		if c.desc {
 			return compare(b, a)
 		}
 		return compare(a, b)
 	})
-	return rows
+	sorted := make([]T, len(rows))
+	for i, at := range order {
+		sorted[i] = rows[at]
+	}
+	return sorted
 }
-
-var agePartRe = regexp.MustCompile(`(?i)(\d+)([dhms])`)
 
 // ageSeconds reads an age as the backend writes it, such as 1h30m.
 func ageSeconds(age string) int {
-	total := 0
-	for _, m := range agePartRe.FindAllStringSubmatch(age, -1) {
-		n, _ := strconv.Atoi(m[1])
-		total += n * map[string]int{"d": 86400, "h": 3600, "m": 60, "s": 1}[strings.ToLower(m[2])]
+	total, n := 0, 0
+	for i := range len(age) {
+		switch c := age[i]; c {
+		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			n = n*10 + int(c-'0')
+			continue
+		case 'd', 'D':
+			total += n * 86400
+		case 'h', 'H':
+			total += n * 3600
+		case 'm', 'M':
+			total += n * 60
+		case 's', 'S':
+			total += n
+		}
+		n = 0
 	}
 	return total
 }

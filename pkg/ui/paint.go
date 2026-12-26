@@ -48,19 +48,19 @@ func (p palette) badge(tone statusTone, label string) fluidui.Element {
 }
 
 // paintBadge draws the same into b.
-func (p palette) paintBadge(r *fluidui.Renderer, b fluidui.Rect, tone statusTone, label string, size float64) {
+func (w *win) paintBadge(r *fluidui.Renderer, b fluidui.Rect, tone statusTone, label string, size float64) {
 	z := r.TextScale()
-	glyph, mark, ink, background := p.look(tone)
+	glyph, mark, ink, background := w.pal.look(tone)
 	h, mid := 20*z, b.Y+b.H/2
 	if background.A > 0 {
-		w, _ := r.Measure(label, size, 500)
-		pill := fluidui.Rect{X: b.X, Y: mid - h/2, W: math.Min(b.W, w+36*z), H: h}
+		width, _ := r.Measure(label, size, 500)
+		pill := fluidui.Rect{X: b.X, Y: mid - h/2, W: math.Min(b.W, width+36*z), H: h}
 		r.Fill(pill, h/2, background)
 		b.X, b.W = b.X+8*z, pill.W-16*z
 	}
 	_ = r.DrawIcon(fluidui.Rect{X: b.X, Y: mid - 7*z, W: 14 * z, H: 14 * z}, glyph, fluidui.IconOptions{Color: mark, StrokeWidth: 2.5})
 	b.X, b.W = b.X+20*z, b.W-20*z
-	r.Text(b, ellipsis(r, label, size, 500, b.W), size, 500, ink, false)
+	r.Text(b, w.ellipsis(r, fluidui.SansFont, label, size, 500, b.W), size, 500, ink, false)
 }
 
 // ellipsis shortens text to a width.
@@ -79,6 +79,31 @@ func ellipsis(r *fluidui.Renderer, s string, size float64, weight int, width flo
 		}
 	}
 	return string(runes[:low]) + "…"
+}
+
+const maxCuts = 4096
+
+// cutKey is a text to shorten, and all that its width depends on.
+type cutKey struct {
+	text                          string
+	family                        fluidui.FontFamily
+	weight                        int
+	size, width, textScale, scale float64
+}
+
+// ellipsis does the same for text that is drawn on every frame, and remembers the results. family is the
+// font that r draws with now.
+func (w *win) ellipsis(r *fluidui.Renderer, family fluidui.FontFamily, s string, size float64, weight int, width float64) string {
+	key := cutKey{s, family, weight, size, width, r.TextScale(), r.Scale()}
+	short, ok := w.cuts[key]
+	if !ok {
+		if len(w.cuts) >= maxCuts {
+			clear(w.cuts)
+		}
+		short = ellipsis(r, s, size, weight, width)
+		w.cuts[key] = short
+	}
+	return short
 }
 
 // scroller is one axis of a scrolling area that draws its own bar.

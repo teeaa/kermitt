@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -22,11 +23,16 @@ import (
 	clientauthenticationv1 "k8s.io/client-go/pkg/apis/clientauthentication/v1"
 	clientauthenticationv1beta1 "k8s.io/client-go/pkg/apis/clientauthentication/v1beta1"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/client-go/transport"
+	"k8s.io/client-go/util/connrotation"
 )
 
 const (
 	execInfoEnvName        = "KUBERNETES_EXEC_INFO"
 	defaultMaxAuthDuration = 10 * time.Minute
+	// credentialsRenewal is how long before they expire credentials are renewed, so none expires on its way
+	// to the server.
+	credentialsRenewal = 30 * time.Second
 )
 
 type execCredentials struct {
@@ -36,6 +42,7 @@ type execCredentials struct {
 	keyPEM    []byte
 	exp       time.Time
 	fetchedAt time.Time
+	attempt   uint64 // the AuthGate attempt that obtained them
 }
 
 type execAttemptResult struct {
@@ -71,6 +78,8 @@ type GuardedExecAuthenticator struct {
 	now             func() time.Time
 	environ         func() []string
 	maxAuthDuration time.Duration
+
+	conns *connrotation.ConnectionTracker // of the clientsets
 
 	mu          sync.RWMutex
 	cachedCreds *execCredentials
@@ -113,6 +122,7 @@ func NewGuardedExecAuthenticator(
 		now:             time.Now,
 		environ:         os.Environ,
 		maxAuthDuration: defaultMaxAuthDuration,
+		conns:           connrotation.NewConnectionTracker(),
 	}, nil
 }
 
@@ -144,6 +154,12 @@ func (a *GuardedExecAuthenticator) WrapTransport(base http.RoundTripper) http.Ro
 	}
 }
 
+// dial opens the connections of the clientsets, with the timeouts that client-go uses by default.
+func (a *GuardedExecAuthenticator) dial() *transport.DialHolder {
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return &transport.DialHolder{Dial: connrotation.NewDialerWithTracker(dialer.DialContext, a.conns).DialContext}
+}
+
 // GetClientCert returns a cached or freshly fetched TLS client certificate if the
 // exec plugin provides one, or (nil, nil) for token-only plugins (such as AWS EKS).
 func (a *GuardedExecAuthenticator) GetClientCert() (*tls.Certificate, error) {
@@ -160,13 +176,19 @@ func (a *GuardedExecAuthenticator) GetClientCert() (*tls.Certificate, error) {
 func (a *GuardedExecAuthenticator) getCachedCredentials() *execCredentials {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.cachedCreds == nil {
+	creds := a.cachedCreds
+	if creds == nil {
 		return nil
 	}
-	if !a.cachedCreds.exp.IsZero() && a.now().After(a.cachedCreds.exp) {
-		return nil
+	if !creds.exp.IsZero() {
+		now := a.now()
+		left := creds.exp.Sub(now)
+		// Just fetched ones are used to the end, or a plugin that gives short-lived ones would run for every request
+		if left < 0 || left < credentialsRenewal && now.Sub(creds.fetchedAt) > credentialsRenewal {
+			return nil
+		}
 	}
-	return a.cachedCreds
+	return creds
 }
 
 func (a *GuardedExecAuthenticator) invalidateCredentials(stale *execCredentials) {
@@ -187,15 +209,14 @@ func (a *GuardedExecAuthenticator) getCredentials(reqCtx context.Context) (*exec
 
 	// Gate interactive/external authentication so at most one attempt runs at a time,
 	// and no retries occur while the computer is asleep or the app lacks focus.
-	if err := a.gate.TryBeginAuth(); err != nil {
+	attempt, err := a.gate.TryBeginAuth(true)
+	if err != nil {
 		return nil, err
 	}
 
 	// Double-check cache in case another attempt completed just before TryBeginAuth.
 	if creds := a.getCachedCredentials(); creds != nil {
-		if !a.closed.Load() {
-			a.gate.CompleteAuthSuccess()
-		}
+		a.gate.AbandonAuth(attempt)
 		return creds, nil
 	}
 
@@ -205,30 +226,38 @@ func (a *GuardedExecAuthenticator) getCredentials(reqCtx context.Context) (*exec
 		defer a.wg.Done()
 		creds, err := a.runExecPlugin()
 		if err != nil {
-			if !a.closed.Load() {
+			if a.closed.Load() {
+				a.gate.AbandonAuth(attempt)
+			} else {
 				slog.Warn("[AUTH] Kubernetes exec credential plugin failed",
 					"command", a.config.Command,
 					"error", err,
 				)
-				a.gate.CompleteAuthFailure()
+				a.gate.CompleteAuthFailure(attempt)
 			}
 			done <- execAttemptResult{err: err}
 			return
 		}
 
 		creds.fetchedAt = a.now()
+		creds.attempt = attempt
 		a.mu.Lock()
 		a.cachedCreds = creds
 		a.mu.Unlock()
+		if creds.cert != nil {
+			a.conns.CloseAll() // a connection keeps the certificate it was opened with
+		}
 
-		if !a.closed.Load() {
+		if a.closed.Load() {
+			a.gate.AbandonAuth(attempt)
+		} else {
 			slog.Info("[AUTH] Kubernetes exec credential plugin succeeded",
 				"command", a.config.Command,
 				"hasToken", creds.token != "",
 				"hasCert", creds.cert != nil,
 				"expiresAt", creds.exp,
 			)
-			a.gate.CompleteAuthSuccess()
+			a.gate.CompleteAuthSuccess(attempt)
 		}
 		done <- execAttemptResult{creds: creds}
 	}()
@@ -424,13 +453,11 @@ func (r *guardedExecRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		r.auth.invalidateCredentials(creds)
-		if !r.auth.closed.Load() {
-			// Pause retries if the app is unfocused/asleep, or if a freshly-fetched
-			// credential was immediately rejected (avoiding a 401 retry storm).
-			freshlyFetched := !creds.fetchedAt.IsZero() && r.auth.now().Sub(creds.fetchedAt) < 15*time.Second
-			if freshlyFetched || !r.auth.gate.IsFocused() || r.auth.gate.IsAsleep() {
-				r.auth.gate.CompleteAuthFailure()
-			}
+		// Pause retries if the app is unfocused/asleep, or if a freshly-fetched
+		// credential was immediately rejected (avoiding a 401 retry storm).
+		freshlyFetched := !creds.fetchedAt.IsZero() && r.auth.now().Sub(creds.fetchedAt) < 15*time.Second
+		if freshlyFetched || !r.auth.gate.IsFocused() || r.auth.gate.IsAsleep() {
+			r.auth.gate.RecordUnauthorized(creds.attempt)
 		}
 	}
 	return resp, nil

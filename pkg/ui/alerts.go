@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
@@ -35,8 +34,6 @@ type alertMonitor struct {
 	previous map[string]podState // nil when there is nothing to compare with yet
 }
 
-var failedStatusRe = regexp.MustCompile(`Failed|CrashLoop|Error|OOMKilled`)
-
 const maxListedAlerts = 5
 
 // update takes a pod list loaded from scope (a context and namespace) and returns the one notification
@@ -46,11 +43,7 @@ func (m *alertMonitor) update(scope string, pods []ipc.PodSummary, s alertSettin
 	if m.scope != scope {
 		previous = nil
 	}
-	m.scope, m.previous = scope, nil
-	if len(pods) == 0 {
-		return "", ""
-	}
-	m.previous = make(map[string]podState, len(pods))
+	m.scope, m.previous = scope, make(map[string]podState, len(pods))
 	for _, p := range pods {
 		m.previous[p.Namespace+"/"+p.Name] = podState{p.RestartCount, p.Status}
 	}
@@ -63,10 +56,12 @@ func (m *alertMonitor) update(scope string, pods []ipc.PodSummary, s alertSettin
 	for _, p := range pods {
 		before, known := previous[p.Namespace+"/"+p.Name]
 		switch {
+		// First, as a pod that starts to crash has often restarted too. One that already failed goes back and
+		// forth between statuses such as ErrImagePull and ImagePullBackOff.
+		case s.OnFailed && p.Status.Failing() && (!known || !before.status.Failing()):
+			failed = append(failed, alert{"Pod failed", fmt.Sprintf("Pod %s in %s is now %s.", p.Name, p.Namespace, p.Status)})
 		case s.OnRestarted && known && p.RestartCount > before.restarts:
 			restarted = append(restarted, alert{"Pod restarted", fmt.Sprintf("Pod %s in %s restarted. Restarts so far: %d.", p.Name, p.Namespace, p.RestartCount)})
-		case s.OnFailed && p.Status != before.status && failedStatusRe.MatchString(string(p.Status)):
-			failed = append(failed, alert{"Pod failed", fmt.Sprintf("Pod %s in %s is now %s.", p.Name, p.Namespace, p.Status)})
 		case s.OnRecreated && !known:
 			created = append(created, alert{"Pod created", fmt.Sprintf("Pod %s was created in %s.", p.Name, p.Namespace)})
 		}

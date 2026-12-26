@@ -77,6 +77,9 @@ func GetControllerPods(ctx context.Context, clientset kubernetes.Interface, name
 		}
 		selectorStr = sel.String()
 	}
+	if selectorStr == "" { // would list every pod of the namespace
+		return nil, fmt.Errorf("%s %s/%s has no pod selector", kind, namespace, name)
+	}
 
 	podList, err := clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: selectorStr,

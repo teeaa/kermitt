@@ -17,11 +17,13 @@ func TestStorePersistenceAcrossRestarts(t *testing.T) {
 	if err := store1.SetLastNamespace("staging-eks", "payments"); err != nil {
 		t.Fatalf("SetLastNamespace failed: %v", err)
 	}
-	if err := store1.PatchPreferences(map[string]string{
-		"kermitt_theme_preset": "tokyo-night",
-		"kermitt:sidebar-open": "false",
-	}); err != nil {
-		t.Fatalf("PatchPreferences failed: %v", err)
+	store1.SetPreference("kermitt_theme_preset", "tokyo-night")
+	store1.SetPreference("kermitt:sidebar-open", "false")
+	if got := store1.Preference("kermitt:sidebar-open"); got != "false" {
+		t.Fatalf("expected a preference to hold at once, got %q", got)
+	}
+	if err := store1.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
 	}
 
 	// Simulate app restart with a fresh Store reading the same file
@@ -80,5 +82,32 @@ func TestDamagedSettingsAreBackedUp(t *testing.T) {
 	}
 	if ns := NewStoreAt(path).GetNamespaceForContext("dev"); ns != "default" {
 		t.Fatalf("expected new settings to be saved, got namespace %q", ns)
+	}
+}
+
+func TestFailedSaveKeepsChangeForTheNextOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	store := NewStoreAt(path)
+	if err := store.SetLastNamespace("prod", "payments"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".tmp", 0o755); err != nil { // where it writes first
+		t.Fatal(err)
+	}
+	if ns, err := store.SetLastContext("prod"); err == nil || ns != "payments" {
+		t.Fatalf("expected the saved namespace and an error, got %q, %v", ns, err)
+	}
+	store.SetPreference("k", "v")
+	if err := store.Flush(); err == nil {
+		t.Fatal("expected Flush to report that the preference is not saved")
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewStoreAt(path).Get(); got.LastContext != "prod" || got.Preferences["k"] != "v" {
+		t.Errorf("saved %+v", got)
 	}
 }

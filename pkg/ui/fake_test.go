@@ -22,6 +22,7 @@ type fakeBridge struct {
 	extra []ipc.PodSummary // more pods of every workload
 
 	forwards []ipc.PortForward
+	stall    chan struct{} // input for a shell waits until this is closed, if there is one
 	emit     func(name string, data ...any)
 }
 
@@ -105,7 +106,7 @@ func (b *fakeBridge) GetIngresses(string) ([]ipc.IngressSummary, error)    { ret
 func (b *fakeBridge) GetConfigMaps(string) ([]ipc.ConfigMapSummary, error) { return nil, nil }
 func (b *fakeBridge) GetSecrets(string) ([]ipc.SecretSummary, error)       { return nil, nil }
 
-func (b *fakeBridge) GetContainerDetails(string, string) ([]ipc.ContainerDetail, error) {
+func (b *fakeBridge) GetContainerDetails(string, string, string) ([]ipc.ContainerDetail, error) {
 	return []ipc.ContainerDetail{{Name: "app", Ready: true, Image: "acme/api:1.4.2", Ports: []string{"8080/TCP (http)", "9090/TCP"}}, {Name: "sidecar", Image: "envoy:1.30"}}, nil
 }
 func (b *fakeBridge) GetControllerPods(string, string, string, string) ([]ipc.PodSummary, error) {
@@ -147,6 +148,9 @@ func (b *fakeBridge) StartPodExec(r ipc.ExecRequest) (string, error) {
 	return "s1", nil
 }
 func (b *fakeBridge) ExecWrite(id, data string) error {
+	if b.stall != nil {
+		<-b.stall
+	}
 	b.called("write %s %s", id, data)
 	b.emit(ipc.EventExecStdoutPrefix+id, data)
 	return nil
@@ -183,31 +187,39 @@ func (b *fakeBridge) StopPortForward(id string) error {
 	return nil
 }
 
-func (b *fakeBridge) GetResourceYAML(kind, namespace, name string) (string, error) {
+func (b *fakeBridge) GetResourceYAML(_, kind, namespace, name string) (string, error) {
 	return "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\n  namespace: " + namespace + "\n" + strings.Repeat("  # more\n", 60), nil
 }
-func (b *fakeBridge) GetResourceEvents(string, string, string) ([]ipc.ResourceEvent, error) {
+func (b *fakeBridge) GetResourceEvents(string, string, string, string) ([]ipc.ResourceEvent, error) {
 	return []ipc.ResourceEvent{
 		{Type: "Warning", Reason: "BackOff", Message: "Back-off restarting failed container app in pod worker-6b7c9d8f4-abcde_default(0f1e)", Count: 14, Source: "kubelet", Age: "2m"},
 		{Type: "Normal", Reason: "Pulled", Message: "Container image \"acme/api:1.4.2\" already present on machine", Count: 1, Source: "kubelet", Age: "3h"},
 	}, nil
 }
-func (b *fakeBridge) GetResourceMetadata(string, string, string) (ipc.ResourceMetadata, error) {
+func (b *fakeBridge) GetResourceMetadata(string, string, string, string) (ipc.ResourceMetadata, error) {
 	return ipc.ResourceMetadata{Labels: map[string]string{"app": "api", "tier": "web"}, Annotations: map[string]string{"prometheus.io/scrape": "true"}, Selector: "app=api"}, nil
 }
-func (b *fakeBridge) GetConfigMapData(string, string) (*ipc.ConfigData, error) {
+func (b *fakeBridge) GetConfigMapData(string, string, string) (*ipc.ConfigData, error) {
 	return &ipc.ConfigData{Values: map[string]string{"app.yaml": "log:\n  level: info\nport: 8080\n", "empty": "", "logo.png": "iVBORw0KGgo="}, BinaryKeys: []string{"logo.png"}}, nil
 }
-func (b *fakeBridge) GetSecretData(string, string) (*ipc.ConfigData, error) {
+func (b *fakeBridge) GetSecretData(string, string, string) (*ipc.ConfigData, error) {
 	return &ipc.ConfigData{Values: map[string]string{"password": "hunter2", "username": "admin"}}, nil
 }
-func (b *fakeBridge) ListPodFiles(_, _, _, container, dir string) ([]ipc.PodFileEntry, error) {
-	b.called("list %s %s", container, dir)
+func (b *fakeBridge) ListPodFiles(r ipc.ListPodFilesRequest) ([]ipc.PodFileEntry, error) {
+	b.called("list %s %s", r.ContainerName, r.Path)
 	return []ipc.PodFileEntry{{Name: "log", Path: "/var/log", IsDir: true, Modified: "2026-12-24 09:10"}, {Name: "dump.sql", Path: "/var/dump.sql", Size: "1.2M", Modified: "2026-12-23 18:00"}}, nil
 }
 func (b *fakeBridge) CopyFileFromPod(r ipc.CopyFromPodRequest) (*ipc.CopyFileResult, error) {
 	b.called("download %s %s/%s %s %s to %s", r.ContextName, r.Namespace, r.PodName, r.ContainerName, r.RemotePath, r.LocalPath)
 	return &ipc.CopyFileResult{BytesTransferred: 2048, FilesCount: 1}, nil
+}
+func (b *fakeBridge) CopyFileToPod(r ipc.CopyToPodRequest) (*ipc.CopyFileResult, error) {
+	b.called("upload %s %s/%s %s %s to %s", r.ContextName, r.Namespace, r.PodName, r.ContainerName, r.LocalPath, r.RemotePath)
+	return &ipc.CopyFileResult{BytesTransferred: 2048, FilesCount: 1}, nil
+}
+func (b *fakeBridge) ScaleWorkload(context, ns, kind, name string, replicas int32) error {
+	b.called("scale %s %s %s/%s to %d", context, kind, ns, name, replicas)
+	return nil
 }
 func (b *fakeBridge) GetApplicationLogs() ([]string, error) {
 	return []string{`time=2026-12-24T10:00:00.5+01:00 level=INFO msg="[IPC] Loaded pods" count=5`, `time=2026-12-24T10:00:01Z level=ERROR msg="[LOGS] Could not start a stream" error="timed out"`}, nil

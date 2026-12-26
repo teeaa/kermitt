@@ -8,13 +8,11 @@ import (
 
 	"github.com/teeaa/kermitt/pkg/kube"
 	batchv1 "k8s.io/api/batch/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
 // GetDeployments returns all deployments in the specified namespace.
-// GetDeployments queries clientset.AppsV1().Deployments(ns).List().
 func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -24,7 +22,7 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 	slog.Info("GetDeployments called", "namespace", ns)
 
 	if b.workloadCache != nil {
-		if cached, ok := b.workloadCache.GetDeployments(ns); ok && len(cached) > 0 {
+		if cached, ok := b.workloadCache.GetDeployments(ns); ok {
 			slog.Info("GetDeployments returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
@@ -44,15 +42,12 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 	list, err := clientset.AppsV1().Deployments(ns).List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Error("GetDeployments failed: error listing deployments", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]DeploymentSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing deployments in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]DeploymentSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list deployments in namespace %q", namespace), err.Error(), true)
+		return make([]DeploymentSummary, 0), apiError(err, fmt.Sprintf("Failed to list deployments in namespace %q", namespace))
 	}
 
 	res := make([]DeploymentSummary, 0, len(list.Items))
-	for _, d := range list.Items {
-		res = append(res, MapDeploymentToSummary(d))
+	for i := range list.Items {
+		res = append(res, MapDeploymentToSummary(&list.Items[i]))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetDeployments(ns, res) })
 	slog.Info("GetDeployments returned", "namespace", ns, "count", len(res))
@@ -60,7 +55,6 @@ func (b *KubeBridge) GetDeployments(namespace string) ([]DeploymentSummary, erro
 }
 
 // GetStatefulSets returns all statefulsets in the specified namespace.
-// GetStatefulSets queries clientset.AppsV1().StatefulSets(ns).List().
 func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -70,7 +64,7 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 	slog.Info("GetStatefulSets called", "namespace", ns)
 
 	if b.workloadCache != nil {
-		if cached, ok := b.workloadCache.GetStatefulSets(ns); ok && len(cached) > 0 {
+		if cached, ok := b.workloadCache.GetStatefulSets(ns); ok {
 			slog.Info("GetStatefulSets returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
@@ -90,15 +84,12 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 	list, err := clientset.AppsV1().StatefulSets(ns).List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Error("GetStatefulSets failed: error listing statefulsets", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]StatefulSetSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing statefulsets in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]StatefulSetSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list statefulsets in namespace %q", namespace), err.Error(), true)
+		return make([]StatefulSetSummary, 0), apiError(err, fmt.Sprintf("Failed to list statefulsets in namespace %q", namespace))
 	}
 
 	res := make([]StatefulSetSummary, 0, len(list.Items))
-	for _, s := range list.Items {
-		res = append(res, MapStatefulSetToSummary(s))
+	for i := range list.Items {
+		res = append(res, MapStatefulSetToSummary(&list.Items[i]))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetStatefulSets(ns, res) })
 	slog.Info("GetStatefulSets returned", "namespace", ns, "count", len(res))
@@ -106,7 +97,6 @@ func (b *KubeBridge) GetStatefulSets(namespace string) ([]StatefulSetSummary, er
 }
 
 // GetJobs returns all jobs in the specified namespace.
-// GetJobs queries clientset.BatchV1().Jobs(ns).List().
 func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -116,7 +106,7 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 	slog.Info("GetJobs called", "namespace", ns)
 
 	if b.workloadCache != nil {
-		if cached, ok := b.workloadCache.GetJobs(ns); ok && len(cached) > 0 {
+		if cached, ok := b.workloadCache.GetJobs(ns); ok {
 			slog.Info("GetJobs returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
@@ -136,15 +126,12 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 	list, err := clientset.BatchV1().Jobs(ns).List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Error("GetJobs failed: error listing jobs", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]JobSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing jobs in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]JobSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list jobs in namespace %q", namespace), err.Error(), true)
+		return make([]JobSummary, 0), apiError(err, fmt.Sprintf("Failed to list jobs in namespace %q", namespace))
 	}
 
 	res := make([]JobSummary, 0, len(list.Items))
-	for _, j := range list.Items {
-		res = append(res, MapJobToSummary(j))
+	for i := range list.Items {
+		res = append(res, MapJobToSummary(&list.Items[i]))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetJobs(ns, res) })
 	slog.Info("GetJobs returned", "namespace", ns, "count", len(res))
@@ -152,7 +139,6 @@ func (b *KubeBridge) GetJobs(namespace string) ([]JobSummary, error) {
 }
 
 // GetCronJobs returns all cronjobs in the specified namespace.
-// GetCronJobs queries clientset.BatchV1().CronJobs(ns).List().
 func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -162,7 +148,7 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 	slog.Info("GetCronJobs called", "namespace", ns)
 
 	if b.workloadCache != nil {
-		if cached, ok := b.workloadCache.GetCronJobs(ns); ok && len(cached) > 0 {
+		if cached, ok := b.workloadCache.GetCronJobs(ns); ok {
 			slog.Info("GetCronJobs returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
@@ -182,15 +168,12 @@ func (b *KubeBridge) GetCronJobs(namespace string) ([]CronJobSummary, error) {
 	list, err := clientset.BatchV1().CronJobs(ns).List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Error("GetCronJobs failed: error listing cronjobs", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]CronJobSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing cronjobs in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]CronJobSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list cronjobs in namespace %q", namespace), err.Error(), true)
+		return make([]CronJobSummary, 0), apiError(err, fmt.Sprintf("Failed to list cronjobs in namespace %q", namespace))
 	}
 
 	res := make([]CronJobSummary, 0, len(list.Items))
-	for _, cj := range list.Items {
-		res = append(res, MapCronJobToSummary(cj))
+	for i := range list.Items {
+		res = append(res, MapCronJobToSummary(&list.Items[i]))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetCronJobs(ns, res) })
 	slog.Info("GetCronJobs returned", "namespace", ns, "count", len(res))
@@ -220,6 +203,6 @@ func (b *KubeBridge) createJob(
 	if err != nil {
 		return nil, err
 	}
-	summary := MapJobToSummary(*created)
+	summary := MapJobToSummary(created)
 	return &summary, nil
 }

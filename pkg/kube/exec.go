@@ -116,6 +116,11 @@ func shellMissing(err error, firstOutput *string, duration time.Duration) bool {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
+	// client-go gives only text for what fails before the container runtime is asked to start the shell, such as
+	// a missing permission, a paused login or a container that is not running
+	if strings.HasPrefix(msg, "error sending request") || strings.HasPrefix(msg, "unable to upgrade connection") {
+		return false
+	}
 	for _, hint := range []string{"not found", "executable", "no such file", "exit code 126", "exit code 127", "exit status 126", "exit status 127"} {
 		if strings.Contains(msg, hint) {
 			return true
@@ -132,7 +137,6 @@ type ExecSession struct {
 	container   string
 	stdinWriter io.WriteCloser
 	sizeQueue   *terminalSizeQueue
-	ctx         context.Context
 	cancel      context.CancelFunc
 	closed      atomic.Bool
 }
@@ -202,7 +206,6 @@ func (m *ExecSessionManager) StartSession(
 		container:   containerName,
 		stdinWriter: stdinWriter,
 		sizeQueue:   sizeQueue,
-		ctx:         sessionCtx,
 		cancel:      cancel,
 	}
 
@@ -239,8 +242,9 @@ func (m *ExecSessionManager) StartSession(
 		var finalExitCode int
 
 		for i, cmd := range commandsToTry {
-			if sessionCtx.Err() != nil {
-				return
+			if finalErr = sessionCtx.Err(); finalErr != nil {
+				finalExitCode = 1
+				break
 			}
 
 			slog.Debug("Executing shell command attempt",
@@ -259,8 +263,7 @@ func (m *ExecSessionManager) StartSession(
 					Command:   cmd,
 					Stdin:     true,
 					Stdout:    true,
-					Stderr:    true,
-					TTY:       true,
+					TTY:       true, // which has no separate stderr
 				}, scheme.ParameterCodec)
 
 			executor, err := remotecommand.NewSPDYExecutor(streamConfig, "POST", req.URL())
@@ -284,14 +287,13 @@ func (m *ExecSessionManager) StartSession(
 			streamErr := executor.StreamWithContext(sessionCtx, remotecommand.StreamOptions{
 				Stdin:             stdinReader,
 				Stdout:            stdoutWriter,
-				Stderr:            stdoutWriter,
 				Tty:               true,
 				TerminalSizeQueue: sizeQueue,
 			})
 
 			sizeQueue.close()
 
-			isMissingBinary := shellMissing(streamErr, firstOutput.Load(), time.Since(streamStart))
+			isMissingBinary := sessionCtx.Err() == nil && shellMissing(streamErr, firstOutput.Load(), time.Since(streamStart))
 
 			if isMissingBinary && i < len(commandsToTry)-1 {
 				slog.Info("Exec attempt failed, falling back to next shell",

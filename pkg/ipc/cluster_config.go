@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -22,12 +21,11 @@ import (
 // ============================================================================
 
 // GetNodes returns all cluster nodes.
-// GetNodes queries CoreV1().Nodes().List().
 func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 	slog.Info("GetNodes called")
 
 	if b.workloadCache != nil {
-		if cached, ok := b.workloadCache.GetNodes(); ok && len(cached) > 0 {
+		if cached, ok := b.workloadCache.GetNodes(); ok {
 			slog.Info("GetNodes returned", "count", len(cached), "cached", true)
 			return cached, nil
 		}
@@ -47,15 +45,12 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 	list, err := clientset.CoreV1().Nodes().List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Error("GetNodes failed: error listing nodes", "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]NodeSummary, 0), NewAppError(ErrCodeForbidden, "Access forbidden listing nodes", err.Error(), false)
-		}
-		return make([]NodeSummary, 0), NewAppError(ErrCodeInternalError, "Failed to list nodes", err.Error(), true)
+		return make([]NodeSummary, 0), apiError(err, "Failed to list nodes")
 	}
 
 	res := make([]NodeSummary, 0, len(list.Items))
-	for _, n := range list.Items {
-		res = append(res, MapNodeToSummary(n))
+	for i := range list.Items {
+		res = append(res, MapNodeToSummary(&list.Items[i]))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetNodes(res) })
 	slog.Info("GetNodes returned", "count", len(res))
@@ -67,7 +62,6 @@ func (b *KubeBridge) GetNodes() ([]NodeSummary, error) {
 // ============================================================================
 
 // GetServices returns all services in the specified namespace (or all namespaces if "all" or "").
-// GetServices queries CoreV1().Services().List().
 func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -77,7 +71,7 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 	slog.Info("GetServices called", "namespace", ns)
 
 	if b.workloadCache != nil {
-		if cached, ok := b.workloadCache.GetServices(ns); ok && len(cached) > 0 {
+		if cached, ok := b.workloadCache.GetServices(ns); ok {
 			slog.Info("GetServices returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
@@ -97,15 +91,12 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 	list, err := clientset.CoreV1().Services(ns).List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Error("GetServices failed: error listing services", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]ServiceSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing services in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]ServiceSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list services in namespace %q", namespace), err.Error(), true)
+		return make([]ServiceSummary, 0), apiError(err, fmt.Sprintf("Failed to list services in namespace %q", namespace))
 	}
 
 	res := make([]ServiceSummary, 0, len(list.Items))
-	for _, s := range list.Items {
-		res = append(res, MapServiceToSummary(s))
+	for i := range list.Items {
+		res = append(res, MapServiceToSummary(&list.Items[i]))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetServices(ns, res) })
 	slog.Info("GetServices returned", "namespace", ns, "count", len(res))
@@ -113,7 +104,6 @@ func (b *KubeBridge) GetServices(namespace string) ([]ServiceSummary, error) {
 }
 
 // GetIngresses returns all ingresses in the specified namespace (or all namespaces if "all" or "").
-// GetIngresses queries NetworkingV1().Ingresses().List().
 func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -123,7 +113,7 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 	slog.Info("GetIngresses called", "namespace", ns)
 
 	if b.workloadCache != nil {
-		if cached, ok := b.workloadCache.GetIngresses(ns); ok && len(cached) > 0 {
+		if cached, ok := b.workloadCache.GetIngresses(ns); ok {
 			slog.Info("GetIngresses returned", "namespace", ns, "count", len(cached), "cached", true)
 			return cached, nil
 		}
@@ -143,15 +133,12 @@ func (b *KubeBridge) GetIngresses(namespace string) ([]IngressSummary, error) {
 	list, err := clientset.NetworkingV1().Ingresses(ns).List(timeoutCtx, metav1.ListOptions{})
 	if err != nil {
 		slog.Error("GetIngresses failed: error listing ingresses", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]IngressSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing ingresses in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]IngressSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list ingresses in namespace %q", namespace), err.Error(), true)
+		return make([]IngressSummary, 0), apiError(err, fmt.Sprintf("Failed to list ingresses in namespace %q", namespace))
 	}
 
 	res := make([]IngressSummary, 0, len(list.Items))
-	for _, ing := range list.Items {
-		res = append(res, MapIngressToSummary(ing))
+	for i := range list.Items {
+		res = append(res, MapIngressToSummary(&list.Items[i]))
 	}
 	b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetIngresses(ns, res) })
 	slog.Info("GetIngresses returned", "namespace", ns, "count", len(res))
@@ -246,10 +233,7 @@ func (b *KubeBridge) GetConfigMaps(namespace string) ([]ConfigMapSummary, error)
 	list, err := listWithoutValues(timeoutCtx, clientset, "configmaps", ns)
 	if err != nil {
 		slog.Error("GetConfigMaps failed: error listing configmaps", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]ConfigMapSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing configmaps in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]ConfigMapSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list configmaps in namespace %q", namespace), err.Error(), true)
+		return make([]ConfigMapSummary, 0), apiError(err, fmt.Sprintf("Failed to list configmaps in namespace %q", namespace))
 	}
 
 	res := make([]ConfigMapSummary, 0, len(list))
@@ -282,10 +266,7 @@ func (b *KubeBridge) GetSecrets(namespace string) ([]SecretSummary, error) {
 	res, err := listWithoutValues(timeoutCtx, clientset, "secrets", ns)
 	if err != nil {
 		slog.Error("GetSecrets failed: error listing secrets", "namespace", ns, "error", err)
-		if apierrors.IsForbidden(err) {
-			return make([]SecretSummary, 0), NewAppError(ErrCodeForbidden, fmt.Sprintf("Access forbidden listing secrets in namespace %q", namespace), err.Error(), false)
-		}
-		return make([]SecretSummary, 0), NewAppError(ErrCodeInternalError, fmt.Sprintf("Failed to list secrets in namespace %q", namespace), err.Error(), true)
+		return make([]SecretSummary, 0), apiError(err, fmt.Sprintf("Failed to list secrets in namespace %q", namespace))
 	}
 
 	slog.Info("GetSecrets returned", "namespace", ns, "count", len(res))
@@ -293,7 +274,7 @@ func (b *KubeBridge) GetSecrets(namespace string) ([]SecretSummary, error) {
 }
 
 // GetClusterConfigCounts returns the totals for the sidebar. What can't be counted, for example without the
-// right to list it, is 0.
+// right to list it, is CountUnknown.
 func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCounts, error) {
 	ns := namespace
 	if ns == "all" || ns == "*" {
@@ -303,46 +284,55 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	slog.Info("GetClusterConfigCounts called", "namespace", ns)
 
 	ctx := b.getContext()
-	var counts ClusterConfigCounts
-	if b.clientManager == nil {
-		slog.Warn("GetClusterConfigCounts: client manager is nil")
-		slog.Info("GetClusterConfigCounts returned", "namespace", ns, "counts", counts)
-		return counts, nil
-	}
-	clientset, err := b.clientManager.GetClientset()
+	counts := ClusterConfigCounts{CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown}
+	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetClusterConfigCounts failed: unable to acquire clientset", "namespace", ns, "error", err)
-		return counts, nil
+		return counts, err
 	}
 
 	timeoutCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
 	var wg sync.WaitGroup
+	cache := b.workloadCache
 	apps, batch, core := clientset.AppsV1(), clientset.BatchV1(), clientset.CoreV1()
-	countItems(timeoutCtx, &wg, &counts.DeploymentCount, apps.Deployments(ns).List)
-	countItems(timeoutCtx, &wg, &counts.StatefulSetCount, apps.StatefulSets(ns).List)
-	countItems(timeoutCtx, &wg, &counts.JobCount, batch.Jobs(ns).List)
-	countItems(timeoutCtx, &wg, &counts.CronJobCount, batch.CronJobs(ns).List)
-	countItems(timeoutCtx, &wg, &counts.NodeCount, core.Nodes().List)
-	countItems(timeoutCtx, &wg, &counts.ServiceCount, core.Services(ns).List)
-	countItems(timeoutCtx, &wg, &counts.IngressCount, clientset.NetworkingV1().Ingresses(ns).List)
-	countItems(timeoutCtx, &wg, &counts.ConfigMapCount, core.ConfigMaps(ns).List)
-	countItems(timeoutCtx, &wg, &counts.SecretCount, core.Secrets(ns).List)
+	countItems(timeoutCtx, &wg, &counts.DeploymentCount, known(cache.GetDeployments(ns)), apps.Deployments(ns).List)
+	countItems(timeoutCtx, &wg, &counts.StatefulSetCount, known(cache.GetStatefulSets(ns)), apps.StatefulSets(ns).List)
+	countItems(timeoutCtx, &wg, &counts.JobCount, known(cache.GetJobs(ns)), batch.Jobs(ns).List)
+	countItems(timeoutCtx, &wg, &counts.CronJobCount, known(cache.GetCronJobs(ns)), batch.CronJobs(ns).List)
+	countItems(timeoutCtx, &wg, &counts.NodeCount, known(cache.GetNodes()), core.Nodes().List)
+	countItems(timeoutCtx, &wg, &counts.ServiceCount, known(cache.GetServices(ns)), core.Services(ns).List)
+	countItems(timeoutCtx, &wg, &counts.IngressCount, known(cache.GetIngresses(ns)), clientset.NetworkingV1().Ingresses(ns).List)
+	countItems(timeoutCtx, &wg, &counts.ConfigMapCount, CountUnknown, core.ConfigMaps(ns).List)
+	countItems(timeoutCtx, &wg, &counts.SecretCount, CountUnknown, core.Secrets(ns).List)
 	wg.Wait()
 	slog.Info("GetClusterConfigCounts returned", "namespace", ns, "counts", counts)
 	return counts, nil
 }
 
-// countItems writes the number of items to total in the background. It fetches one item and lets the server
-// count the rest.
+// known is the length of a list from the cache, or CountUnknown without a fresh one.
+func known[T any](items []T, ok bool) int {
+	if !ok {
+		return CountUnknown
+	}
+	return len(items)
+}
+
+// countItems writes the number of items to total: the known one or, in the background, that of the server. It
+// fetches one item and lets the server count the rest.
 func countItems[L interface {
 	runtime.Object
 	metav1.ListInterface
-}](ctx context.Context, wg *sync.WaitGroup, total *int, list func(context.Context, metav1.ListOptions) (L, error)) {
+}](ctx context.Context, wg *sync.WaitGroup, total *int, known int, list func(context.Context, metav1.ListOptions) (L, error)) {
+	if known != CountUnknown {
+		*total = known
+		return
+	}
 	wg.Go(func() {
 		first, err := list(ctx, metav1.ListOptions{Limit: 1})
 		if err != nil {
+			slog.Debug("Could not count a resource", "error", err)
 			return
 		}
 		*total = meta.LenList(first)
@@ -371,11 +361,10 @@ func newConfigData(data map[string][]byte) *ConfigData {
 }
 
 // GetConfigMapData returns all key-value entries for a configmap.
-// GetConfigMapData queries CoreV1().ConfigMaps().Get().
-func (b *KubeBridge) GetConfigMapData(namespace, name string) (*ConfigData, error) {
-	slog.Info("GetConfigMapData called", "namespace", namespace, "name", name)
+func (b *KubeBridge) GetConfigMapData(contextName, namespace, name string) (*ConfigData, error) {
+	slog.Info("GetConfigMapData called", "context", contextName, "namespace", namespace, "name", name)
 	ctx := b.getContext()
-	clientset, err := b.clientsetForInspect()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("GetConfigMapData failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
 		return nil, err
@@ -399,11 +388,10 @@ func (b *KubeBridge) GetConfigMapData(namespace, name string) (*ConfigData, erro
 }
 
 // GetSecretData returns all decoded key-value entries for a secret.
-// GetSecretData queries CoreV1().Secrets().Get().
-func (b *KubeBridge) GetSecretData(namespace, name string) (*ConfigData, error) {
-	slog.Info("GetSecretData called", "namespace", namespace, "name", name)
+func (b *KubeBridge) GetSecretData(contextName, namespace, name string) (*ConfigData, error) {
+	slog.Info("GetSecretData called", "context", contextName, "namespace", namespace, "name", name)
 	ctx := b.getContext()
-	clientset, err := b.clientsetForInspect()
+	clientset, err := b.clientsetForMutation(contextName)
 	if err != nil {
 		slog.Error("GetSecretData failed: unable to acquire clientset", "namespace", namespace, "name", name, "error", err)
 		return nil, err
@@ -424,7 +412,6 @@ func (b *KubeBridge) GetSecretData(namespace, name string) (*ConfigData, error) 
 }
 
 // DeleteConfigMap deletes a configmap by name.
-// DeleteConfigMap executes CoreV1().ConfigMaps().Delete().
 func (b *KubeBridge) DeleteConfigMap(contextName, namespace, name string) error {
 	return b.mutateWorkload(contextName, "delete", "ConfigMap", namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
 		return cs.CoreV1().ConfigMaps(namespace).Delete(ctx, name, metav1.DeleteOptions{})
@@ -432,7 +419,6 @@ func (b *KubeBridge) DeleteConfigMap(contextName, namespace, name string) error 
 }
 
 // DeleteSecret deletes a secret by name.
-// DeleteSecret executes CoreV1().Secrets().Delete().
 func (b *KubeBridge) DeleteSecret(contextName, namespace, name string) error {
 	return b.mutateWorkload(contextName, "delete", "Secret", namespace, name, func(ctx context.Context, cs kubernetes.Interface) error {
 		return cs.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})

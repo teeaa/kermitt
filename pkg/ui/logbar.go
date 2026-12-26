@@ -191,10 +191,13 @@ func (p *logPane) openAddPod() {
 	loaded, failed, query := false, false, ""
 	list := func() fluidui.Element {
 		var found []ipc.PodSummary
+		shown := make(map[string]bool, len(p.streams))
+		for _, s := range p.streams {
+			shown[s.podKey()] = true
+		}
+		q := strings.ToLower(strings.TrimSpace(query))
 		for _, pod := range pool {
-			key := pod.Namespace + "/" + pod.Name
-			shown := slices.ContainsFunc(p.streams, func(s *podStream) bool { return s.podKey() == key })
-			if !shown && strings.Contains(strings.ToLower(key), strings.ToLower(strings.TrimSpace(query))) {
+			if key := podKey(pod); !shown[key] && strings.Contains(strings.ToLower(key), q) {
 				found = append(found, pod)
 			}
 		}
@@ -233,10 +236,12 @@ func (p *logPane) openAddPod() {
 			w.redraw(listID)
 		}}).ID("log-add-search").AccessibleName("Search pods").Grow(1).Height(fluidui.Px(controlH))).Padding(8),
 		w.region(listID, list))
-	if w.isOpen(addPodID) {
+	if open := w.stillOpen(addPodID); open() {
 		p.pods(func(pods []ipc.PodSummary, err error) {
 			pool, loaded, failed = pods, true, err != nil
-			w.redraw(listID)
+			if open() {
+				w.redraw(listID)
+			}
 		})
 	}
 }
@@ -290,7 +295,8 @@ func (p *logPane) searchField() []fluidui.Element {
 	return []fluidui.Element{
 		w.clearable(field, p.query, find).Width(fluidui.Px(200)).Height(fluidui.Px(smallH)).NoShrink(),
 		w.region("log-matches", func() fluidui.Element {
-			return text(p.text.status(), textSmall, w.pal.muted).MinWidth(fluidui.Px(64)).Padding(0, 6)
+			p.matched = p.text.status()
+			return text(p.matched, textSmall, w.pal.muted).MinWidth(fluidui.Px(64)).Padding(0, 6)
 		}).NoShrink(),
 		iconButton("Previous match (Shift+Enter)", lucide.ChevronUp, smallH, func() { move(-1) }),
 		iconButton("Next match (Enter)", lucide.ChevronDown, smallH, func() { move(1) }),
@@ -452,12 +458,14 @@ func (p *logPane) openMore() {
 		{label: "Pod names", checkbox: true, checked: p.text.prefixes, do: p.toggle("", &p.text.prefixes)},
 		menuLine,
 		{icon: lucide.Copy, label: fmt.Sprintf("Copy %s %s", thousands(n), plural(n, "line")), disabled: n == 0, do: func() {
-			content, err := formatLogs(p.visible, "log", p.text.prefixes, p.text.timestamps)
-			if err != nil {
-				p.w.toast("Could not copy the lines: " + errorText(err))
-				return
-			}
-			p.w.copy(content, fmt.Sprintf("Copied %s %s to clipboard", thousands(n), plural(n, "line")))
+			lines, prefixes, timestamps := slices.Clone(p.visible), p.text.prefixes, p.text.timestamps
+			async(p.w, func() (string, error) { return formatLogs(lines, "log", prefixes, timestamps) }, func(content string, err error) {
+				if err != nil {
+					p.w.toast("Could not copy the lines: " + errorText(err))
+					return
+				}
+				p.w.copy(content, fmt.Sprintf("Copied %s %s to clipboard", thousands(len(lines)), plural(len(lines), "line")))
+			})
 		}},
 		{icon: lucide.Download, label: "Export", disabled: n == 0, children: []menuItem{export("log"), export("json"), export("txt")}},
 	}
@@ -468,7 +476,7 @@ func (p *logPane) openMore() {
 				p.w.toast("There are no log streams to open in a new window")
 				return
 			}
-			target := LogTarget{Title: p.title, Context: p.context, Streams: targets, Previous: p.previous}
+			target := LogTarget{Title: p.title, Context: p.context, Streams: targets, Previous: p.previous, Prefixes: p.text.prefixes}
 			if p.followsPods() {
 				target.Kind, target.Name = p.kind, p.target
 			}
@@ -479,14 +487,15 @@ func (p *logPane) openMore() {
 }
 
 func (p *logPane) export(format string) {
-	lines := p.visible
-	content, err := formatLogs(lines, format, len(p.streams) > 1, p.text.timestamps)
-	if err != nil {
-		p.w.toast("Export failed: " + errorText(err))
-		return
-	}
+	lines, prefixes, timestamps := slices.Clone(p.visible), p.text.prefixes, p.text.timestamps
 	name := exportFilename(p.title, format, time.Now())
-	async(p.w, func() (string, error) { return p.w.Bridge.ExportLogsToFile(name, format, content) }, func(path string, err error) {
+	async(p.w, func() (string, error) {
+		content, err := formatLogs(lines, format, prefixes, timestamps)
+		if err != nil {
+			return "", err
+		}
+		return p.w.Bridge.ExportLogsToFile(name, format, content)
+	}, func(path string, err error) {
 		switch {
 		case err != nil:
 			slog.Error("[LOGS] Export failed", "error", err)
@@ -506,12 +515,13 @@ func (p *logPane) message(parts ...fluidui.Element) fluidui.Element {
 // body is the log, or why there is none.
 func (p *logPane) body() fluidui.Element {
 	c := p.w.pal
+	p.showing = p.bodyState()
 	switch {
 	case len(p.visible) > 0:
 		return p.text.element()
 	case len(p.lines) > 0:
 		return p.message(
-			text(fmt.Sprintf("All %s %s are hidden by filters or hidden pods", thousands(len(p.lines)), plural(len(p.lines), "line")), textBody, c.muted),
+			text("All lines are hidden by filters or hidden pods", textBody, c.muted), // the footer counts them
 			button("Edit filters", fluidui.Outline, lucide.SlidersHorizontal, p.openFilters))
 	case p.problem != "" && p.ended():
 		name := p.title
@@ -558,16 +568,22 @@ func (p *logPane) note() fluidui.Element {
 	return p.w.notice(label+p.problem, toneBad).Radius(0).Padding(6, 12)
 }
 
-func (p *logPane) foot() fluidui.Element {
+// counts says how many lines there are, and how many of them are shown.
+func (p *logPane) counts() string {
 	counts := fmt.Sprintf("%s %s", thousands(len(p.lines)), plural(len(p.lines), "line"))
 	if len(p.visible) != len(p.lines) {
 		counts = thousands(len(p.visible)) + " of " + counts
 	}
+	return counts
+}
+
+func (p *logPane) foot() fluidui.Element {
+	p.counted = p.counts()
 	where := "Namespace: " + p.namespace
 	if p.popOut == nil {
 		where = "Context: " + p.context + " · " + where
 	}
-	return p.w.footer(text(counts, textSmall, p.w.pal.muted), spacer(), clipped(where, textSmall, p.w.pal.muted))
+	return p.w.footer(text(p.counted, textSmall, p.w.pal.muted), spacer(), clipped(where, textSmall, p.w.pal.muted))
 }
 
 func (w *win) footer(parts ...fluidui.Element) fluidui.Element {

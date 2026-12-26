@@ -164,3 +164,28 @@ func TestSettingsTabsBuild(t *testing.T) {
 		t.Errorf("the page jumped to %v", at.Offset.Y)
 	}
 }
+
+func TestSendingATestAlert(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.prefs.setJSON(alertsKey, alertSettings{Enabled: true}) // no sound
+	m.openSettings()
+	d := &settingsDialog{m: m, tab: "alerts"}
+	m.region("settings-body", d.body)
+	d.redraw()
+	m.click(t, "Send a test alert")
+	first := d.tested
+	m.click(t, "Test alert sent")
+	if first == nil || d.tested == first || first.Stop() {
+		t.Error("the first click still ends what the button says after the second")
+	}
+
+	stop(&d.tested)
+	m.prefs.setJSON(alertsKey, alertSettings{})
+	d.redraw()
+	m.until(t, "the button", func() bool { return len(m.dirty) == 0 && m.has("Send a test alert") })
+	for _, n := range m.ui.AccessibilityTree() {
+		if n.Name == "Send a test alert" && m.ui.PerformAccessibilityAction(n.ID, fluidui.AccessibilityActivate) {
+			t.Error("a test alert can be sent while alerts are off")
+		}
+	}
+}

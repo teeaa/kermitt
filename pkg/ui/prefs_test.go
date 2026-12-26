@@ -14,6 +14,20 @@ func testPrefs(t testing.TB) *prefs {
 	return newPrefs(store)
 }
 
+func TestPreferencesThatAreNullCanBeChanged(t *testing.T) {
+	p := testPrefs(t)
+	p.set(historyKey, "null")
+	p.set(environmentsKey, " null\n")
+	p.remember("search", "api")
+	p.setEnvironment("ctx", envDev)
+	if got := p.history("search"); len(got) != 1 || got[0] != "api" {
+		t.Errorf("history %v", got)
+	}
+	if got := p.chosenEnvironment("ctx"); got != envDev {
+		t.Errorf("environment %q", got)
+	}
+}
+
 func TestPreferencesFallBackWhenDamagedOrOutOfRange(t *testing.T) {
 	p := testPrefs(t)
 	p.set("n", "99")

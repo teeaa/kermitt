@@ -74,6 +74,7 @@ type appLog struct {
 	text    *logText
 	lines   []*logLine
 	queue   []string // logged since the lines were last drawn
+	loaded  bool     // until then, new lines wait in queue
 	showing string   // the message in place of the lines, if any
 	query   string
 	failure string
@@ -103,7 +104,13 @@ func (m *mainWindow) toggleAppLogs() {
 		if err != nil {
 			d.failure = "Could not load the logs: " + errorText(err)
 		}
-		d.lines, d.queue = nil, nil // what arrived since the dialog opened is in lines too
+		// The first of the lines that arrived since the dialog opened can be the last of the loaded ones.
+		both := min(len(lines), len(d.queue))
+		for !slices.Equal(lines[len(lines)-both:], d.queue[:both]) {
+			both--
+		}
+		lines = append(lines, d.queue[both:]...)
+		d.loaded, d.queue = true, nil
 		d.add(lines...)
 	})
 }
@@ -177,13 +184,13 @@ func (d *appLog) footer() fluidui.Element {
 }
 
 func (d *appLog) clear() {
+	d.lines, d.queue, d.failure = nil, nil, "" // now, to keep what is logged before the answer arrives
+	d.show()
 	async(d.m.win, func() (struct{}, error) { return struct{}{}, d.m.Bridge.ClearApplicationLogs() }, func(_ struct{}, err error) {
-		d.failure = ""
 		if err != nil {
 			d.failure = errorText(err)
+			d.show()
 		}
-		d.lines, d.queue = nil, nil
-		d.show()
 	})
 }
 
@@ -199,6 +206,9 @@ func (d *appLog) event(name string, data any) {
 }
 
 func (d *appLog) drain() {
+	if !d.loaded {
+		return
+	}
 	fresh := d.queue
 	d.queue = nil
 	if len(fresh) > 0 {

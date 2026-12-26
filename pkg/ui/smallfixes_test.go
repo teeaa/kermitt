@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
@@ -83,6 +84,60 @@ func TestClearingTheAppLogClearsItsError(t *testing.T) {
 type clearableBridge struct{ fakeBridge }
 
 func (*clearableBridge) ClearApplicationLogs() error { return nil }
+
+// slowLogBridge answers about the application log only when it is told to.
+type slowLogBridge struct {
+	fakeBridge
+	read, clear chan struct{}
+}
+
+func (b *slowLogBridge) GetApplicationLogs() ([]string, error) {
+	lines, err := b.fakeBridge.GetApplicationLogs()
+	<-b.read
+	return lines, err
+}
+
+func (b *slowLogBridge) ClearApplicationLogs() error {
+	<-b.clear
+	return errors.New("cannot clear")
+}
+
+func TestAppLogKeepsWhatIsLoggedMeanwhile(t *testing.T) {
+	b := &slowLogBridge{read: make(chan struct{}), clear: make(chan struct{})}
+	m := openMain(t, b)
+	m.toggleAppLogs()
+	d := m.appLog
+	received := func(n int) {
+		t.Helper()
+		m.until(t, "the events", func() bool { return len(d.lines)+len(d.queue) == n })
+		d.drain()
+	}
+	check := func(when string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, r := range d.text.rows {
+			got = append(got, r.raw)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s it shows %q, want %q", when, got, want)
+		}
+	}
+
+	old, _ := b.fakeBridge.GetApplicationLogs()
+	m.Emit(logger.EventEntry, old[1]) // is in what the backend returns too
+	m.Emit(logger.EventEntry, "level=INFO msg=new")
+	received(2)
+	close(b.read)
+	m.until(t, "the lines", func() bool { return len(d.text.rows) >= 2 })
+	check("after loading", old[0], old[1], "level=INFO msg=new")
+
+	d.clear()
+	m.Emit(logger.EventEntry, "level=INFO msg=newer")
+	received(1)
+	close(b.clear)
+	m.until(t, "the answer", func() bool { return d.failure != "" }) // the error shows that the answer arrived
+	check("after clearing", "level=INFO msg=newer")
+}
 
 func TestQuickToolsAreACopy(t *testing.T) {
 	tools := testPrefs(t).quickTools()

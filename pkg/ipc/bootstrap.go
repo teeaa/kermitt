@@ -324,7 +324,7 @@ type Bootstrapper struct {
 	informers     *kube.InformerManager
 	cache         *WorkloadCache
 	settingsStore *settings.Store
-	bgStarted     sync.Once
+	bgStarted     bool
 	warmUp        sync.WaitGroup
 	cancelWarmUp  context.CancelFunc
 }
@@ -376,55 +376,54 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 		}
 	}
 
-	currentContext := rawConfig.CurrentContext
-	currentNamespace := "default"
-	if ctxEntry, ok := rawConfig.Contexts[currentContext]; ok && ctxEntry != nil {
-		if ctxEntry.Namespace != "" {
-			currentNamespace = ctxEntry.Namespace
+	// The context on screen has to be the one of the client manager, or every change is refused
+	currentContext := b.cm.GetCurrentContext()
+	use := func(name string) {
+		if _, exists := rawConfig.Contexts[name]; !exists || name == currentContext {
+			return
 		}
+		if err := b.cm.SwitchContext(name); err != nil {
+			slog.Warn("GetInitialState: failed to switch context; keeping the current one", "context", name, "current", currentContext, "error", err)
+			return
+		}
+		currentContext = name
 	}
-
 	// Restore previously selected context and namespace if persisted and still valid
 	if b.settingsStore != nil {
-		saved := b.settingsStore.Get()
-		if saved.LastContext != "" {
-			if _, exists := rawConfig.Contexts[saved.LastContext]; exists {
-				if saved.LastContext != b.cm.GetCurrentContext() {
-					if err := b.cm.SwitchContext(saved.LastContext); err != nil {
-						slog.Warn("GetInitialState: failed to restore saved context; keeping default", "savedContext", saved.LastContext, "error", err)
-					} else {
-						currentContext = saved.LastContext
-						if ctxEntry, ok := rawConfig.Contexts[currentContext]; ok && ctxEntry != nil && ctxEntry.Namespace != "" {
-							currentNamespace = ctxEntry.Namespace
-						} else {
-							currentNamespace = "default"
-						}
-					}
-				} else {
-					currentContext = saved.LastContext
-				}
-			}
-		}
+		use(b.settingsStore.Get().LastContext)
+	}
+	if _, exists := rawConfig.Contexts[currentContext]; !exists { // for example without a kubeconfig until now
+		use(rawConfig.CurrentContext)
+	}
+
+	currentNamespace := "default"
+	if ctxEntry := rawConfig.Contexts[currentContext]; ctxEntry != nil && ctxEntry.Namespace != "" {
+		currentNamespace = ctxEntry.Namespace
+	}
+	if b.settingsStore != nil {
 		if savedNs := b.settingsStore.GetNamespaceForContext(currentContext); savedNs != "" {
 			currentNamespace = savedNs
 		}
 	}
 	b.cm.SetActiveNamespace(currentNamespace)
-
 	k8sNamespace := toK8sNamespace(currentNamespace)
-	if b.informers != nil {
-		b.informers.SetNamespace(k8sNamespace)
-	}
 
 	// 2. Initialize Scoped Clientset strictly for active context
 	var clientset *kubernetes.Clientset
+	var streaming kubernetes.Interface // nil without a client
 	if currentContext != "" {
 		cs, err := b.cm.GetClientset()
 		if err != nil {
 			slog.Warn("GetInitialState: failed to acquire clientset for context", "context", currentContext, "error", err)
 		} else {
 			clientset = cs
+			if cs, err := b.cm.GetStreamingClientsetForContext(currentContext); err == nil {
+				streaming = cs
+			}
 		}
+	}
+	if b.informers != nil {
+		b.informers.UpdateClientset(streaming, currentContext, k8sNamespace) // the warm-up starts them
 	}
 
 	// 3. Fetch Active Pods Concurrently
@@ -463,12 +462,16 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 	return state, nil
 }
 
-// TriggerPhase2 spawns background warm-up routines once. They end with ctx or StopWarmUp.
+// TriggerPhase2 spawns background warm-up routines, until it has done so once with a clientset. They end with
+// ctx or StopWarmUp.
 func (b *Bootstrapper) TriggerPhase2(ctx context.Context, activeContext, activeNamespace string, clientset *kubernetes.Clientset) {
-	b.bgStarted.Do(func() {
-		ctx, b.cancelWarmUp = context.WithCancel(ctx)
-		b.warmUp.Go(func() { b.runBackgroundWarmUp(ctx, activeContext, activeNamespace, clientset) })
-	})
+	if b.bgStarted {
+		return
+	}
+	b.StopWarmUp() // the one without a clientset
+	b.bgStarted = clientset != nil
+	ctx, b.cancelWarmUp = context.WithCancel(ctx)
+	b.warmUp.Go(func() { b.runBackgroundWarmUp(ctx, activeContext, activeNamespace, clientset) })
 }
 
 // StopWarmUp ends the background warm-up, if it is still running. When it returns, the warm-up emits no more

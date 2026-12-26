@@ -332,12 +332,12 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 		return NewAppError(ErrCodeContextNotFound, fmt.Sprintf("Failed to switch context to %q", contextName), err.Error(), false)
 	}
 
+	b.bootstrapper.StopWarmUp() // so that nothing from the previous cluster is reported or cached after this
 	// Flush only once the new clientset is live. Requests still in flight against the previous
 	// cluster hold an older cache generation, so their results are discarded rather than cached.
 	if b.workloadCache != nil {
 		b.workloadCache.Clear()
 	}
-	b.bootstrapper.StopWarmUp() // so that nothing from the previous cluster is reported after this
 
 	// Notice: Log streams are preserved across context switches so dedicated
 	// streaming log windows continue updating even if main context changes.
@@ -366,6 +366,7 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 			slog.Error("SwitchContext: no live updates, as there is no client for them", "context", contextName, "error", err)
 		}
 		b.informerManager.UpdateClientset(streaming, contextName, toK8sNamespace(nextNamespace))
+		b.informerManager.Start() // if the switch came before the warm-up did
 	}
 
 	b.mu.Lock()
@@ -433,7 +434,6 @@ func (b *KubeBridge) SetNamespace(namespace string) error {
 	}
 
 	b.emit(EventNamespaceChanged, map[string]string{"namespace": namespace})
-	b.emit(EventClusterRefresh, nil)
 	slog.Info("SetNamespace returned", "namespace", namespace)
 	return nil
 }
@@ -640,11 +640,11 @@ func (b *KubeBridge) addPodMetrics(ctx context.Context, pods []PodSummary, names
 		usage, ok = b.workloadCache.GetPodMetrics(namespace)
 	}
 	if !ok {
+		cacheGen := b.workloadCache.Generation()
 		metricsClient, err := b.clientManager.GetMetricsClientset()
 		if err != nil || metricsClient == nil {
 			return
 		}
-		cacheGen := b.workloadCache.Generation()
 		usage = kube.FetchPodMetrics(ctx, metricsClient, namespace)
 		b.workloadCache.IfCurrent(cacheGen, func() { b.workloadCache.SetPodMetrics(namespace, usage) })
 	}
@@ -948,6 +948,11 @@ func (b *KubeBridge) StartPodExec(req ExecRequest) (string, error) {
 	if err != nil {
 		slog.Error("StartPodExec failed", "pod", req.PodName, "namespace", req.Namespace, "error", err)
 		return "", apiError(err, "failed to start pod exec session")
+	}
+	// A context switch or Close from before the session was registered did not stop it
+	if b.getContext().Err() != nil || b.clientManager.GetCurrentContext() != req.ContextName {
+		_ = b.execManager.StopSession(sessionID)
+		return "", clientError(kube.ErrContextChanged)
 	}
 
 	slog.Info("StartPodExec returned", "sessionId", sessionID, "pod", req.PodName)

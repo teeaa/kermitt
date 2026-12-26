@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -238,6 +239,30 @@ func TestStartSession_ReportsWhatPreventedTheShell(t *testing.T) {
 				t.Error("tried another shell")
 			}
 		})
+	}
+}
+
+func TestStartSession_FailsWithoutAnExecutor(t *testing.T) {
+	clientset, err := kubernetes.NewForConfig(&rest.Config{Host: "http://cluster"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &rest.Config{Host: "https://cluster", TLSClientConfig: rest.TLSClientConfig{CAFile: filepath.Join(t.TempDir(), "missing")}}
+	exited := make(chan struct{})
+	_, err = NewExecSessionManager().StartSession(context.Background(), "default", "p", "c", nil, 100, 40, clientset, cfg, nil,
+		func(_ string, code int, err error) {
+			if code != 1 || err == nil {
+				t.Errorf("exited with %d: %v", code, err)
+			}
+			close(exited)
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session did not end")
 	}
 }
 

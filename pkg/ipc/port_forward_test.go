@@ -138,32 +138,69 @@ func TestPortForwardListenerCallsBack(t *testing.T) {
 }
 
 func TestSwitchCancelsConnectingPortForward(t *testing.T) {
-	connecting, release := make(chan struct{}), make(chan struct{})
-	b := newBridgeFor(t, apiContext{"dev", newFakeAPI(t, func(http.ResponseWriter, *http.Request) {
-		close(connecting)
-		<-release
-	})}, apiContext{"prod", newFakeAPI(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"kind":"List","apiVersion":"v1","items":[]}`)
+	for _, kind := range []string{"Pod", "Service"} { // for a service, its pod is looked up first
+		t.Run(kind, func(t *testing.T) {
+			connecting, release := make(chan struct{}), make(chan struct{})
+			b := newBridgeFor(t, apiContext{"dev", newFakeAPI(t, func(http.ResponseWriter, *http.Request) {
+				close(connecting)
+				<-release
+			})}, apiContext{"prod", newFakeAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"kind":"List","apiVersion":"v1","items":[]}`)
+			})})
+			t.Cleanup(func() { close(release) })
+			started := make(chan error, 1)
+			go func() {
+				_, err := b.StartPortForward(PortForwardRequest{ContextName: "dev", Namespace: "ns", Kind: kind, Name: "api", Port: 8080})
+				started <- err
+			}()
+			<-connecting
+			if err := b.SwitchContext("prod"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-started:
+				if err == nil || !strings.Contains(err.Error(), "context changed") {
+					t.Errorf("a switch while connecting gives %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a switch does not stop a forward that is still connecting")
+			}
+			if len(b.forwards.active) != 0 {
+				t.Errorf("forwards after a switch: %+v", b.forwards.active)
+			}
+		})
+	}
+}
+
+func TestClose_EndsPortForwards(t *testing.T) {
+	b := newBridgeFor(t, apiContext{"dev", newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Del("Content-Type")
+		testkube.ServePortForward(w, r, nil)
 	})})
-	t.Cleanup(func() { close(release) })
-	started := make(chan error, 1)
-	go func() {
-		_, err := b.StartPortForward(PortForwardRequest{ContextName: "dev", Namespace: "ns", Kind: "Pod", Name: "api", Port: 8080})
-		started <- err
-	}()
-	<-connecting
-	if err := b.SwitchContext("prod"); err != nil {
+	events := make(forwardEvents, 20)
+	b.emitter = events
+	request := PortForwardRequest{ContextName: "dev", Namespace: "ns", Kind: "Pod", Name: "api", Port: 8080}
+	if _, err := b.StartPortForward(request); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-started:
-		if err == nil || !strings.Contains(err.Error(), "context changed") {
-			t.Errorf("a switch while connecting gives %v", err)
+	events.next(t)
+
+	b.scope.Lock() // so that closing waits before it stops the forwards itself
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		b.Close()
+	}()
+	time.Sleep(200 * time.Millisecond)
+	b.scope.Unlock()
+	<-closed
+	for len(events) > 0 {
+		if c := events.next(t); c.Lost != nil {
+			t.Errorf("closing reports a lost forward: %+v", c)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a switch does not stop a forward that is still connecting")
 	}
-	if len(b.forwards.active) != 0 {
-		t.Errorf("forwards after a switch: %+v", b.forwards.active)
+
+	if f, err := b.StartPortForward(request); err == nil {
+		t.Errorf("started %+v after closing", f)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,6 +329,43 @@ func TestCopyFromPod(t *testing.T) {
 		}
 	})
 
+	t.Run("links in a folder are not followed", func(t *testing.T) {
+		if err := os.MkdirAll(filepath.Join(remote, "links"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("nowhere", filepath.Join(remote, "links", "broken")); err != nil {
+			t.Fatal(err)
+		}
+		var runs atomic.Int32
+		clientset, cfg := newExecServer(t, func(cmd []string, stdout, stderr io.Writer) int {
+			runs.Add(1)
+			return runLocally(cmd, stdout, stderr)
+		})
+		local := filepath.Join(t.TempDir(), "out")
+		_, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
+			Namespace: "ns", PodName: "p", ContainerName: "c", RemotePath: filepath.Join(remote, "links"), LocalPath: local,
+		})
+		if err != nil || runs.Load() != 1 {
+			t.Errorf("ran %d commands, want 1 (%v)", runs.Load(), err)
+		}
+	})
+
+	for name, run := range map[string]func([]string, io.Writer, io.Writer) int{"tar": runLocally, "no tar": runWithoutTar} {
+		t.Run("into an existing folder, "+name, func(t *testing.T) {
+			clientset, cfg := newExecServer(t, run)
+			local := t.TempDir()
+			_, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
+				Namespace: "ns", PodName: "p", ContainerName: "c", RemotePath: filepath.Join(remote, "..2026", "app.yaml"), LocalPath: local,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(local, "app.yaml")); string(got) != "from pod" {
+				t.Errorf("got %q, %v", got, err)
+			}
+		})
+	}
+
 	t.Run("nothing to copy is an error", func(t *testing.T) {
 		clientset, cfg := newExecServer(t, func(_ []string, stdout, _ io.Writer) int { // as for a socket
 			_ = tar.NewWriter(stdout).Close()
@@ -338,6 +376,45 @@ func TestCopyFromPod(t *testing.T) {
 		})
 		if err == nil || !strings.Contains(err.Error(), "no files found") {
 			t.Fatalf("expected a 'no files found' error, got %v", err)
+		}
+	})
+}
+
+func TestPathsThatLookLikeOptions(t *testing.T) {
+	if _, err := exec.LookPath("tar"); err != nil {
+		t.Skip("tar is not installed")
+	}
+	t.Setenv("COPYFILE_DISABLE", "1")
+	remote := t.TempDir()
+	writeTestFile(t, filepath.Join(remote, "-dir", "-report.log"), "from pod")
+	if err := os.Symlink("-report.log", filepath.Join(remote, "-dir", "-link")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(remote, "-dir")) // where the commands run, so that relative paths work
+
+	for name, run := range map[string]func([]string, io.Writer, io.Writer) int{"tar": runLocally, "cat": runWithoutTar} {
+		for _, file := range []string{"-report.log", "-link"} {
+			t.Run(name+file, func(t *testing.T) {
+				clientset, cfg := newExecServer(t, run)
+				local := filepath.Join(t.TempDir(), "local")
+				_, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
+					Namespace: "ns", PodName: "p", ContainerName: "c", RemotePath: file, LocalPath: local,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := os.ReadFile(local); string(got) != "from pod" {
+					t.Errorf("got %q, %v", got, err)
+				}
+			})
+		}
+	}
+	t.Run("ls", func(t *testing.T) {
+		t.Chdir(remote)
+		clientset, cfg := newExecServer(t, runLocally)
+		entries, err := ListContainerFiles(context.Background(), clientset, cfg, "ns", "p", "c", "-dir")
+		if err != nil || len(entries) != 2 {
+			t.Errorf("got %v, %v", entries, err)
 		}
 	})
 }

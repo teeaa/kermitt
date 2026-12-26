@@ -172,10 +172,10 @@ func (f *fileCopy) toggleBrowser() {
 	f.m.redraw("files-remote")
 	if f.browsing {
 		at := "/tmp"
-		if remote := f.remote.Get(); strings.Contains(remote, "/") {
-			at = remote[:strings.LastIndex(remote, "/")]
+		if remote := strings.TrimSpace(f.remote.Get()); strings.Contains(remote, "/") {
+			at = path.Dir(remote)
 		}
-		f.list(cmp.Or(at, "/"))
+		f.list(at)
 	}
 }
 
@@ -238,7 +238,7 @@ func (f *fileCopy) browser() fluidui.Element {
 			},
 		}).ID("files-list").Height(fluidui.TextPx(min(192, float64(30*len(entries))))).Fluid()
 	}
-	up := iconButton("Parent folder", lucide.ArrowUp, smallH, func() { f.list(path.Dir(f.dir)) }).Disabled(f.loading || f.dir == "/")
+	up := iconButton("Parent folder", lucide.ArrowUp, smallH, func() { f.list(path.Join(f.dir, "..")) }).Disabled(f.loading || f.dir == "/")
 	return stack(
 		row(up, clipped(f.dir, textBody, p.text).WithFontFamily(fluidui.MonospaceFont).Grow(1),
 			iconButton("Refresh files", lucide.RotateCw, smallH, func() { f.list(f.dir) }).Disabled(f.loading)).Gap(6).Padding(4),

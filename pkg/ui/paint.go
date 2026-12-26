@@ -54,13 +54,21 @@ func (w *win) paintBadge(r *fluidui.Renderer, b fluidui.Rect, tone statusTone, l
 	h, mid := 20*z, b.Y+b.H/2
 	if background.A > 0 {
 		width, _ := r.Measure(label, size, 500)
-		pill := fluidui.Rect{X: b.X, Y: mid - h/2, W: math.Min(b.W, width+36*z), H: h}
+		pill := fluidui.Rect{X: b.X, Y: mid - h/2, W: math.Min(b.W, width+w.pal.badgeExtra(tone)*z), H: h}
 		r.Fill(pill, h/2, background)
 		b.X, b.W = b.X+8*z, pill.W-16*z
 	}
 	_ = r.DrawIcon(fluidui.Rect{X: b.X, Y: mid - 7*z, W: 14 * z, H: 14 * z}, glyph, fluidui.IconOptions{Color: mark, StrokeWidth: 2.5})
 	b.X, b.W = b.X+20*z, b.W-20*z
 	r.Text(b, w.ellipsis(r, fluidui.SansFont, label, size, 500, b.W), size, 500, ink, false)
+}
+
+// badgeExtra is the width that paintBadge needs beside the text.
+func (p palette) badgeExtra(tone statusTone) float64 {
+	if _, _, _, background := p.look(tone); background.A > 0 {
+		return 36
+	}
+	return 20
 }
 
 // ellipsis shortens text to a width.

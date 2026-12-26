@@ -147,7 +147,7 @@ func GenerateJobName(baseName, action string, timestamp int64) string {
 	if len(trimmed) > maxBaseLen {
 		trimmed = trimmed[:maxBaseLen]
 	}
-	trimmed = strings.TrimRight(trimmed, "-")
+	trimmed = strings.TrimRight(trimmed, "-.")
 	if trimmed == "" {
 		trimmed = "job"
 	}

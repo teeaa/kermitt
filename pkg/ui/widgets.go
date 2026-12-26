@@ -144,12 +144,8 @@ func (w *win) historyInput(id, key, placeholder string, value *fluidui.Property[
 		}
 		return found
 	}
-	hide := func() {
-		w.suggested = ""
-		w.close(suggestionsID)
-	}
 	pick := func(h string) {
-		hide()
+		w.hideSuggestions()
 		w.setField(id, value, h)
 		w.prefs.remember(key, h)
 		changed(h)
@@ -193,7 +189,7 @@ func (w *win) historyInput(id, key, placeholder string, value *fluidui.Property[
 				_ = w.ui.Focus(id) // pressing a suggestion does not leave the field
 			default:
 				w.prefs.remember(key, value.Get())
-				hide()
+				w.hideSuggestions()
 			}
 		})
 	}
@@ -218,10 +214,10 @@ func (w *win) historyInput(id, key, placeholder string, value *fluidui.Property[
 				return true
 			}
 			w.prefs.remember(key, value.Get())
-			w.post(hide)
+			w.post(w.hideSuggestions)
 		case fluidui.KeyEscape:
 			if w.isOpen(suggestionsID) {
-				w.post(hide)
+				w.post(w.hideSuggestions)
 				return true
 			}
 			if w.dialogOf(id) != dialogsID {
@@ -247,6 +243,11 @@ func (w *win) clearable(field fluidui.Element, value *fluidui.Property[string], 
 			changed("")
 		}).ID(id+"-clear"),
 	).BindVisible(filled))
+}
+
+func (w *win) hideSuggestions() {
+	w.suggested = ""
+	w.close(suggestionsID)
 }
 
 // showSuggestions shows rows at a field. Not in a popover, as those close when the focus is outside them.

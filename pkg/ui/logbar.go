@@ -57,17 +57,18 @@ func (p *logPane) bar() fluidui.Element {
 	tone, state := p.state()
 	parts := []fluidui.Element{w.pal.badge(tone, state).NoShrink()}
 	single := len(p.streams) == 1
-	if single && len(p.details) > 1 {
-		options := make([]fluidui.SelectOption, len(p.details))
-		for i, c := range p.details {
+	if single && len(p.streams[0].details) > 1 {
+		details := p.streams[0].details
+		options := make([]fluidui.SelectOption, len(details))
+		for i, c := range details {
 			options[i] = fluidui.SelectOption{Value: c.Name, Label: containerLabel(c)}
 		}
 		parts = append(parts, fluidui.NewSelect(fluidui.SelectProps{
-			Value: cmp.Or(p.streams[0].Container, p.details[0].Name), Options: options,
+			Value: cmp.Or(p.streams[0].Container, details[0].Name), Options: options,
 			OnChange: func(name string) { w.post(func() { p.selectContainer(name) }) },
 		}).Height(fluidui.Px(smallH)).Width(fluidui.Px(190)).AccessibleName("Container").NoShrink())
 	}
-	if !single || p.streams[0].Pod != p.title {
+	if !single || p.streams[0].Pod != p.title || p.hidden[p.streams[0].podKey()] { // the chip is what shows a hidden pod again
 		parts = append(parts, p.chips()...)
 	}
 	if !p.previous && p.resolved {
@@ -180,6 +181,9 @@ func (p *logPane) openMorePods(from int) {
 		for _, s := range p.streams[min(from, len(p.streams)):] {
 			rows = append(rows, p.chip(s).Height(fluidui.Px(controlH)))
 		}
+		if len(rows) == 0 { // the toolbar has room for all that are left
+			p.w.post(func() { p.w.close(morePodsID) })
+		}
 		return p.w.scroll("log-pods-scroll", stack(rows...).Padding(4)).Height(fluidui.Px(min(260, float64(len(rows))*controlH+8)))
 	}))
 }
@@ -222,6 +226,10 @@ func (p *logPane) openAddPod() {
 				text(pod.Namespace, textSmall, w.pal.muted).NoShrink(),
 			).Gap(8).Padding(0, 8).Height(fluidui.Px(controlH)).Radius(6), "Add "+pod.Name, false, func() {
 				w.close(addPodID)
+				if p.hidden[podKey(pod)] { // from before it was removed
+					delete(p.hidden, podKey(pod))
+					p.refilter()
+				}
 				p.addPod(pod)
 			}))
 		}

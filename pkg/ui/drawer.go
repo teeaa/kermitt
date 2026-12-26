@@ -43,12 +43,13 @@ type drawer struct {
 	tabs     []*drawerTab
 	active   *drawerTab
 	renaming *drawerTab
+	newName  *fluidui.Property[string] // typed so far for the tab that is renamed
 	clicked  *drawerTab
 	clickAt  time.Time
 	height   float64
 }
 
-func newDrawer(m *mainWindow) *drawer { return &drawer{m: m} }
+func newDrawer(m *mainWindow) *drawer { return &drawer{m: m, newName: fluidui.NewProperty("")} }
 
 func (d *drawer) element() fluidui.Element {
 	e := stack(
@@ -275,6 +276,7 @@ func (d *drawer) click(t *drawerTab) {
 
 func (d *drawer) rename(t *drawerTab) {
 	d.renaming = t
+	d.newName.Set(t.name())
 	d.m.redraw("drawer-tabs")
 	d.m.post(func() {
 		_ = d.m.ui.Focus("drawer-rename")
@@ -283,14 +285,13 @@ func (d *drawer) rename(t *drawerTab) {
 }
 
 func (d *drawer) renameField(t *drawerTab) fluidui.Element {
-	name := t.name()
 	done := func(save bool) func() {
 		return func() {
 			if d.renaming != t {
 				return
 			}
 			d.renaming = nil
-			if to := strings.TrimSpace(name); save && to != "" && to != t.name() {
+			if to := strings.TrimSpace(d.newName.Get()); save && to != "" && to != t.name() {
 				if t.pane != nil {
 					t.pane.title, t.pane.renamed = to, true
 					d.m.redraw("log-bar")
@@ -301,7 +302,7 @@ func (d *drawer) renameField(t *drawerTab) fluidui.Element {
 			d.m.redraw("drawer-tabs")
 		}
 	}
-	field := fluidui.NewInput(fluidui.InputProps{Value: name, OnChange: func(s string) { name = s }, OnCommit: func(string) { d.m.post(done(true)) }}).
+	field := fluidui.NewInput(fluidui.InputProps{OnCommit: func(string) { d.m.post(done(true)) }}).BindValue(d.newName).
 		ID("drawer-rename").AccessibleName("Name of the tab").Width(fluidui.Px(200)).Height(fluidui.Px(28)).NoShrink()
 	events := field.Widget.OnEvent
 	field.Widget.OnEvent = func(e fluidui.Event) {
@@ -329,6 +330,7 @@ func (d *drawer) renameField(t *drawerTab) fluidui.Element {
 }
 
 func (d *drawer) show(t *drawerTab) {
+	d.m.hideSuggestions() // of the search field that goes, which is not told that it loses the focus
 	d.active = t
 	d.arrange()
 	if t != nil && t.shell != nil {
@@ -344,6 +346,12 @@ func (d *drawer) closeTab(t *drawerTab) {
 		_ = d.m.ui.RemoveTree(t.shell.id)
 	}
 	d.tabs = slices.DeleteFunc(d.tabs, func(o *drawerTab) bool { return o == t })
+	if d.clicked == t { // these would keep all its lines
+		d.clicked = nil
+	}
+	if d.renaming == t {
+		d.renaming = nil
+	}
 	if len(d.tabs) == 0 {
 		d.show(nil)
 	} else if t == d.active {
@@ -449,9 +457,9 @@ func (d *drawer) showNew(p *logPane) {
 }
 
 func (d *drawer) openPod(pod ipc.PodSummary, previous bool) {
-	id := "pod-" + pod.Namespace + "-" + pod.Name
+	id := "pod/" + pod.Namespace + "/" + pod.Name // a name can have a "-" in it, but no "/"
 	if previous {
-		id += "-prev"
+		id += "/prev"
 	}
 	if d.find(id) {
 		return
@@ -490,18 +498,17 @@ func (p *logPane) addPods(pods []ipc.PodSummary) {
 }
 
 func (d *drawer) openWorkload(kind, name, namespace string) {
-	id := "workload-" + strings.ToLower(kind) + "-" + namespace + "-" + name
+	id := "workload/" + strings.ToLower(kind) + "/" + namespace + "/" + name
 	if d.find(id) {
 		return
 	}
 	p := d.add(id, kind, namespace, name, name+" ("+kind+")")
 	p.text.prefixes, p.resolved = true, false
 	d.showNew(p)
-	generation := p.generation
 	async(d.m.win, func() ([]ipc.PodSummary, error) {
 		return d.m.Bridge.GetControllerPods(p.context, namespace, kind, name)
 	}, func(pods []ipc.PodSummary, err error) {
-		if generation != p.generation { // closed
+		if !slices.ContainsFunc(d.tabs, func(t *drawerTab) bool { return t.pane == p }) { // closed
 			return
 		}
 		p.resolved = true
@@ -529,7 +536,7 @@ func (d *drawer) openWorkload(kind, name, namespace string) {
 }
 
 func (d *drawer) openShell(pod ipc.PodSummary) {
-	id := "exec-" + pod.Namespace + "-" + pod.Name
+	id := "exec/" + pod.Namespace + "/" + pod.Name
 	if d.find(id) {
 		return
 	}

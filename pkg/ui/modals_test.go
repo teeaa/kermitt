@@ -90,6 +90,39 @@ func TestCopyingAFile(t *testing.T) {
 	}
 }
 
+func TestBrowsingUpFromAnyPath(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the context", func() bool { return m.context == "acme-prod" })
+	f := m.openFiles("default", "api-1", "app", []string{"app"})
+	for _, tc := range []struct {
+		remote string
+		dirs   []string // the folder listed first, and then those above it
+	}{
+		{" /var/log//foo ", []string{"/var/log", "/var", "/"}},
+		{"/foo", []string{"/"}},
+		{"foo", []string{"/tmp"}},
+		{"app/logs", []string{"app", ".", "..", "../.."}},
+	} {
+		f.browsing = false
+		f.remote.Set(tc.remote)
+		f.toggleBrowser()
+		for i, dir := range tc.dirs {
+			if i > 0 {
+				up := f.browser().Children[0].Children[0].Widget
+				if up.Disabled {
+					t.Fatalf("%q: the parent of %q cannot be opened", tc.remote, f.dir)
+				}
+				up.OnEvent(fluidui.Event{Type: fluidui.Click})
+			}
+			m.until(t, "the files", func() bool { return !f.loading })
+			if f.dir != dir || !b.has("list app "+dir) {
+				t.Fatalf("%q: listed %q, want %q", tc.remote, f.dir, dir)
+			}
+		}
+	}
+}
+
 func TestAppLogShowsNewLines(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	m.toggleAppLogs()

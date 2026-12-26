@@ -154,8 +154,9 @@ func (m *mainWindow) openScale(w workload, done func()) {
 			}
 		})
 	}
+	var open func() bool
 	run := func() {
-		if count < 0 || count == w.total || m.switching {
+		if !open() || count < 0 || count == w.total || m.switching { // a second Enter may come before the first has run
 			return
 		}
 		to := count
@@ -201,6 +202,7 @@ func (m *mainWindow) openScale(w workload, done func()) {
 			return row(spacer(), button("Cancel", fluidui.Outline, noIcon, func() { m.close(id) }),
 				button(label, fluidui.Default, noIcon, run).ID("scale-do").Disabled(count < 0 || count == w.total || m.switching)).Gap(8)
 		}))
+	open = m.stillOpen(id)
 }
 
 // ---- Pins ----
@@ -228,7 +230,8 @@ func (m *mainWindow) editPin(v pin) {
 		m.close(id)
 	}
 	field := func(fieldID, label string, value *fluidui.Property[string]) fluidui.Element {
-		return fluidui.NewInput(fluidui.InputProps{OnCommit: func(string) { m.post(save) }}).BindValue(value).ID(fieldID).Height(fluidui.Px(controlH)).AccessibleName(label)
+		// Enter presses the primary button of the footer, so saving on commit too would add a new pin twice.
+		return fluidui.NewInput(fluidui.InputProps{}).BindValue(value).ID(fieldID).Height(fluidui.Px(controlH)).AccessibleName(label)
 	}
 	title := "Edit pin"
 	footer := []fluidui.Element{spacer(), button("Cancel", fluidui.Outline, noIcon, func() { m.close(id) }), button("Save pin", fluidui.Default, noIcon, save)}

@@ -209,7 +209,7 @@ func (a *GuardedExecAuthenticator) getCredentials(reqCtx context.Context) (*exec
 
 	// Gate interactive/external authentication so at most one attempt runs at a time,
 	// and no retries occur while the computer is asleep or the app lacks focus.
-	attempt, err := a.gate.TryBeginAuth(true)
+	attempt, err := a.gate.tryBeginAuth(true, a.closed.Load)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +418,11 @@ func defaultExecRunner(ctx context.Context, cmdPath string, args []string, env [
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	cmd.WaitDelay = time.Second // don't wait for a browser that the plugin opened, which can keep the output open
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the plugin itself succeeded
+	}
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 

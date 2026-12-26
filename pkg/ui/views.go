@@ -535,6 +535,9 @@ func newPair[A, B any](m *mainWindow, a *listView[A], b *listView[B], titleA, ti
 	tabs := func() fluidui.Element {
 		nA, nB := len(a.items), len(b.items)
 		return m.segmented("Resource type", []choice{{value: "0", label: titleA, count: &nA}, {value: "1", label: titleB, count: &nB}}, strconv.Itoa(p.active), func(to string) {
+			if to == strconv.Itoa(p.active) {
+				return
+			}
 			p.active = 0
 			search := a.query.Get()
 			if to == "1" {

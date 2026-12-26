@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -427,7 +428,8 @@ func TestKubeBridge_RerunJob_Validation(t *testing.T) {
 func TestKubeBridge_SetNamespace(t *testing.T) {
 	cm := kube.NewClientManager()
 
-	bridge := NewKubeBridge(cm)
+	emitter := &mockEmitter{}
+	bridge := NewKubeBridge(cm, emitter)
 	err := bridge.SetNamespace("kube-system")
 	if err != nil {
 		t.Fatalf("expected SetNamespace to succeed: %v", err)
@@ -435,5 +437,8 @@ func TestKubeBridge_SetNamespace(t *testing.T) {
 
 	if cm.GetActiveNamespace() != "kube-system" {
 		t.Errorf("expected active namespace kube-system, got %s", cm.GetActiveNamespace())
+	}
+	if slices.Contains(emitter.events, EventClusterRefresh) { // the window that chose it loads the namespace itself
+		t.Error("everything is loaded a second time")
 	}
 }

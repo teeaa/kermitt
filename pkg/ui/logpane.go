@@ -60,15 +60,20 @@ const (
 // podStream is the log of one container in a pane.
 type podStream struct {
 	LogStream
-	id    string
-	color uint32
-	state streamState
-	gone  bool // its pod was deleted
+	color   uint32
+	state   streamState
+	problem string                // why it failed
+	details []ipc.ContainerDetail // the containers of its pod, if they were loaded
+	gone    bool                  // its pod was deleted
+	stopped chan struct{}         // of the latest start; closing it ends the stream, also one that is still connecting
 }
 
-// open is whether the backend still reads the stream.
-func (s *podStream) open() bool {
-	return s.id != "" && (s.state == streamLive || s.state == streamReconnecting)
+// stop ends the stream and drops what it still has to say.
+func (s *podStream) stop() {
+	if s.stopped != nil {
+		close(s.stopped)
+		s.stopped = nil
+	}
 }
 
 func (s *podStream) podKey() string { return s.Namespace + "/" + s.Pod }
@@ -105,7 +110,6 @@ type logPane struct {
 	hidden    map[string]bool // pods whose lines are not shown
 	others    map[string]podFate
 	looking   bool // for the workload's new pods
-	details   []ipc.ContainerDetail
 
 	lines    []*logLine
 	visible  []*logLine
@@ -125,10 +129,11 @@ type logPane struct {
 	pods    func(func([]ipc.PodSummary, error)) // finds pods that can be added
 	popOut  func(LogTarget)                     // opens it in a window; nil if it is in one
 
-	mu         sync.Mutex
-	generation int // goes up when the streams are replaced, so that late events of the old ones are dropped
-	queue      []*logLine
-	draining   bool
+	generation int // goes up when the streams are replaced, so that late answers about the old ones are dropped
+
+	mu       sync.Mutex
+	queue    []*logLine
+	draining bool
 }
 
 func newLogPane(w *win, kind, namespace, target, title string) *logPane {
@@ -157,10 +162,11 @@ func (p *logPane) startAll() {
 }
 
 func (p *logPane) start(s *podStream, started func()) {
-	p.mu.Lock()
-	generation := p.generation
-	p.mu.Unlock()
+	s.stop()
+	stopped := make(chan struct{})
+	s.stopped = stopped
 	s.state, s.gone = streamConnecting, false
+	from := s.LogStream // a copy for the handler, as the user can choose another container meanwhile
 	request := ipc.LogStreamRequest{
 		ContextName: p.context, Namespace: s.Namespace, PodName: s.Pod, ContainerName: s.Container,
 		Previous: p.previous,
@@ -173,7 +179,7 @@ func (p *logPane) start(s *podStream, started func()) {
 	}
 	current := func(do func()) func() {
 		return func() {
-			if generation == p.generation && slices.Contains(p.streams, s) {
+			if s.stopped == stopped {
 				do()
 				p.stateChanged()
 			}
@@ -183,20 +189,20 @@ func (p *logPane) start(s *podStream, started func()) {
 		line: func(l ipc.LogPayload) {
 			container := l.ContainerName
 			if container == "" {
-				container = s.Container
+				container = from.Container
 			}
-			p.enqueue(generation, newLogLine(logLine{
-				streamID: l.StreamID, namespace: s.Namespace, pod: s.Pod, container: container,
+			p.enqueue(stopped, newLogLine(logLine{
+				streamID: l.StreamID, namespace: from.Namespace, pod: from.Pod, container: container,
 				timestamp: l.Timestamp, text: l.Line, isStderr: l.IsStderr, color: s.color,
 			}))
 		},
 		status: func(status string) {
 			if status == ipc.StreamRestarted {
-				what := fmt.Sprintf("Pod %q", s.Pod)
-				if s.Container != "" {
-					what = fmt.Sprintf("Container %q of pod %q", s.Container, s.Pod)
+				what := fmt.Sprintf("Pod %q", from.Pod)
+				if from.Container != "" {
+					what = fmt.Sprintf("Container %q of pod %q", from.Container, from.Pod)
 				}
-				p.enqueue(generation, bannerLine(s.LogStream, what+" restarted"))
+				p.enqueue(stopped, bannerLine(from, what+" restarted"))
 			}
 			p.w.post(current(func() {
 				switch {
@@ -224,18 +230,18 @@ func (p *logPane) start(s *podStream, started func()) {
 	}
 	async(p.w, func() (string, error) {
 		id, err := p.w.logs.start(func() (string, error) { return p.w.Bridge.StartLogStream(request) }, h)
-		p.mu.Lock()
-		stopped := generation != p.generation
-		p.mu.Unlock()
-		if err == nil && stopped { // here too, as a window that has closed does not run what follows
-			p.stopStream(id)
+		if err == nil {
+			go func() { // from here, as a window that has closed does not run what follows
+				<-stopped
+				p.w.logs.stop(id)
+				if err := p.w.Bridge.StopLogStream(id); err != nil {
+					slog.Debug("[LOGS] Could not stop a stream", "stream", id, "error", err)
+				}
+			}()
 		}
 		return id, err
-	}, func(id string, err error) {
-		if generation != p.generation || !slices.Contains(p.streams, s) {
-			if err == nil {
-				p.stopStream(id)
-			}
+	}, func(_ string, err error) {
+		if s.stopped != stopped {
 			return
 		}
 		if err != nil {
@@ -244,13 +250,10 @@ func (p *logPane) start(s *podStream, started func()) {
 			p.stateChanged()
 			return
 		}
-		s.id = id
 		if s.state == streamConnecting {
 			s.state = streamLive
 		}
-		if !p.any(streamFailed) {
-			p.problem = ""
-		}
+		p.findProblem()
 		if started != nil {
 			started()
 		}
@@ -269,31 +272,29 @@ func (p *logPane) failed(s *podStream, message string) {
 	if len(p.streams) > 1 {
 		message = s.Pod + ": " + message
 	}
-	p.problem = message
+	s.problem, p.problem = message, message
 }
 
-func (p *logPane) stopStream(id string) {
-	p.w.logs.stop(id)
-	go func() {
-		if err := p.w.Bridge.StopLogStream(id); err != nil {
-			slog.Debug("[LOGS] Could not stop a stream", "stream", id, "error", err)
+// findProblem works out again what is wrong, after a stream that failed was removed or works now.
+func (p *logPane) findProblem() {
+	p.problem = ""
+	for _, s := range p.streams {
+		if s.state == streamFailed {
+			p.problem = s.problem
 		}
-	}()
+	}
 }
 
 // stop ends all streams and drops what they still had to say.
 func (p *logPane) stop() {
+	for _, s := range p.streams {
+		s.stop()
+	}
 	p.mu.Lock()
-	p.generation++
 	p.queue = nil
 	p.mu.Unlock()
+	p.generation++
 	p.looking = false
-	for _, s := range p.streams {
-		if s.open() {
-			p.stopStream(s.id)
-		}
-		s.id = ""
-	}
 }
 
 // restart loads the logs again, for example for another time range.
@@ -310,11 +311,11 @@ func (p *logPane) restart() {
 }
 
 func (p *logPane) remove(s *podStream) {
-	if s.open() {
-		p.stopStream(s.id)
-	}
+	s.stop()
 	p.others[s.Pod] = podUnwanted
 	p.streams = slices.DeleteFunc(p.streams, func(o *podStream) bool { return o == s })
+	p.findProblem()
+	p.loadContainers()
 	p.retitle()
 	p.stateChanged()
 }
@@ -474,7 +475,9 @@ func (p *logPane) makeRoom() {
 	if len(p.streams) < maxStreams || i < 0 {
 		return
 	}
-	if s := p.streams[i]; !s.gone {
+	s := p.streams[i]
+	s.stop()
+	if !s.gone {
 		p.others[s.Pod] = podUnwanted
 	}
 	p.streams = slices.Delete(p.streams, i, i+1)
@@ -495,10 +498,10 @@ func (p *logPane) loadContainers() {
 	async(p.w, func() ([]ipc.ContainerDetail, error) {
 		return p.w.Bridge.GetContainerDetails(p.context, s.Namespace, s.Pod)
 	}, func(all []ipc.ContainerDetail, err error) {
-		if err != nil || !slices.Contains(p.streams, s) {
+		if err != nil {
 			return
 		}
-		p.details = all
+		s.details = all
 		if p.active() {
 			p.w.redraw("log-bar")
 		}
@@ -508,11 +511,13 @@ func (p *logPane) loadContainers() {
 // ---- Lines ----
 
 // enqueue collects lines for a moment, as they can come faster than the window is drawn.
-func (p *logPane) enqueue(generation int, l *logLine) {
+func (p *logPane) enqueue(stopped <-chan struct{}, l *logLine) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if generation != p.generation {
+	select {
+	case <-stopped:
 		return
+	default:
 	}
 	p.queue = append(p.queue, l)
 	if !p.draining {
@@ -652,7 +657,7 @@ func (p *logPane) stateChanged() {
 	p.look() // as there can be room for another pod now
 	p.changed()
 	if p.active() {
-		p.w.redraw("log-bar", "log-body", "log-note", "log-foot")
+		p.w.redraw("log-bar", "log-pods-list", "log-body", "log-note", "log-foot")
 	}
 }
 
@@ -688,9 +693,7 @@ func (p *logPane) event(data any) {
 		if s.Pod != e.Name || e.Namespace != "" && s.Namespace != e.Namespace || s.gone || p.previous {
 			continue
 		}
-		if s.open() {
-			p.stopStream(s.id)
-		}
+		s.stop()
 		s.state, s.gone = streamEnded, true
 		container, found = s.Container, true
 	}
@@ -703,6 +706,7 @@ func (p *logPane) event(data any) {
 	if p.active() {
 		playPodGoneChime(p.w.prefs)
 	}
+	p.findProblem()
 	p.drain()
 	if p.followsPods() {
 		p.retitle()

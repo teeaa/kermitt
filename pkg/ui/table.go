@@ -32,6 +32,18 @@ type cellLook struct {
 	hint  string
 }
 
+// font is what the text of a cell is drawn in. A name is the text of the column that can't be hidden.
+func (l cellLook) font(name bool) (family fluidui.FontFamily, weight int) {
+	family, weight = fluidui.SansFont, 400
+	if l.mono || name {
+		family = fluidui.MonospaceFont
+	}
+	if l.bold {
+		weight = 500
+	}
+	return family, weight
+}
+
 // rowButton is a button in a cell.
 type rowButton struct {
 	icon     lucide.Icon
@@ -312,13 +324,8 @@ func (t *table[T]) paintCell(r *fluidui.Renderer, i, ci int, col column[T], item
 		t.w.paintBadge(r, b, look.tone, label, size)
 		return
 	}
-	weight, family, width := 400, fluidui.SansFont, b.W
-	if look.bold {
-		weight = 500
-	}
-	if look.mono || col.required {
-		family = fluidui.MonospaceFont
-	}
+	family, weight := look.font(col.required)
+	width := b.W
 	if col.required {
 		look.ink = t.w.pal.text
 		if hovered || t.focus == i {
@@ -442,13 +449,23 @@ func (t *table[T]) hintFor(p part) string {
 			return ""
 		}
 		col, item := visible[p.column], t.items[p.row]
-		if look := t.cellLook(col, item); look.hint != "" {
+		look := t.cellLook(col, item)
+		if look.hint != "" {
 			return look.hint
 		}
-		if t.w.renderer != nil {
+		if t.w.renderer != nil { // the text in full if paintCell cuts it
 			_, _, pad, size := t.sizes()
-			label := col.text(item)
-			if w, _ := t.w.renderer.Measure(label, size, 400); w > t.cols.width(col)*t.zoom()-2*pad {
+			label, room := col.text(item), t.cols.width(col)*t.zoom()-2*pad
+			family, weight := look.font(col.required)
+			if look.tone != toneNone {
+				family, weight = fluidui.SansFont, 500
+				room -= t.w.pal.badgeExtra(look.tone) * t.zoom()
+			} else if col.required {
+				room -= t.copyWidth()
+			}
+			var w float64
+			t.w.renderer.WithFontFamily(family, func() { w, _ = t.w.renderer.Measure(label, size, weight) })
+			if w > room+.5 { // as ellipsis does
 				return label
 			}
 		}

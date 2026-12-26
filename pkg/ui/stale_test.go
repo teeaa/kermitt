@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -112,6 +113,29 @@ func TestOnlyTheListOnScreenIsRedrawn(t *testing.T) {
 	}
 }
 
+func TestTheTabsOfAViewShareOneSearch(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.selectResource("services")
+	both := m.view.(*pair)
+	services, ingresses := both.both[0].(*listView[ipc.ServiceSummary]), both.both[1].(*listView[ipc.IngressSummary])
+	services.search("web")
+	for i, tab := range []string{"Services 0", "Ingresses 0", "Ingresses 0", "Services 0"} { // also the one that is on already
+		m.until(t, "the tabs", func() bool { return len(m.dirty) == 0 && !services.loading && !ingresses.loading })
+		pressed := slices.ContainsFunc(m.ui.AccessibilityTree(), func(n fluidui.AccessibilityNode) bool {
+			return n.Name == tab && m.ui.PerformAccessibilityAction(n.ID, fluidui.AccessibilityActivate)
+		})
+		frames := 0
+		m.until(t, "the press to arrive", func() bool { frames++; return frames > 4 })
+		if a, b := services.query.Get(), ingresses.query.Get(); !pressed || a != "web" || i > 0 && b != "web" {
+			t.Fatalf("press %d, on %s: found it %v, and the searches are %q and %q", i, tab, pressed, a, b)
+		}
+	}
+	if both.active != 0 {
+		t.Error("the services are not shown again")
+	}
+}
+
 func TestAStoppedTimerDoesNotRunOrStopTheNext(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	var timer *time.Timer
@@ -137,7 +161,11 @@ func TestSwitchingDropsWhatIsKnownOfTheOldCluster(t *testing.T) {
 	m.until(t, "the counts", func() bool { return m.counts.DeploymentCount == 3 })
 	m.report("load deployments", errors.New("refused"))
 	m.counts.JobCount = 7
+	m.until(t, "the pods to compare the next ones with", func() bool { return m.monitor.previous != nil })
 	m.switchContext("acme-staging", func() {
+		if m.monitor.previous != nil {
+			t.Error("alerts would tell what happened in the old cluster while another one was on screen")
+		}
 		if len(m.errors) != 0 || m.counts != (ipc.ClusterConfigCounts{}) {
 			t.Errorf("still shows %v and %+v", m.errors, m.counts)
 		}
@@ -292,4 +320,68 @@ func TestPressingWhatIsGoneDoesNothing(t *testing.T) {
 	}
 	m.pods.move(300, 5, 32)
 	m.pods.release(300, 5)
+}
+
+func TestALateLoadOfATabDoesNotReplaceANewerOne(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	loads := make(chan chan string)
+	slow := &inspectorTab{choice: choice{value: "slow", label: "Slow"}, load: func() (tabContent, error) {
+		answer := make(chan string)
+		loads <- answer
+		return tabContent{yaml: <-answer}, nil
+	}}
+	other := &inspectorTab{choice: choice{value: "other", label: "Other"}, load: func() (tabContent, error) { return tabContent{}, nil }}
+	var d *inspector
+	m.inspect("api", "", "slow", func(of *inspector) []*inspectorTab { d = of; return []*inspectorTab{slow, other} })
+	first := <-loads
+	d.show(other)
+	d.show(slow)
+	second := <-loads
+
+	second <- "new"
+	m.until(t, "the newer load", func() bool { return slow.yaml == "new" })
+	first <- "old"
+	settled := time.Now().Add(50 * time.Millisecond)
+	m.until(t, "the late load", func() bool { return time.Now().After(settled) })
+	if slow.yaml != "new" {
+		t.Errorf("the tab shows %q", slow.yaml)
+	}
+}
+
+// slowShells starts a shell only when it is told to.
+type slowShells struct {
+	*fakeBridge
+	answer chan struct{}
+}
+
+func (b slowShells) StartPodExec(r ipc.ExecRequest) (string, error) {
+	<-b.answer
+	return b.fakeBridge.StartPodExec(r)
+}
+
+func TestAShellThatStartsWhileItsWindowClosesIsStopped(t *testing.T) {
+	for _, answeredFirst := range []bool{false, true} {
+		b := slowShells{&fakeBridge{}, make(chan struct{})}
+		m := openMain(t, b)
+		b.emit = m.Emit
+		m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+		m.drawer.openShell(fakePods()[0])
+		s := m.drawer.active.shell
+		m.until(t, "the start", func() bool { return s.starting })
+		if answeredFirst {
+			close(b.answer)
+			time.Sleep(20 * time.Millisecond) // the answer waits for the UI thread, which never gets to it
+		}
+		m.ui.Close() // as the host does before it calls Close
+		m.win.view.Close()
+		if !answeredFirst {
+			close(b.answer)
+		}
+		for deadline := time.Now().Add(time.Second); !b.has("stop s1"); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("the shell goes on; answered before the window closed: %v", answeredFirst)
+				break
+			}
+		}
+	}
 }

@@ -282,7 +282,7 @@ func (v *listView[T]) message() (title, button string, do func()) {
 		return fmt.Sprintf("No %s is %s", v.one, strings.ToLower(v.filter().label)), "Show all", func() { v.setStatus("ALL") }
 	case v.failed && len(v.all) == 0:
 		return "Could not load " + v.what, "Try again", v.reload
-	case strings.TrimSpace(v.query.Get()) != "":
+	case strings.TrimRight(strings.TrimSpace(v.query.Get()), "*") != "":
 		return fmt.Sprintf("No %s match %q", v.what, strings.TrimSpace(v.query.Get())), "Clear search", func() { v.search("") }
 	case !v.global && v.m.namespace != "all":
 		return fmt.Sprintf("No %s in %s", v.what, v.m.namespace), "Choose another namespace at the top to look elsewhere.", nil

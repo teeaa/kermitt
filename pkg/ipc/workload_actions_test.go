@@ -296,6 +296,57 @@ func TestSwitchContext_DiscardsInFlightResponses(t *testing.T) {
 	}
 }
 
+type execExits chan ExecExitPayload
+
+func (e execExits) Emit(_ string, data ...any) {
+	if exit, ok := data[0].(ExecExitPayload); ok {
+		e <- exit
+	}
+}
+
+func TestStartPodExec_LeavesNoShellBehind(t *testing.T) {
+	for name, leave := range map[string]func(b *KubeBridge){
+		"context switch": func(b *KubeBridge) { _ = b.SwitchContext("prod") },
+		"close":          func(b *KubeBridge) { b.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var b *KubeBridge
+			over := make(chan struct{})
+			defer close(over)
+			staging := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/exec") {
+					select {
+					case <-r.Context().Done():
+					case <-over:
+					}
+					return
+				}
+				if r.URL.Path == "/api/v1/namespaces/shop/pods/api" { // read to find the container, before the shell starts
+					leave(b)
+				}
+				io.WriteString(w, `{"kind":"Pod","apiVersion":"v1","spec":{"containers":[{"name":"app"}]}}`)
+			})
+			prod := newFakeAPI(t, func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, `{"kind":"List","apiVersion":"v1","items":[]}`)
+			})
+			b = newBridgeFor(t, apiContext{"staging", staging}, apiContext{"prod", prod})
+			exits := make(execExits, 1)
+			b.SetCustomEmitter(exits)
+
+			_, err := b.StartPodExec(ExecRequest{ContextName: "staging", Namespace: "shop", PodName: "api"})
+			var appErr *AppError
+			if !errors.As(err, &appErr) || appErr.Code != ErrCodeInvalidRequest {
+				t.Errorf("got %v", err)
+			}
+			select {
+			case <-exits:
+			case <-time.After(5 * time.Second):
+				t.Error("the shell is still running")
+			}
+		})
+	}
+}
+
 // Rows from staging can still be on screen when the backend is already on prod.
 func TestMutationsAndInspection_RefuseOtherContext(t *testing.T) {
 	ok := func(w http.ResponseWriter, r *http.Request) {

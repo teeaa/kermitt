@@ -38,8 +38,9 @@ const (
 // resourceView is what the main area shows.
 type resourceView interface {
 	element() fluidui.Element
-	load()    // reads the list again, and says so
-	refresh() // reads it again in the background
+	load()        // reads the list again, and says so
+	refresh()     // reads it again in the background
+	lists() []any // its lists, with the one on screen first
 	key(fluidui.Key, fluidui.Modifiers) bool
 }
 
@@ -74,6 +75,7 @@ type mainWindow struct {
 	restTimer     *time.Timer
 	hiddenTimer   *time.Timer
 	workloadTimer *time.Timer
+	podTimer      *time.Timer
 }
 
 // MainContent is what the main window shows.
@@ -93,7 +95,7 @@ func newMainWindow(w *win) *mainWindow {
 	m.view = m.newView(m.resource)
 	w.events = append(w.events, m.event)
 	w.ui.OnKey = m.shortcut
-	w.closers = append(w.closers, m.drawer.stop, w.prefs.watch(func(key string) {
+	w.closers = append(w.closers, m.drawer.stop, m.stopTimers, w.prefs.watch(func(key string) {
 		w.post(func() {
 			switch key {
 			case pinsKey, sidebarKey:
@@ -129,13 +131,21 @@ func (m *mainWindow) report(action string, err error) { m.reportIn(action, "", e
 
 func (m *mainWindow) reportIn(action, namespace string, err error) {
 	before := len(m.errors)
-	m.errors = m.errors.report(action, namespace, err)
+	m.setErrors(m.errors.report(action, namespace, err))
 	if err != nil {
 		slog.Error("[UI] Could not "+action, "error", err)
 		m.ui.AnnounceAccessibility(m.errors[0].title()+". "+m.errors[0].message, true)
 	}
 	if err != nil || len(m.errors) != before {
 		m.redraw("problems")
+	}
+}
+
+// setErrors changes the alerts. The details of one that is gone are closed, in case it comes back.
+func (m *mainWindow) setErrors(all errorAlerts) {
+	m.errors = all
+	if !slices.ContainsFunc(all, func(a errorAlert) bool { return a.action == m.expandedError }) {
+		m.expandedError = ""
 	}
 }
 
@@ -238,7 +248,8 @@ func (m *mainWindow) loadCounts() {
 	async(m.win, func() (ipc.ClusterConfigCounts, error) { return m.Bridge.GetClusterConfigCounts(ns) }, func(c ipc.ClusterConfigCounts, err error) {
 		if err != nil {
 			slog.Warn("[UI] Could not count the resources", "error", err)
-		} else if scope == m.context && ns == m.namespace {
+		}
+		if scope == m.context && ns == m.namespace {
 			m.counts = c
 			m.redraw("sidebar")
 		}
@@ -354,18 +365,28 @@ func (m *mainWindow) after(timer **time.Timer, delay time.Duration, fn func()) {
 	if *timer != nil {
 		return
 	}
-	*timer = time.AfterFunc(delay, func() {
+	var this *time.Timer
+	this = time.AfterFunc(delay, func() {
 		m.post(func() {
-			*timer = nil
-			fn()
+			if *timer == this { // or else it was stopped just after it went off
+				*timer = nil
+				fn()
+			}
 		})
 	})
+	*timer = this
 }
 
 func stop(timer **time.Timer) {
 	if *timer != nil {
 		(*timer).Stop()
 		*timer = nil
+	}
+}
+
+func (m *mainWindow) stopTimers() {
+	for _, timer := range []**time.Timer{&m.restTimer, &m.hiddenTimer, &m.workloadTimer, &m.podTimer} {
+		stop(timer)
 	}
 }
 
@@ -439,21 +460,27 @@ func (m *mainWindow) switchContext(name string, done func()) {
 		if err := m.Bridge.SwitchContext(name); err != nil {
 			return "", err
 		}
-		saved, _ := m.Bridge.GetAppSettings() // without settings, it is all namespaces
+		saved, err := m.Bridge.GetAppSettings()
+		if err != nil { // without settings, it is all namespaces
+			slog.Warn("[UI] Could not read the saved namespace", "context", name, "error", err)
+		}
 		return cmp.Or(saved.ContextNamespaces[name], "all"), nil
 	}, func(ns string, err error) {
 		m.switching = false
 		m.report("switch context", err)
 		if err != nil {
-			m.redraw("topbar")
+			m.redraw("topbar", "confirm-footer", "scale-footer", "files-footer") // their buttons were disabled
 			return
 		}
 		// Everything on screen belongs to the previous cluster. Drop it, and what is still loading, so
 		// that no action can target something with the same name in the new one.
+		m.stopTimers()
 		m.closeAll()
 		m.drawer.close()
 		m.pods.reset()
 		m.overview, m.health, m.namespaces = nil, nil, nil
+		m.counts, m.errors, m.expandedError = ipc.ClusterConfigCounts{}, nil, ""
+		m.redraw("problems")
 		m.context, m.namespace = name, ns
 		m.setView(m.resource)
 		m.loadContexts()

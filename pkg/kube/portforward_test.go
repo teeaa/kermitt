@@ -62,6 +62,33 @@ func TestForwardPort(t *testing.T) {
 	}
 }
 
+func TestForwardPortCancelledWhileConnecting(t *testing.T) {
+	connecting, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(connecting)
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	cfg := &rest.Config{Host: srv.URL}
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-connecting
+		cancel()
+	}()
+	began := time.Now()
+	if _, _, err := ForwardPort(ctx, clientset, cfg, "ns", "api", 0, 8080); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled start gives %v", err)
+	}
+	if took := time.Since(began); took > forwardTimeout/2 {
+		t.Errorf("a cancelled start took %v", took)
+	}
+}
+
 func TestServicePod(t *testing.T) {
 	pod := func(name, app string, ready corev1.ConditionStatus) *corev1.Pod {
 		return &corev1.Pod{

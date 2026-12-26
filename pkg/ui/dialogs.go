@@ -13,6 +13,7 @@ import (
 
 // confirmation asks before something is changed in a cluster.
 type confirmation struct {
+	parent          string // the dialog that asks, if any
 	title           string // the action, such as "Delete pod"; also the text of the button that runs it
 	namespace, name string
 	description     string // what will happen
@@ -21,6 +22,8 @@ type confirmation struct {
 	// run does it in the context that was on screen when the user was asked, and returns what to say.
 	run  func(context string, force bool) (string, error)
 	done func()
+	// proceed, instead of run and done, closes the dialog and starts something that shows its own progress.
+	proceed func()
 }
 
 func (m *mainWindow) confirm(c confirmation) {
@@ -29,8 +32,14 @@ func (m *mainWindow) confirm(c confirmation) {
 	env, _ := m.prefs.environment(context)
 	mustType, typed := c.danger && env == envProduction && m.prefs.typeToDelete(), ""
 	blocked := func() bool { return running || m.switching || mustType && strings.TrimSpace(typed) != c.name }
+	var open func() bool
 	run := func() {
 		if blocked() {
+			return
+		}
+		if c.proceed != nil {
+			m.close(id)
+			c.proceed()
 			return
 		}
 		running, failure = true, ""
@@ -39,13 +48,16 @@ func (m *mainWindow) confirm(c confirmation) {
 			running = false
 			if err != nil {
 				failure = errorText(err)
-				if !m.isOpen(id) {
+				if open() {
+					m.redraw("confirm-footer", "confirm-error")
+				} else {
 					m.reportIn(strings.ToLower(c.title[:1])+c.title[1:]+" "+strconv.Quote(c.name), c.namespace, err)
 				}
-				m.redraw("confirm-footer", "confirm-error")
 				return
 			}
-			m.close(id)
+			if open() {
+				m.close(id)
+			}
 			m.toast(said)
 			if context == m.context && c.done != nil {
 				c.done()
@@ -66,7 +78,7 @@ func (m *mainWindow) confirm(c confirmation) {
 	focus := "confirm-cancel" // the safe choice
 	if mustType {
 		focus = "confirm-name"
-		label := "Type " + c.name + " to delete it in production"
+		label := "Type " + c.name + " to confirm this in production"
 		content = append(content, m.labelled(label, fluidui.NewInput(fluidui.InputProps{OnChange: func(s string) {
 			typed = s
 			m.redraw("confirm-footer")
@@ -85,7 +97,8 @@ func (m *mainWindow) confirm(c confirmation) {
 			}
 			return row(spacer(), button("Cancel", fluidui.Outline, noIcon, func() { m.close(id) }).ID("confirm-cancel").Disabled(running), do).Gap(8)
 		}))
-	m.open(dialog{id: id, title: c.title, width: 460, footer: "confirm-footer", focus: focus}, content...)
+	m.open(dialog{id: id, parent: c.parent, title: c.title, width: 460, footer: "confirm-footer", focus: focus, back: func() bool { return running }}, content...)
+	open = m.stillOpen(id)
 }
 
 // fact is a label and a value beside it.
@@ -119,19 +132,14 @@ func (w *win) checkbox(label string, on bool, do func(bool)) fluidui.Element {
 
 func (m *mainWindow) openScale(w workload, done func()) {
 	const id = "scale"
-	context, count := m.context, w.total
+	context, count := m.context, w.total // count is -1 while the field has no valid number
 	input := fluidui.NewProperty(strconv.Itoa(count))
 	set := func(n int) {
 		count = max(0, min(math.MaxInt32, n)) // Kubernetes stores it as a 32-bit integer
 		m.setField("scale-count", input, strconv.Itoa(count))
 		m.redraw("scale-presets", "scale-note", "scale-footer")
 	}
-	run := func() {
-		if count == w.total || m.switching {
-			return
-		}
-		to := count
-		m.close(id)
+	scale := func(to int) {
 		one := map[string]string{"Deployment": "deployment"}[w.kind]
 		one = cmp.Or(one, w.kind)
 		async(m.win, func() (struct{}, error) {
@@ -146,9 +154,24 @@ func (m *mainWindow) openScale(w workload, done func()) {
 			}
 		})
 	}
+	run := func() {
+		if count < 0 || count == w.total || m.switching {
+			return
+		}
+		to := count
+		m.close(id)
+		if env, _ := m.prefs.environment(context); to == 0 && env == envProduction {
+			m.confirm(confirmation{title: "Scale to 0", danger: true, namespace: w.namespace, name: w.name, proceed: func() { scale(to) },
+				description: "This stops every pod of this workload, until it is scaled up again."})
+			return
+		}
+		scale(to)
+	}
 	field := fluidui.NewInput(fluidui.InputProps{OnChange: func(s string) {
-		n, _ := strconv.Atoi(strings.TrimSpace(s))
-		count = max(0, min(math.MaxInt32, n))
+		count = -1
+		if n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 31); err == nil {
+			count = int(n)
+		}
 		m.redraw("scale-presets", "scale-note", "scale-footer")
 	}, OnCommit: func(string) { m.post(run) }}).BindValue(input).ID("scale-count").Width(fluidui.Px(128)).Height(fluidui.Px(controlH)).AccessibleName("Replicas")
 	m.open(dialog{id: id, title: "Scale " + w.name, description: w.kind + " in " + w.namespace, width: 460, footer: "scale-footer", focus: "scale-count"},
@@ -165,14 +188,18 @@ func (m *mainWindow) openScale(w workload, done func()) {
 			}))
 		}),
 		m.region("scale-note", func() fluidui.Element {
-			if count > 0 {
+			if count != 0 {
 				return row()
 			}
 			return m.notice("Scaling to 0 stops every pod of this workload.", toneWarn)
 		}),
 		m.region("scale-footer", func() fluidui.Element {
+			label := "Scale"
+			if count >= 0 {
+				label = fmt.Sprintf("Scale to %d %s", count, plural(count, "replica"))
+			}
 			return row(spacer(), button("Cancel", fluidui.Outline, noIcon, func() { m.close(id) }),
-				button(fmt.Sprintf("Scale to %d %s", count, plural(count, "replica")), fluidui.Default, noIcon, run).Disabled(count == w.total || m.switching)).Gap(8)
+				button(label, fluidui.Default, noIcon, run).ID("scale-do").Disabled(count < 0 || count == w.total || m.switching)).Gap(8)
 		}))
 }
 
@@ -223,6 +250,7 @@ func (m *mainWindow) editPin(v pin) {
 				for _, e := range pinEmojis {
 					all = append(all, m.pressable(row(text(e, 14, m.pal.text)).Justify(fluidui.JustifyCenter).Width(fluidui.Px(controlH)).Height(fluidui.Px(controlH)).Radius(6), e, e == emoji.Get(), func() {
 						m.setField("pin-emoji", emoji, e)
+						m.redraw("pin-emojis")
 					}))
 				}
 				return row(all...).Wrap().Gap(4)

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
@@ -35,12 +36,27 @@ type navItem struct {
 	icon            lucide.Icon
 }
 
-func (m *mainWindow) count(resource string) int {
+// count is the number beside a view: "" if it is not known, and such as "5+" if only a part of it is.
+func (m *mainWindow) count(resource string) string {
 	c := m.counts
-	return map[string]int{
-		"pods": len(m.pods.all), "jobs": c.JobCount, "cronjobs": c.CronJobCount, "deployments": c.DeploymentCount, "statefulsets": c.StatefulSetCount,
-		"nodes": c.NodeCount, "services": c.ServiceCount + c.IngressCount, "configmaps": c.ConfigMapCount + c.SecretCount,
+	parts := map[string][]int{
+		"pods": {len(m.pods.all)}, "jobs": {c.JobCount}, "cronjobs": {c.CronJobCount}, "deployments": {c.DeploymentCount}, "statefulsets": {c.StatefulSetCount},
+		"nodes": {c.NodeCount}, "services": {c.ServiceCount, c.IngressCount}, "configmaps": {c.ConfigMapCount, c.SecretCount},
 	}[resource]
+	total, known := 0, 0
+	for _, n := range parts {
+		if n != ipc.CountUnknown {
+			total += n
+			known++
+		}
+	}
+	switch known {
+	case 0:
+		return ""
+	case len(parts):
+		return strconv.Itoa(total)
+	}
+	return strconv.Itoa(total) + "+"
 }
 
 func (w *win) appIcon(size float64) fluidui.Element {
@@ -95,9 +111,9 @@ func (m *mainWindow) sidebar() fluidui.Element {
 				ink, mark, weight = p.text, p.accent, 500
 				e = e.Background(fluidui.Solid(p.hover))
 			}
-			n := strconv.Itoa(m.count(it.resource))
+			n := m.count(it.resource)
 			e.Children = []fluidui.Element{icon(it.icon, 16, mark), text(it.label, textBody, ink).Weight(weight).Truncate().Grow(1).MinWidth(fluidui.Px(0)), text(n, textBody, p.muted)}
-			items = append(items, m.pressable(e, it.label+" "+n, on, func() { m.selectResource(it.resource) }))
+			items = append(items, m.pressable(e, strings.TrimSpace(it.label+" "+n), on, func() { m.selectResource(it.resource) }))
 		}
 		groups = append(groups, stack(items...))
 	}
@@ -272,7 +288,7 @@ func (m *mainWindow) openPicker(what string) {
 	labelling := "" // the context whose environment is being chosen
 	width := 330.0
 	if what == "context" {
-		width = 420 // for the environments
+		width = 460 // for the environments
 	}
 	list := func() fluidui.Element {
 		found := matches()
@@ -316,7 +332,7 @@ func (m *mainWindow) openPicker(what string) {
 				height += rowHeight + 4
 				rows = append(rows, row(m.segmented("Environment of "+o.label, []choice{
 					{value: guessEnvironment, label: "Auto"}, {value: string(envProduction), label: "Production"}, {value: string(envStaging), label: "Staging"},
-					{value: string(envDev), label: "Development"}, {value: string(envUnknown), label: "None"},
+					{value: string(envDev), label: "Development"}, {value: string(envLocal), label: "Local"}, {value: string(envUnknown), label: "None"},
 				}, string(m.prefs.chosenEnvironment(o.value)), func(env string) { m.prefs.setEnvironment(o.value, environment(env)) })).
 					Height(fluidui.Px(rowHeight+4)).Padding(0, 8).NoShrink())
 			}
@@ -328,6 +344,9 @@ func (m *mainWindow) openPicker(what string) {
 		m.redraw("picker-list")
 	}}).ID("picker-search").Grow(1).Height(fluidui.Px(controlH))
 	field.Widget.OnKey = func(key fluidui.Key, _ fluidui.Modifiers) bool {
+		if key != fluidui.KeyEnter && key != fluidui.KeyDown && key != fluidui.KeyUp {
+			return false
+		}
 		found := matches()
 		if len(found) == 0 {
 			return false
@@ -345,8 +364,6 @@ func (m *mainWindow) openPicker(what string) {
 			m.redraw("picker-list")
 			m.post(func() { _ = m.ui.Reveal("option-" + strconv.Itoa(at)) })
 			m.ui.Announce(found[at].label)
-		default:
-			return false
 		}
 		return true
 	}
@@ -372,7 +389,7 @@ func (m *mainWindow) problems() fluidui.Element {
 	var parts []fluidui.Element
 	dismiss := func(keep func(errorAlert) bool) func() {
 		return func() {
-			m.errors = slices.DeleteFunc(slices.Clone(m.errors), func(a errorAlert) bool { return !keep(a) })
+			m.setErrors(slices.DeleteFunc(slices.Clone(m.errors), func(a errorAlert) bool { return !keep(a) }))
 			m.redraw("problems")
 		}
 	}

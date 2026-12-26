@@ -2,6 +2,8 @@ package ipc
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -149,7 +151,7 @@ func TestMapIngressToSummary(t *testing.T) {
 		},
 	}
 
-	summary := MapIngressToSummary(ing)
+	summary := MapIngressToSummary(&ing)
 	if summary.Name != "test-ing" || summary.Namespace != "demo" {
 		t.Errorf("unexpected name/ns: %s/%s", summary.Name, summary.Namespace)
 	}
@@ -182,10 +184,7 @@ func TestBootstrapper_GetInitialState_NilCM(t *testing.T) {
 }
 
 func TestBootstrapper_GetInitialState_WithCM(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error creating client manager: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	var emittedEvents []string
 	var emitMu sync.Mutex
@@ -229,10 +228,7 @@ func TestBootstrapper_GetInitialState_WithCM(t *testing.T) {
 }
 
 func TestKubeBridge_GetInitialState(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error creating client manager: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	state, err := bridge.GetInitialState()
@@ -252,10 +248,7 @@ func TestKubeBridge_GetInitialState(t *testing.T) {
 }
 
 func TestKubeBridge_WorkloadCache_Hit(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error creating client manager: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 
@@ -336,10 +329,7 @@ func (m *mockEmitter) Emit(eventName string, optionalData ...interface{}) {
 }
 
 func TestKubeBridge_GetInitialState_EventEmission(t *testing.T) {
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	cm := kube.NewClientManager()
 
 	bridge := NewKubeBridge(cm)
 	mock := &mockEmitter{}
@@ -367,7 +357,7 @@ func TestWorkloadCache_ClearNamespacesAndFallbackNotCached(t *testing.T) {
 	cache := NewWorkloadCache()
 
 	// Cached live namespaces can be cleared on invalidation
-	cache.SetNamespaces([]Namespace{{Name: "default"}, {Name: "kube-system"}})
+	cache.SetNamespaces([]Namespace{{Name: "default"}, {Name: "kube-system"}}, time.Now())
 	got, ok := cache.GetNamespaces()
 	if !ok || len(got) != 2 {
 		t.Fatalf("expected 2 cached namespaces, got %v (ok=%v)", got, ok)
@@ -379,7 +369,7 @@ func TestWorkloadCache_ClearNamespacesAndFallbackNotCached(t *testing.T) {
 	}
 
 	// Simulate TTL expiration
-	cache.SetNamespaces([]Namespace{{Name: "default"}})
+	cache.SetNamespaces([]Namespace{{Name: "default"}}, time.Now())
 	cache.mu.Lock()
 	cache.namespacesUpdatedAt = time.Now().Add(-namespaceCacheTTL - time.Second)
 	cache.mu.Unlock()
@@ -410,7 +400,7 @@ func TestMapJobToSummary_Status(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.status.StartTime = &start
-			got := MapJobToSummary(batchv1.Job{Spec: batchv1.JobSpec{Completions: &five}, Status: tc.status})
+			got := MapJobToSummary(&batchv1.Job{Spec: batchv1.JobSpec{Completions: &five}, Status: tc.status})
 			if got.Status != tc.want {
 				t.Errorf("status = %q, want %q", got.Status, tc.want)
 			}
@@ -424,11 +414,11 @@ func TestMapJobToSummary_Status(t *testing.T) {
 	}
 
 	suspended := batchv1.JobSpec{Suspend: new(true)}
-	if got := MapJobToSummary(batchv1.Job{Spec: suspended}).Status; got != "Suspended" {
+	if got := MapJobToSummary(&batchv1.Job{Spec: suspended}).Status; got != "Suspended" {
 		t.Errorf("suspended job: status = %q", got)
 	}
 	failed := batchv1.JobStatus{Conditions: condition(batchv1.JobFailed)}
-	if got := MapJobToSummary(batchv1.Job{Spec: suspended, Status: failed}).Status; got != "Failed" {
+	if got := MapJobToSummary(&batchv1.Job{Spec: suspended, Status: failed}).Status; got != "Failed" {
 		t.Errorf("failed job that is also suspended: status = %q", got)
 	}
 }
@@ -459,5 +449,140 @@ func TestDeterminePodStatus_FinishedContainers(t *testing.T) {
 				t.Errorf("status = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// blockedAPI lists no pods and leaves every other request waiting until the client gives up.
+func blockedAPI(t *testing.T) *fakeAPI {
+	return newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/pods") {
+			io.WriteString(w, `{"kind":"PodList","apiVersion":"v1","items":[]}`)
+			return
+		}
+		<-r.Context().Done()
+	})
+}
+
+func (a *fakeAPI) waitFor(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); a.count(http.MethodGet, path) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no request for %s", path)
+		}
+	}
+}
+
+func TestSwitchContext_StopsWarmUpOfPreviousCluster(t *testing.T) {
+	a, other := blockedAPI(t), blockedAPI(t)
+	b := newBridgeFor(t, apiContext{"a", a}, apiContext{"b", other})
+	if _, err := b.GetInitialState(); err != nil {
+		t.Fatal(err)
+	}
+	a.waitFor(t, "/api/v1/namespaces")
+	a.waitFor(t, "/api/v1/nodes")
+	events := &mockEmitter{}
+	b.SetCustomEmitter(events)
+
+	start := time.Now()
+	if err := b.SwitchContext("b"); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("the switch waited %v for the warm-up", took)
+	}
+	b.bootstrapper.warmUp.Wait()
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	for _, name := range events.events {
+		if name == EventNamespacesReady || name == EventSidebarCountsUpdated {
+			t.Errorf("the previous cluster was reported after leaving it: %s", name)
+		}
+	}
+	if !b.informerManager.IsRunning() {
+		t.Error("the new cluster is not watched")
+	}
+}
+
+func TestClose_EndsWarmUpAndKeepsInformersStopped(t *testing.T) {
+	api := blockedAPI(t)
+	b := newBridgeFor(t, apiContext{"a", api})
+	if _, err := b.GetInitialState(); err != nil {
+		t.Fatal(err)
+	}
+	api.waitFor(t, "/api/v1/nodes")
+	b.Close()
+	if err := b.SwitchContext("a"); err == nil {
+		t.Error("expected a switch after closing to be refused")
+	}
+	if b.informerManager.IsRunning() {
+		t.Error("the informers run after closing")
+	}
+}
+
+func TestSetNamespace_IgnoredWhenContextIsSwitchedMeanwhile(t *testing.T) {
+	b := NewKubeBridge(nil)
+	b.activeContext = "a"
+	b.scope.Lock() // as a switch does
+	done := make(chan error, 1)
+	go func() { done <- b.SetNamespace("only-in-a") }()
+	time.Sleep(200 * time.Millisecond) // until it waits for the switch
+	b.mu.Lock()
+	b.activeContext = "b"
+	b.mu.Unlock()
+	b.scope.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if b.activeNamespace != "all" {
+		t.Errorf("namespace of the previous context applied to the new one: %q", b.activeNamespace)
+	}
+}
+
+func TestWarmUp_FillsCacheForAllNamespacesAndEmptyLists(t *testing.T) {
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/deployments") {
+			io.WriteString(w, `{"kind":"DeploymentList","apiVersion":"apps/v1","items":[{"metadata":{"name":"web","namespace":"shop"}}]}`)
+			return
+		}
+		io.WriteString(w, `{"kind":"List","apiVersion":"v1","items":[]}`)
+	})
+	b := newBridgeFor(t, apiContext{"a", api})
+	clientset, err := b.clientManager.GetClientset()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.bootstrapper.loadAuxiliaryWorkloads(context.Background(), clientset, "all")
+
+	if got, err := b.GetDeployments("all"); err != nil || len(got) != 1 {
+		t.Errorf("deployments: got %v (%v)", got, err)
+	}
+	for kind, get := range map[string]func() (int, error){
+		"statefulsets": func() (int, error) { l, err := b.GetStatefulSets("all"); return len(l), err },
+		"jobs":         func() (int, error) { l, err := b.GetJobs("all"); return len(l), err },
+		"cronjobs":     func() (int, error) { l, err := b.GetCronJobs("all"); return len(l), err },
+		"nodes":        func() (int, error) { l, err := b.GetNodes(); return len(l), err },
+		"services":     func() (int, error) { l, err := b.GetServices("all"); return len(l), err },
+		"ingresses":    func() (int, error) { l, err := b.GetIngresses("all"); return len(l), err },
+	} {
+		if n, err := get(); err != nil || n != 0 {
+			t.Errorf("%s: got %d (%v)", kind, n, err)
+		}
+	}
+	if len(api.requests) != 7 {
+		t.Errorf("expected only the 7 lists of the warm-up, got %+v", api.requests)
+	}
+}
+
+func TestWorkloadCache_DropsNamespacesRequestedBeforeClear(t *testing.T) {
+	cache := NewWorkloadCache()
+	generation, requested := cache.Generation(), time.Now()
+	time.Sleep(time.Millisecond)
+	cache.ClearNamespaces()
+	cache.SetNamespaces([]Namespace{{Name: "deleted"}}, requested)
+	if got, ok := cache.GetNamespaces(); ok {
+		t.Errorf("a list from before the change was cached: %v", got)
+	}
+	if cache.Generation() != generation {
+		t.Error("a changed namespace must not discard workloads that are still loading")
 	}
 }

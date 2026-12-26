@@ -161,6 +161,17 @@ func TestGetControllerPods_Job(t *testing.T) {
 	}
 }
 
+func TestGetControllerPods_WithoutSelector(t *testing.T) {
+	for name, selector := range map[string]*metav1.LabelSelector{"none": nil, "empty": {}} {
+		clientset := fake.NewSimpleClientset(
+			&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "ns"}, Spec: appsv1.DeploymentSpec{Selector: selector}},
+			&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "ns"}})
+		if pods, err := GetControllerPods(t.Context(), clientset, "ns", "Deployment", "web"); err == nil {
+			t.Errorf("%s: got %d pods of others", name, len(pods))
+		}
+	}
+}
+
 func TestGetControllerPods_Validation(t *testing.T) {
 	ctx := context.Background()
 	clientset := fake.NewSimpleClientset()

@@ -64,13 +64,19 @@ type logText struct {
 
 	rows     []logRow
 	total    int // lines after wrapping
+	widest   int // columns of the widest row; 0 if they wrap
+	laid     int // how many columns the rows are laid out for; 0 is not at all
 	open     map[*logLine]bool
 	marks    map[*logLine][]textMark
 	inked    palette // what the marks are coloured for
 	x, y     scroller
 	bounds   fluidui.Rect
 	cell     float64
-	from, to logPos // the selection; to is where the pointer or cursor is
+	font     float64    // size, which is the preference as of the last frame
+	measured [3]float64 // the size and scales that cell is for
+	from, to logPos     // the selection; to is where the pointer or cursor is
+
+	inks, backs []int // of paintPart, which reuses them
 
 	query   string
 	matches []logMatch
@@ -88,7 +94,7 @@ type logText struct {
 }
 
 func newLogText(w *win) *logText {
-	return &logText{w: w, id: logTextID, following: true, open: map[*logLine]bool{}, marks: map[*logLine][]textMark{}, hover: -1, cursor: fluidui.CursorText}
+	return &logText{w: w, id: logTextID, font: w.prefs.logFontSize(), following: true, open: map[*logLine]bool{}, marks: map[*logLine][]textMark{}, hover: -1, cursor: fluidui.CursorText}
 }
 
 func (t *logText) element() fluidui.Element {
@@ -112,7 +118,7 @@ func (t *logText) element() fluidui.Element {
 
 // ---- Layout ----
 
-func (t *logText) size() float64   { return t.w.prefs.logFontSize() }
+func (t *logText) size() float64   { return t.font }
 func (t *logText) zoom() float64   { return t.w.ui.TextScale() }
 func (t *logText) lineH() float64  { return math.Ceil(t.size() * t.zoom() * 1.65) }
 func (t *logText) pad() float64    { return logPad * t.zoom() }
@@ -132,7 +138,7 @@ func (t *logText) lead(l *logLine) (all, prefix int) {
 		all += jsonCells
 	}
 	if t.prefixes {
-		prefix = len(l.prefix()) + 1
+		prefix = l.prefixLen() + 1
 		if t.wrapped {
 			prefix = max(0, min(prefix, t.columns()-all-minTextCells))
 		}
@@ -142,7 +148,7 @@ func (t *logText) lead(l *logLine) (all, prefix int) {
 
 // setLines replaces the lines and keeps the text on screen, the selection and the match where they were.
 func (t *logText) setLines(lines []*logLine) {
-	at := map[*logLine]int{}
+	at := make(map[*logLine]int, len(lines))
 	for i, l := range lines {
 		at[l] = i
 	}
@@ -182,6 +188,10 @@ func (t *logText) setLines(lines []*logLine) {
 	for l := range t.marks {
 		if _, ok := at[l]; !ok {
 			delete(t.marks, l)
+		}
+	}
+	for l := range t.open {
+		if _, ok := at[l]; !ok {
 			delete(t.open, l)
 		}
 	}
@@ -196,37 +206,118 @@ func (t *logText) setLines(lines []*logLine) {
 	t.w.view.Invalidate()
 }
 
+// appendLines adds lines at the end and then drops the first gone rows. Lines come many times a second, so
+// unlike setLines it does not lay out or search the rows that were there.
+func (t *logText) appendLines(fresh []*logLine, gone int) {
+	from := len(t.rows)
+	for _, l := range fresh {
+		t.rows = append(t.rows, logRow{logLine: l, text: l.text})
+	}
+	if t.laidOut() {
+		t.layoutRows(from)
+	} else {
+		t.layout()
+	}
+	t.findIn(from)
+	if gone > 0 {
+		t.drop(gone)
+	}
+	if t.hasLayout() {
+		t.fit()
+	}
+	t.w.view.Invalidate()
+}
+
+// drop removes the first gone rows and keeps the rest where it is on screen.
+func (t *logText) drop(gone int) {
+	above, narrower := t.total, false
+	if gone < len(t.rows) {
+		above = t.rows[gone].first
+	}
+	for i := range gone {
+		r := &t.rows[i]
+		narrower = narrower || t.widthOf(r) == t.widest
+		delete(t.marks, r.logLine)
+		delete(t.open, r.logLine)
+	}
+	clear(t.rows[:gone]) // so that the lines are freed
+	t.rows = t.rows[gone:]
+	for i := range t.rows {
+		t.rows[i].first -= above
+	}
+	t.total -= above
+	t.y.offset = max(0, t.y.offset-float64(above)*t.lineH())
+	if narrower {
+		was := t.widest
+		t.widest = 0
+		for i := 0; i < len(t.rows) && t.widest < was; i++ {
+			t.widest = max(t.widest, t.widthOf(&t.rows[i]))
+		}
+	}
+
+	t.from.row, t.to.row = t.from.row-gone, t.to.row-gone
+	if t.from.row < 0 || t.to.row < 0 {
+		t.from, t.to = logPos{}, logPos{}
+	}
+	lost := sort.Search(len(t.matches), func(i int) bool { return t.matches[i].row >= gone })
+	t.matches = slices.Delete(t.matches, 0, lost)
+	for i := range t.matches {
+		t.matches[i].row -= gone
+	}
+	t.match = max(0, t.match-lost)
+}
+
+func (t *logText) laidOut() bool { return t.hasLayout() && t.laid == t.columns() }
+
 func (t *logText) layout() {
+	t.laid = 0
 	if !t.hasLayout() {
 		return
 	}
-	cols, widest := t.columns(), 0
-	t.total = 0
-	for i := range t.rows {
+	t.laid, t.total, t.widest = t.columns(), 0, 0
+	t.layoutRows(0)
+	t.fit()
+}
+
+// layoutRows places the rows from one on under those above it.
+func (t *logText) layoutRows(from int) {
+	for i := from; i < len(t.rows); i++ {
 		r := &t.rows[i]
-		lead, _ := t.lead(r.logLine)
 		avail := 0
 		if t.wrapped || r.banner {
-			avail = max(minTextCells, cols-lead)
+			lead, _ := t.lead(r.logLine)
+			avail = max(minTextCells, t.laid-lead)
 		}
-		r.first = t.total
 		if r.open {
 			r.lines = len(wrap(r.text, avail))
-			for _, part := range strings.Split(r.text, "\n") {
-				widest = max(widest, lead+cellsIn(part))
-			}
 		} else {
 			r.lines = r.linesAt(avail)
-			if avail == 0 {
-				widest = max(widest, lead+r.cells)
-			}
 		}
+		r.first = t.total
 		t.total += r.lines
+		t.widest = max(t.widest, t.widthOf(r))
 	}
-	if t.wrapped {
-		widest = 0
+}
+
+// widthOf is how many columns a row takes, or 0 if it wraps.
+func (t *logText) widthOf(r *logRow) int {
+	if t.wrapped || r.banner {
+		return 0
 	}
-	t.x.set(float64(widest+1)*t.cell+2*t.pad(), t.bounds.W)
+	lead, _ := t.lead(r.logLine)
+	if !r.open {
+		return lead + r.cells
+	}
+	widest := 0
+	for part := range strings.SplitSeq(r.text, "\n") {
+		widest = max(widest, lead+cellsIn(part))
+	}
+	return widest
+}
+
+// fit tells the scrollbars how large the text and the view are.
+func (t *logText) fit() {
+	t.x.set(float64(t.widest+1)*t.cell+2*t.pad(), t.bounds.W)
 	t.y.set(float64(t.total)*t.lineH()+2*t.pad(), t.bounds.H)
 	if t.following {
 		t.y.to(t.y.limit())
@@ -251,7 +342,11 @@ func (t *logText) Layout(size fluidui.ElementSize) {
 	if t.cell == 0 {
 		t.cell = t.size() * t.zoom() * .6 // until the font can be measured
 	}
-	t.layout()
+	if t.laidOut() {
+		t.fit()
+	} else {
+		t.layout()
+	}
 }
 
 // rowAt is the row at a distance from the top of the text.
@@ -262,12 +357,11 @@ func (t *logText) rowAt(y float64) int {
 
 // jsonText is a line with the JSON in it over several lines.
 func jsonText(l *logLine) string {
-	payload, ok := extractJSONPayload(l.text)
-	if !ok {
+	if !l.hasJSON {
 		return l.text
 	}
 	var parts []string
-	for _, p := range []string{strings.TrimRight(payload.prefix, " "), payload.indented(), strings.TrimLeft(payload.suffix, " ")} {
+	for _, p := range []string{strings.TrimRight(l.payload.prefix, " "), l.payload.indented(), strings.TrimLeft(l.payload.suffix, " ")} {
 		if p != "" {
 			parts = append(parts, p)
 		}
@@ -293,11 +387,17 @@ func (t *logText) search(query string) {
 
 func (t *logText) findMatches() {
 	t.matches = t.matches[:0]
+	t.findIn(0)
+	t.match = max(0, min(t.match, len(t.matches)-1))
+}
+
+// findIn adds the matches in the rows from one on.
+func (t *logText) findIn(from int) {
 	if t.query == "" {
-		t.match = 0
 		return
 	}
-	for i, r := range t.rows {
+	for i := from; i < len(t.rows); i++ {
+		r := &t.rows[i]
 		lower := r.lower
 		if r.open {
 			lower = lowerSameLength(r.text)
@@ -311,7 +411,6 @@ func (t *logText) findMatches() {
 			at += n + len(t.query)
 		}
 	}
-	t.match = max(0, min(t.match, len(t.matches)-1))
 }
 
 func (t *logText) moveMatch(step int) {
@@ -495,8 +594,7 @@ func (t *logText) menu(x, y float64) []menuItem {
 				}
 			}},
 			menuItem{icon: lucide.Copy, label: "Copy JSON", do: func() {
-				payload, _ := extractJSONPayload(l.text)
-				t.w.copy(payload.indented(), "Copied JSON to clipboard")
+				t.w.copy(l.payload.indented(), "Copied JSON to clipboard")
 			}})
 	}
 	return items
@@ -573,13 +671,15 @@ func (t *logText) Paint(r *fluidui.Renderer, c fluidui.CustomPaintContext) {
 		t.inked = p
 		clear(t.marks)
 	}
-	r.WithFontFamily(fluidui.MonospaceFont, func() {
-		w, _ := r.Measure(strings.Repeat("0", 50), t.size(), 400)
-		if w /= 50; w > 0 && math.Abs(w-t.cell) > .001 {
-			t.cell = w
-			t.layout()
-		}
-	})
+	if now := [3]float64{t.w.prefs.logFontSize(), r.TextScale(), r.Scale()}; now != t.measured {
+		t.font = now[0]
+		r.WithFontFamily(fluidui.MonospaceFont, func() {
+			if w, _ := r.Measure(strings.Repeat("0", 50), t.size(), 400); w > 0 {
+				t.cell, t.measured = w/50, now
+			}
+		})
+		t.layout()
+	}
 	r.Fill(b, 0, p.terminal)
 	r.Clip(b, 0, func() {
 		r.WithFontFamily(fluidui.MonospaceFont, func() {
@@ -686,7 +786,9 @@ func (t *logText) paintPart(r *fluidui.Renderer, i int, part run, left, y float6
 	offset := part.start + from
 
 	// Which mark each byte in view has, the last one on top
-	inks, backs := make([]int, len(shown)), make([]int, len(shown))
+	t.inks = append(t.inks[:0], make([]int, len(shown))...)
+	t.backs = append(t.backs[:0], make([]int, len(shown))...)
+	inks, backs := t.inks, t.backs
 	for n, m := range marks {
 		for k := max(0, m.start-offset); k < min(len(shown), m.end-offset); k++ {
 			if m.ink.A > 0 {
@@ -697,19 +799,19 @@ func (t *logText) paintPart(r *fluidui.Renderer, i int, part run, left, y float6
 			}
 		}
 	}
-	fill := func(start, end int, c color.NRGBA) {
-		x := at(cellsIn(shown[:start]))
-		r.Fill(fluidui.Rect{X: x, Y: y + 1, W: float64(cellsIn(shown[start:end])) * t.cell, H: lineH - 2}, 2, c)
+	fill := func(col, cells int, c color.NRGBA) {
+		r.Fill(fluidui.Rect{X: at(col), Y: y + 1, W: float64(cells) * t.cell, H: lineH - 2}, 2, c)
 	}
-	for k := 0; k < len(shown); {
+	for k, col := 0, 0; k < len(shown); {
 		end := k + 1
 		for end < len(shown) && backs[end] == backs[k] {
 			end++
 		}
+		cells := cellsIn(shown[k:end])
 		if backs[k] > 0 {
-			fill(k, end, marks[backs[k]-1].back)
+			fill(col, cells, marks[backs[k]-1].back)
 		}
-		k = end
+		k, col = end, col+cells
 	}
 	chosen := fade(p.blue, .45)
 	if !p.dark {
@@ -724,7 +826,7 @@ func (t *logText) paintPart(r *fluidui.Renderer, i int, part run, left, y float6
 			z = max(0, min(len(shown), end.at-offset))
 		}
 		if z > a {
-			fill(a, z, chosen)
+			fill(cellsIn(shown[:a]), cellsIn(shown[a:z]), chosen)
 		} else if len(text) == 0 && i < end.row {
 			r.Fill(fluidui.Rect{X: at(0), Y: y + 1, W: t.cell, H: lineH - 2}, 2, chosen)
 		}

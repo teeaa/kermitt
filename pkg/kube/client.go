@@ -42,8 +42,9 @@ type ClientManager struct {
 }
 
 // NewClientManager initializes a new ClientManager, discovering kubeconfig files from
-// KUBECONFIG env or ~/.kube/config and loading the active context.
-func NewClientManager() (*ClientManager, error) {
+// KUBECONFIG env or ~/.kube/config and loading the active context. Without a kubeconfig that can be read, it has
+// no contexts until there is one.
+func NewClientManager() *ClientManager {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	configOverrides := &clientcmd.ConfigOverrides{}
 	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides)
@@ -79,7 +80,7 @@ func NewClientManager() (*ClientManager, error) {
 
 	// Attempt to build clientset for the active context if one exists
 	if cm.currentContext != "" {
-		if err := cm.buildClientsetLocked(cm.currentContext); err != nil {
+		if err := cm.buildClientsetLocked(cm.rawConfig, cm.currentContext); err != nil {
 			slog.Warn("Failed to initialize clientset for default context", "context", cm.currentContext, "error", err)
 		} else {
 			slog.Info("Initialized Kubernetes client for context", "context", cm.currentContext)
@@ -88,16 +89,21 @@ func NewClientManager() (*ClientManager, error) {
 		slog.Warn("No active context set in discovered kubeconfig")
 	}
 
-	return cm, nil
+	return cm
 }
 
-// buildClientsetLocked rebuilds the REST config and Clientset for a specified context.
-// Caller must hold cm.mu write lock.
-func (cm *ClientManager) buildClientsetLocked(contextName string) error {
-	overrides := &clientcmd.ConfigOverrides{
-		CurrentContext: contextName,
+// unlock releases mu after buildClientsetLocked and makes the auth gate's callbacks, which may use cm.
+func (cm *ClientManager) unlock() {
+	cm.mu.Unlock()
+	if cm.authGate != nil {
+		cm.authGate.callBack()
 	}
-	clientConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(cm.loadingRules, overrides)
+}
+
+// buildClientsetLocked rebuilds the REST config and Clientset for a specified context of rawConfig.
+// Caller must hold cm.mu write lock and release it with unlock.
+func (cm *ClientManager) buildClientsetLocked(rawConfig clientcmdapi.Config, contextName string) error {
+	clientConfig := clientcmd.NewNonInteractiveClientConfig(rawConfig, contextName, &clientcmd.ConfigOverrides{}, cm.loadingRules)
 
 	restConfig, err := clientConfig.ClientConfig()
 	if err != nil {
@@ -113,7 +119,8 @@ func (cm *ClientManager) buildClientsetLocked(contextName string) error {
 	}
 
 	// Retire the previous context's exec authenticator and reset per-context auth state. This comes
-	// after the new clients exist, so a failed switch leaves the previous context working.
+	// after the new clients exist, so a failed switch leaves the previous context working, but before they
+	// can be used, so it can't undo a login that they started.
 	if cm.execAuth != nil {
 		cm.execAuth.Close()
 	}
@@ -182,6 +189,7 @@ func (cm *ClientManager) buildClientsetsForConfig(restConfig *rest.Config) (
 		}
 		if !tcfg.HasCertCallback() {
 			tcfg.TLS.GetCertHolder = &transport.GetCertHolder{GetCert: execAuth.GetClientCert}
+			tcfg.DialHolder = execAuth.dial()
 		}
 		rt, err = transport.New(tcfg)
 		if err != nil {
@@ -190,15 +198,22 @@ func (cm *ClientManager) buildClientsetsForConfig(restConfig *rest.Config) (
 		}
 	} else {
 		effectiveConfig = rest.CopyConfig(restConfig)
-		baseClient, err := rest.HTTPClientFor(effectiveConfig)
+		hasProvider := effectiveConfig.AuthProvider != nil
+		if hasProvider {
+			// Wrapped here instead of by client-go, which would put it around the gate
+			provider, err := rest.GetAuthProvider(effectiveConfig.Host, effectiveConfig.AuthProvider, effectiveConfig.AuthConfigPersister)
+			if err != nil {
+				return nil, nil, nil, nil, nil, fmt.Errorf("failed to instantiate auth provider: %w", err)
+			}
+			effectiveConfig.AuthProvider = nil
+			effectiveConfig.Wrap(provider.WrapTransport)
+		}
+		effectiveConfig.Wrap(authGateWrapper(cm.authGate, hasProvider))
+		var err error
+		rt, err = rest.TransportFor(effectiveConfig)
 		if err != nil {
-			return nil, nil, nil, nil, nil, fmt.Errorf("failed to build HTTP client: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("failed to build HTTP transport: %w", err)
 		}
-		baseRT := baseClient.Transport
-		if baseRT == nil {
-			baseRT = http.DefaultTransport
-		}
-		rt = newAuthGateRoundTripper(baseRT, cm.authGate, effectiveConfig.AuthProvider != nil)
 	}
 
 	httpClient := &http.Client{
@@ -300,13 +315,7 @@ var ErrContextChanged = errors.New("active context changed")
 // SwitchContext updates the active Kubernetes context, rebuilds the Clientset,
 // and resets cached clients in a thread-safe manner.
 func (cm *ClientManager) SwitchContext(contextName string) error {
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
-
-	oldContext := cm.currentContext
-	slog.Debug("Switching context", "from", oldContext, "to", contextName)
-
-	// Reload raw config to pick up any external changes to kubeconfig
+	// Reload raw config to pick up any external changes to kubeconfig. Not under mu, as it reads files
 	rawConfig, err := cm.loadingRules.Load()
 	if err != nil {
 		slog.Error("Failed to reload kubeconfig during context switch", "error", err)
@@ -316,6 +325,12 @@ func (cm *ClientManager) SwitchContext(contextName string) error {
 		slog.Error("Loaded kubeconfig is nil during context switch")
 		return fmt.Errorf("loaded kubeconfig is nil")
 	}
+
+	cm.mu.Lock()
+	defer cm.unlock()
+
+	oldContext := cm.currentContext
+	slog.Debug("Switching context", "from", oldContext, "to", contextName)
 	cm.rawConfig = *rawConfig
 
 	if _, exists := cm.rawConfig.Contexts[contextName]; !exists {
@@ -323,7 +338,7 @@ func (cm *ClientManager) SwitchContext(contextName string) error {
 		return fmt.Errorf("context %q not found in kubeconfig", contextName)
 	}
 
-	if err := cm.buildClientsetLocked(contextName); err != nil {
+	if err := cm.buildClientsetLocked(cm.rawConfig, contextName); err != nil {
 		slog.Error("Failed to build clientset for context", "context", contextName, "error", err)
 		return fmt.Errorf("failed to switch context to %q: %w", contextName, err)
 	}
@@ -331,6 +346,20 @@ func (cm *ClientManager) SwitchContext(contextName string) error {
 	cm.activeNamespace = ""
 	slog.Info("Active context successfully switched", "from", oldContext, "to", contextName)
 	return nil
+}
+
+// buildMissingClientset builds the clientsets of the active context if that failed before.
+func (cm *ClientManager) buildMissingClientset() error {
+	rawConfig, err := cm.loadingRules.Load() // not under mu, as it reads files
+	if err != nil {
+		return fmt.Errorf("failed to load kubeconfig: %w", err)
+	}
+	cm.mu.Lock()
+	defer cm.unlock()
+	if cm.clientset != nil {
+		return nil
+	}
+	return cm.buildClientsetLocked(*rawConfig, cm.currentContext)
 }
 
 // GetClientset returns the active kubernetes.Clientset in a thread-safe manner.
@@ -348,15 +377,11 @@ func (cm *ClientManager) GetClientset() (*kubernetes.Clientset, error) {
 		return nil, fmt.Errorf("no active Kubernetes context configured")
 	}
 
-	// Try rebuilding if nil
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
-	if cm.clientset != nil {
-		return cm.clientset, nil
-	}
-	if err := cm.buildClientsetLocked(ctxName); err != nil {
+	if err := cm.buildMissingClientset(); err != nil {
 		return nil, err
 	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	return cm.clientset, nil
 }
 
@@ -403,14 +428,11 @@ func (cm *ClientManager) GetStreamingClientset() (*kubernetes.Clientset, error) 
 		return nil, fmt.Errorf("no active Kubernetes context configured")
 	}
 
-	cm.mu.Lock()
-	defer cm.mu.Unlock()
-	if cm.streamingClientset != nil {
-		return cm.streamingClientset, nil
-	}
-	if err := cm.buildClientsetLocked(ctxName); err != nil {
+	if err := cm.buildMissingClientset(); err != nil {
 		return nil, err
 	}
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	return cm.streamingClientset, nil
 }
 
@@ -493,17 +515,17 @@ func (cm *ClientManager) GetActiveNamespace() string {
 
 // GetRawConfig returns a fresh copy of the raw parsed kubeconfig.
 func (cm *ClientManager) GetRawConfig() (clientcmdapi.Config, error) {
+	rawConfig, err := cm.loadingRules.Load() // not under mu, as it reads files
+
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
-
-	rawConfig, err := cm.loadingRules.Load()
 	if err != nil {
-		return cm.rawConfig, err
+		return *cm.rawConfig.DeepCopy(), err
 	}
 	if rawConfig != nil {
 		cm.rawConfig = *rawConfig
 	}
-	return cm.rawConfig, nil
+	return *cm.rawConfig.DeepCopy(), nil
 }
 
 // GetMetricsClientset returns the cached metrics.k8s.io Clientset if available.
@@ -516,14 +538,40 @@ func (cm *ClientManager) GetMetricsClientset() (*metricsv1beta1.Clientset, error
 	return cm.metricsClientset, nil
 }
 
+// authIdentityLocked returns who the kubeconfig says the user of the active context is, or "".
+func (cm *ClientManager) authIdentityLocked() string {
+	ctxObj := cm.rawConfig.Contexts[cm.currentContext]
+	if ctxObj == nil {
+		return ""
+	}
+	authInfo := cm.rawConfig.AuthInfos[ctxObj.AuthInfo]
+	if authInfo == nil {
+		return ctxObj.AuthInfo
+	}
+	if authInfo.Username != "" {
+		return authInfo.Username
+	}
+	if authInfo.Exec != nil {
+		// Search for IAM role or identity in exec args/env
+		for _, arg := range authInfo.Exec.Args {
+			if len(arg) > 8 && (arg[:4] == "arn:" || arg[:3] == "k8s") {
+				return arg
+			}
+		}
+		if len(authInfo.Exec.Args) > 0 && authInfo.Exec.Command != "" {
+			return authInfo.Exec.Command
+		}
+	}
+	return ctxObj.AuthInfo
+}
+
 // GetHealthDetails queries the Kubernetes API server for the active context,
 // measuring round-trip latency, reading server version, endpoint URL, and active auth identity.
 func (cm *ClientManager) GetHealthDetails(ctx context.Context) (endpoint string, serverVersion string, latencyMs int64, authIdentity string, err error) {
 	cm.mu.RLock()
 	clientset := cm.clientset
 	restConfig := cm.restConfig
-	currentContext := cm.currentContext
-	rawConfig := cm.rawConfig
+	authIdentity = cm.authIdentityLocked()
 	cm.mu.RUnlock()
 
 	if clientset == nil || restConfig == nil {
@@ -532,31 +580,6 @@ func (cm *ClientManager) GetHealthDetails(ctx context.Context) (endpoint string,
 
 	endpoint = restConfig.Host
 
-	// Resolve active auth identity from kubeconfig context
-	if ctxObj, ok := rawConfig.Contexts[currentContext]; ok && ctxObj != nil {
-		authInfoName := ctxObj.AuthInfo
-		if authInfo, authOk := rawConfig.AuthInfos[authInfoName]; authOk && authInfo != nil {
-			if authInfo.Username != "" {
-				authIdentity = authInfo.Username
-			} else if authInfo.Exec != nil {
-				// Search for IAM role or identity in exec args/env
-				for _, arg := range authInfo.Exec.Args {
-					if len(arg) > 8 && (arg[:4] == "arn:" || arg[:3] == "k8s") {
-						authIdentity = arg
-						break
-					}
-				}
-				if authIdentity == "" && len(authInfo.Exec.Args) > 0 {
-					authIdentity = authInfo.Exec.Command
-				}
-			}
-			if authIdentity == "" {
-				authIdentity = authInfoName
-			}
-		} else {
-			authIdentity = authInfoName
-		}
-	}
 	if authIdentity == "" {
 		authIdentity = restConfig.Username
 	}

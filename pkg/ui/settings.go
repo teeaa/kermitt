@@ -15,9 +15,12 @@ import (
 const settingsID = "settings"
 
 type settingsDialog struct {
-	m      *mainWindow
-	tab    string
-	tested bool
+	m        *mainWindow
+	tab      string
+	tested   bool
+	fonts    []fluidui.SelectOption   // nil until they are found
+	sample   []func() fluidui.Element // the example log lines
+	sampleOf string                   // the font, size and colours that the sample is or will be drawn in
 }
 
 func (m *mainWindow) openSettings() {
@@ -33,6 +36,10 @@ func (m *mainWindow) openSettings() {
 			}))
 		}),
 		m.region("settings-body", d.body).Grow(1).MinHeight(fluidui.Px(0)))
+	async(m.win, func() ([]fluidui.SelectOption, error) { return installedFonts(), nil }, func(fonts []fluidui.SelectOption, _ error) {
+		d.fonts = fonts
+		d.redraw()
+	})
 }
 
 func (d *settingsDialog) redraw() { d.m.redraw("settings-body") }
@@ -91,11 +98,9 @@ func (d *settingsDialog) appearance() []fluidui.Element {
 		colours += " (not used in light mode)"
 	}
 
-	var fonts []fluidui.SelectOption
-	for _, f := range logFonts {
-		if f.available() {
-			fonts = append(fonts, fluidui.SelectOption{Value: f.id, Label: f.name})
-		}
+	fonts := d.fonts
+	if fonts == nil {
+		fonts = []fluidui.SelectOption{prefs.logFont().option()}
 	}
 	size := prefs.logFontSize()
 	resize := func(by float64) func() {
@@ -108,17 +113,10 @@ func (d *settingsDialog) appearance() []fluidui.Element {
 	if prefs.compact() {
 		density = "compact"
 	}
-	draw := prefs.logFont().sampler(size*prefs.zoom(), m.scale())
+	d.drawSample()
 	example := stack().Padding(12).Radius(8).Background(fluidui.Solid(p.terminal)).Border(1, fluidui.Solid(p.line)).AccessibleName("Example log lines")
-	for _, l := range []struct {
-		text string
-		tone statusTone
-	}{{"INFO  Listening on :8080", toneOK}, {"WARN  Slow query: 142 ms", toneWarn}, {"ERROR Connection to redis:6379 timed out", toneBad}} {
-		ink := p.text
-		if l.tone != toneOK {
-			_, ink, _, _ = p.look(l.tone)
-		}
-		example.Children = append(example.Children, draw(l.text, ink))
+	for _, l := range d.sample {
+		example.Children = append(example.Children, l())
 	}
 
 	return []fluidui.Element{
@@ -153,6 +151,30 @@ func (d *settingsDialog) appearance() []fluidui.Element {
 			).Gap(4)),
 			example),
 	}
+}
+
+// drawSample draws the example log lines if they would look different now. The font is read and drawn beside
+// the UI thread, and the lines from before stay until then.
+func (d *settingsDialog) drawSample() {
+	p, f, size, scale := d.m.pal, d.m.prefs.logFont(), d.m.prefs.logFontSize()*d.m.prefs.zoom(), d.m.scale()
+	_, warn, _, _ := p.look(toneWarn)
+	_, bad, _, _ := p.look(toneBad)
+	of := fmt.Sprint(f.id, size, scale, p.text, warn, bad)
+	if of == d.sampleOf {
+		return
+	}
+	d.sampleOf = of
+	async(d.m.win, func() ([]func() fluidui.Element, error) {
+		draw := f.sampler(size, scale)
+		return []func() fluidui.Element{
+			draw("INFO  Listening on :8080", p.text), draw("WARN  Slow query: 142 ms", warn), draw("ERROR Connection to redis:6379 timed out", bad),
+		}, nil
+	}, func(lines []func() fluidui.Element, _ error) {
+		if of == d.sampleOf {
+			d.sample = lines
+			d.redraw()
+		}
+	})
 }
 
 // ---- Quick tools ----
@@ -262,7 +284,7 @@ func (d *settingsDialog) alerts() []fluidui.Element {
 func (d *settingsDialog) safety() []fluidui.Element {
 	m := d.m
 	return []fluidui.Element{d.section("Production", row(),
-		m.checkbox("Type the name before deleting something", m.prefs.typeToDelete(), func(on bool) { m.prefs.set(typeToDeleteKey, strconv.FormatBool(on)) }),
+		m.checkbox("Type the name before deleting something, scaling it to 0 or uploading files", m.prefs.typeToDelete(), func(on bool) { m.prefs.set(typeToDeleteKey, strconv.FormatBool(on)) }),
 		text("Kermitt guesses from a context's name whether it is production. To set it yourself, open the list of contexts and press the label beside the name.", textBody, m.pal.muted))}
 }
 

@@ -46,3 +46,37 @@ func TestLogRouterKeepsLinesThatComeBeforeTheStreamID(t *testing.T) {
 		t.Error("took an event that is not about logs")
 	}
 }
+
+func TestLogRouterIsFreeWhileAViewReadsALine(t *testing.T) {
+	var r logRouter
+	var got []string
+	h := logHandler{line: func(l ipc.LogPayload) {
+		got = append(got, l.Line)
+		r.stop("other") // would hang if the router were locked
+		if l.Line == "1" {
+			r.event([]ipc.LogPayload{{StreamID: "a", Line: "3"}}) // must wait for the second line
+		}
+	}}
+	_, _ = r.start(func() (string, error) {
+		r.event([]ipc.LogPayload{{StreamID: "a", Line: "1"}, {StreamID: "a", Line: "2"}})
+		return "a", nil
+	}, h)
+	r.event([]ipc.LogPayload{{StreamID: "a", Line: "4"}})
+	if want := []string{"1", "2", "3", "4"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestLogRouterKeepsNoMoreThanAViewShows(t *testing.T) {
+	var r logRouter
+	_, _ = r.start(func() (string, error) {
+		for range maxLogLines + 5 {
+			r.event([]ipc.LogPayload{{StreamID: "stale"}})
+		}
+		r.event(ipc.StreamEndPayload{StreamID: "stale"})
+		if kept := r.early["stale"]; len(kept) != maxLogLines || kept[len(kept)-1] != any(ipc.StreamEndPayload{StreamID: "stale"}) {
+			t.Errorf("kept %d events", len(kept))
+		}
+		return "a", nil
+	}, logHandler{})
+}

@@ -21,10 +21,17 @@ type prefs struct {
 	mu        sync.Mutex
 	listeners map[int]func(key string)
 	nextID    int
+	decoded   map[string]decodedPref
+}
+
+// decodedPref is what a preference was decoded to when it was raw.
+type decodedPref struct {
+	raw   string
+	value any
 }
 
 func newPrefs(store *settings.Store) *prefs {
-	return &prefs{store: store, listeners: map[int]func(string){}}
+	return &prefs{store: store, listeners: map[int]func(string){}, decoded: map[string]decodedPref{}}
 }
 
 func (p *prefs) get(key string) string { return p.store.Preference(key) }
@@ -33,9 +40,7 @@ func (p *prefs) set(key, value string) {
 	if p.get(key) == value {
 		return
 	}
-	if err := p.store.PatchPreferences(map[string]string{key: value}); err != nil {
-		slog.Warn("[SETTINGS] Could not save a preference", "key", key, "error", err)
-	}
+	p.store.SetPreference(key, value)
 	p.mu.Lock()
 	listeners := make([]func(string), 0, len(p.listeners))
 	for _, l := range p.listeners {
@@ -81,6 +86,23 @@ func loadJSON[T any](p *prefs, key string, fallback T) T {
 		slog.Warn("[SETTINGS] Ignoring a damaged preference", "key", key, "error", err)
 		return fallback
 	}
+	return value
+}
+
+// cached keeps what decode makes of a preference until that changes, for what is read on every frame. All
+// callers get the same value, so they must not change it.
+func cached[T any](p *prefs, key string, decode func() T) T {
+	raw := p.get(key)
+	p.mu.Lock()
+	known, ok := p.decoded[key]
+	p.mu.Unlock()
+	if ok && known.raw == raw {
+		return known.value.(T)
+	}
+	value := decode()
+	p.mu.Lock()
+	p.decoded[key] = decodedPref{raw, value}
+	p.mu.Unlock()
 	return value
 }
 

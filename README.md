@@ -48,7 +48,7 @@ You can also:
 
 ### You can tell when you are in production
 
-Kermitt reads the environment from the context name. If the guess is wrong, set it yourself with the label button in the list of contexts. In production the whole top bar turns red. Before Kermitt changes anything, it checks that the cluster on the screen is still the active one. Under **Settings > Safety** you can make it ask for the name before it deletes something in production.
+Kermitt reads the environment from the context name. If the guess is wrong, set it yourself with the label button in the list of contexts. In production the whole top bar turns red. Before Kermitt changes anything, it checks that the cluster on the screen is still the active one. Under **Settings > Safety** you can make it ask for the name before it deletes something, scales it to 0 or uploads files in production.
 
 ![Red top bar in a production context, with the list of contexts open and pinned pods in the sidebar](assets/production-context.png)
 

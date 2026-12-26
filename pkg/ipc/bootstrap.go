@@ -25,7 +25,8 @@ import (
 // WorkloadCache: In-Memory Cache for Instant Tab Switching
 // ============================================================================
 
-// WorkloadCache caches auxiliary workloads and counts in memory.
+// WorkloadCache caches auxiliary workloads and counts in memory. It keeps and returns copies of the lists, so
+// callers may change theirs.
 type WorkloadCache struct {
 	// genMu guards generation. It is held across IfCurrent stores so that a flush can never
 	// interleave with a write that belongs to the previous generation.
@@ -43,6 +44,7 @@ type WorkloadCache struct {
 	ingresses           map[string][]IngressSummary
 	namespaces          []Namespace
 	namespacesUpdatedAt time.Time
+	namespacesClearedAt time.Time
 	podMetrics          map[string]podMetricsEntry
 }
 
@@ -142,7 +144,7 @@ func (c *WorkloadCache) isFreshLocked(key string) bool {
 func (c *WorkloadCache) SetDeployments(ns string, items []DeploymentSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.deployments[ns] = items
+	c.deployments[ns] = slices.Clone(items)
 	c.workloadsUpdatedAt["deployments/"+ns] = time.Now()
 }
 
@@ -153,13 +155,13 @@ func (c *WorkloadCache) GetDeployments(ns string) ([]DeploymentSummary, bool) {
 	if !ok || !c.isFreshLocked("deployments/"+ns) {
 		return nil, false
 	}
-	return items, true
+	return slices.Clone(items), true
 }
 
 func (c *WorkloadCache) SetStatefulSets(ns string, items []StatefulSetSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.statefulSets[ns] = items
+	c.statefulSets[ns] = slices.Clone(items)
 	c.workloadsUpdatedAt["statefulSets/"+ns] = time.Now()
 }
 
@@ -170,13 +172,13 @@ func (c *WorkloadCache) GetStatefulSets(ns string) ([]StatefulSetSummary, bool) 
 	if !ok || !c.isFreshLocked("statefulSets/"+ns) {
 		return nil, false
 	}
-	return items, true
+	return slices.Clone(items), true
 }
 
 func (c *WorkloadCache) SetJobs(ns string, items []JobSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.jobs[ns] = items
+	c.jobs[ns] = slices.Clone(items)
 	c.workloadsUpdatedAt["jobs/"+ns] = time.Now()
 }
 
@@ -187,13 +189,13 @@ func (c *WorkloadCache) GetJobs(ns string) ([]JobSummary, bool) {
 	if !ok || !c.isFreshLocked("jobs/"+ns) {
 		return nil, false
 	}
-	return items, true
+	return slices.Clone(items), true
 }
 
 func (c *WorkloadCache) SetCronJobs(ns string, items []CronJobSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cronJobs[ns] = items
+	c.cronJobs[ns] = slices.Clone(items)
 	c.workloadsUpdatedAt["cronJobs/"+ns] = time.Now()
 }
 
@@ -204,13 +206,13 @@ func (c *WorkloadCache) GetCronJobs(ns string) ([]CronJobSummary, bool) {
 	if !ok || !c.isFreshLocked("cronJobs/"+ns) {
 		return nil, false
 	}
-	return items, true
+	return slices.Clone(items), true
 }
 
 func (c *WorkloadCache) SetNodes(items []NodeSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.nodes = items
+	c.nodes = slices.Clone(items)
 	c.workloadsUpdatedAt["nodes"] = time.Now()
 }
 
@@ -220,13 +222,13 @@ func (c *WorkloadCache) GetNodes() ([]NodeSummary, bool) {
 	if c.nodes == nil || !c.isFreshLocked("nodes") {
 		return nil, false
 	}
-	return c.nodes, true
+	return slices.Clone(c.nodes), true
 }
 
 func (c *WorkloadCache) SetServices(ns string, items []ServiceSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.services[ns] = items
+	c.services[ns] = slices.Clone(items)
 	c.workloadsUpdatedAt["services/"+ns] = time.Now()
 }
 
@@ -237,13 +239,13 @@ func (c *WorkloadCache) GetServices(ns string) ([]ServiceSummary, bool) {
 	if !ok || !c.isFreshLocked("services/"+ns) {
 		return nil, false
 	}
-	return items, true
+	return slices.Clone(items), true
 }
 
 func (c *WorkloadCache) SetIngresses(ns string, items []IngressSummary) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.ingresses[ns] = items
+	c.ingresses[ns] = slices.Clone(items)
 	c.workloadsUpdatedAt["ingresses/"+ns] = time.Now()
 }
 
@@ -254,7 +256,7 @@ func (c *WorkloadCache) GetIngresses(ns string) ([]IngressSummary, bool) {
 	if !ok || !c.isFreshLocked("ingresses/"+ns) {
 		return nil, false
 	}
-	return items, true
+	return slices.Clone(items), true
 }
 
 const (
@@ -279,10 +281,15 @@ func (c *WorkloadCache) GetPodMetrics(ns string) (map[string]kube.PodMetricsUsag
 	return entry.usage, ok && time.Since(entry.updatedAt) <= podMetricsCacheTTL
 }
 
-func (c *WorkloadCache) SetNamespaces(items []Namespace) {
+// SetNamespaces stores the namespaces that were requested at the given time, unless ClearNamespaces was
+// called since. That does not start a new generation, because it happens on every change of a pod.
+func (c *WorkloadCache) SetNamespaces(items []Namespace, requested time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.namespaces = items
+	if requested.Before(c.namespacesClearedAt) {
+		return
+	}
+	c.namespaces = slices.Clone(items)
 	c.namespacesUpdatedAt = time.Now()
 }
 
@@ -291,6 +298,7 @@ func (c *WorkloadCache) ClearNamespaces() {
 	defer c.mu.Unlock()
 	c.namespaces = nil
 	c.namespacesUpdatedAt = time.Time{}
+	c.namespacesClearedAt = time.Now()
 }
 
 func (c *WorkloadCache) GetNamespaces() ([]Namespace, bool) {
@@ -302,7 +310,7 @@ func (c *WorkloadCache) GetNamespaces() ([]Namespace, bool) {
 	if !c.namespacesUpdatedAt.IsZero() && time.Since(c.namespacesUpdatedAt) > namespaceCacheTTL {
 		return nil, false
 	}
-	return c.namespaces, true
+	return slices.Clone(c.namespaces), true
 }
 
 // ============================================================================
@@ -317,9 +325,12 @@ type Bootstrapper struct {
 	cache         *WorkloadCache
 	settingsStore *settings.Store
 	bgStarted     sync.Once
+	warmUp        sync.WaitGroup
+	cancelWarmUp  context.CancelFunc
 }
 
 // SetSettingsStore attaches a persistent settings store to restore last context and namespace.
+// Like GetInitialState and StopWarmUp, it is not safe for concurrent use: KubeBridge calls them one at a time.
 func (b *Bootstrapper) SetSettingsStore(store *settings.Store) {
 	b.settingsStore = store
 }
@@ -360,6 +371,9 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 	rawConfig, err := b.cm.GetRawConfig()
 	if err != nil {
 		slog.Warn("GetInitialState: failed to read raw kubeconfig", "error", err)
+		if len(rawConfig.Contexts) == 0 { // otherwise it is as it was before it could not be read
+			return nil, fmt.Errorf("failed to read kubeconfig: %w", err)
+		}
 	}
 
 	currentContext := rawConfig.CurrentContext
@@ -424,8 +438,8 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 			slog.Warn("GetInitialState: failed to list pods on critical path", "namespace", currentNamespace, "error", err)
 		} else if podList != nil {
 			pods = make([]PodSummary, 0, len(podList.Items))
-			for _, p := range podList.Items {
-				pods = append(pods, MapPodToSummary(p))
+			for i := range podList.Items {
+				pods = append(pods, MapPodToSummary(&podList.Items[i]))
 			}
 			sortPods(pods)
 		}
@@ -444,26 +458,35 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 	)
 
 	// 4. Trigger Phase 2: Kick off background warm-up goroutines
-	b.TriggerPhase2(currentContext, currentNamespace, clientset)
+	b.TriggerPhase2(ctx, currentContext, currentNamespace, clientset)
 
 	return state, nil
 }
 
-// TriggerPhase2 spawns background warm-up routines once.
-func (b *Bootstrapper) TriggerPhase2(activeContext, activeNamespace string, clientset *kubernetes.Clientset) {
+// TriggerPhase2 spawns background warm-up routines once. They end with ctx or StopWarmUp.
+func (b *Bootstrapper) TriggerPhase2(ctx context.Context, activeContext, activeNamespace string, clientset *kubernetes.Clientset) {
 	b.bgStarted.Do(func() {
-		go b.runBackgroundWarmUp(activeContext, activeNamespace, clientset)
+		ctx, b.cancelWarmUp = context.WithCancel(ctx)
+		b.warmUp.Go(func() { b.runBackgroundWarmUp(ctx, activeContext, activeNamespace, clientset) })
 	})
 }
 
+// StopWarmUp ends the background warm-up, if it is still running. When it returns, the warm-up emits no more
+// events and does not start the informers any more.
+func (b *Bootstrapper) StopWarmUp() {
+	if b.cancelWarmUp != nil {
+		b.cancelWarmUp()
+	}
+	b.warmUp.Wait()
+}
+
 // runBackgroundWarmUp dispatches non-blocking worker goroutines.
-func (b *Bootstrapper) runBackgroundWarmUp(activeContext, activeNamespace string, clientset *kubernetes.Clientset) {
+func (b *Bootstrapper) runBackgroundWarmUp(ctx context.Context, activeContext, activeNamespace string, clientset *kubernetes.Clientset) {
 	bgStart := time.Now()
 	slog.Info("[BOOTSTRAP] Phase 2 Background Warm-Up started")
-	bgCtx := context.Background()
 
-	// 1. Contexts Loader (go b.loadAllContexts())
-	go b.loadAllContexts(activeContext)
+	// 1. Contexts Loader
+	b.warmUp.Go(func() { b.loadAllContexts(ctx, activeContext) })
 
 	// If no clientset available, we cannot query cluster resources
 	if clientset == nil {
@@ -471,11 +494,15 @@ func (b *Bootstrapper) runBackgroundWarmUp(activeContext, activeNamespace string
 		return
 	}
 
-	// 2. Namespaces Loader (go b.loadAllNamespaces(clientset))
-	go b.loadAllNamespaces(bgCtx, clientset, activeNamespace)
+	// 2. Namespaces Loader
+	b.warmUp.Go(func() { b.loadAllNamespaces(ctx, clientset, activeNamespace) })
 
 	// 3. Auxiliary Workloads & Counts Loader
-	b.loadAuxiliaryWorkloads(bgCtx, clientset, activeNamespace)
+	b.loadAuxiliaryWorkloads(ctx, clientset, activeNamespace)
+	if ctx.Err() != nil {
+		slog.Info("[BOOTSTRAP] Phase 2 Background Warm-Up stopped")
+		return
+	}
 
 	// 4. Informer Bootstrapping: Start SharedInformerFactory watchers ONLY after
 	// the initial background list calls complete, preventing initial event bursts from overwhelming IPC channels.
@@ -487,8 +514,8 @@ func (b *Bootstrapper) runBackgroundWarmUp(activeContext, activeNamespace string
 	slog.Info("[BOOTSTRAP] Phase 2 Background Warm-Up complete", "duration", time.Since(bgStart).String())
 }
 
-// loadAllContexts parses all contexts from kubeconfig, classifies environment types, and emits k8s:contexts:ready.
-func (b *Bootstrapper) loadAllContexts(activeContext string) {
+// loadAllContexts parses all contexts from kubeconfig and emits k8s:contexts:ready.
+func (b *Bootstrapper) loadAllContexts(ctx context.Context, activeContext string) {
 	slog.Info("loadAllContexts called", "activeContext", activeContext)
 	rawConfig, err := b.cm.GetRawConfig()
 	if err != nil {
@@ -522,6 +549,10 @@ func (b *Bootstrapper) loadAllContexts(activeContext string) {
 		return contexts[i].Name < contexts[j].Name
 	})
 
+	if ctx.Err() != nil {
+		slog.Info("loadAllContexts discarded: context changed while loading")
+		return
+	}
 	if b.emitter != nil {
 		b.emitter(EventContextsReady, contexts)
 	}
@@ -536,13 +567,17 @@ func (b *Bootstrapper) loadAllContexts(activeContext string) {
 // loadAllNamespaces queries cluster namespaces, caches them, and emits k8s:namespaces:ready.
 func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Interface, activeNamespace string) {
 	slog.Info("loadAllNamespaces called", "activeNamespace", activeNamespace)
-	cacheGen := b.cache.Generation()
+	cacheGen, requested := b.cache.Generation(), time.Now()
 	nsCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	var namespaceNames []string
 	var namespaceObjs []Namespace
 	nsList, err := cs.CoreV1().Namespaces().List(nsCtx, metav1.ListOptions{})
+	if ctx.Err() != nil {
+		slog.Info("loadAllNamespaces discarded: context changed while loading")
+		return
+	}
 	if err != nil {
 		slog.Warn("loadAllNamespaces: listing cluster namespaces not available or failed; falling back to active namespace", "error", err)
 		fallbackNs := activeNamespace
@@ -576,7 +611,7 @@ func (b *Bootstrapper) loadAllNamespaces(ctx context.Context, cs kubernetes.Inte
 		sort.Slice(namespaceObjs, func(i, j int) bool {
 			return namespaceObjs[i].Name < namespaceObjs[j].Name
 		})
-		if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetNamespaces(namespaceObjs) }) {
+		if !b.cache.IfCurrent(cacheGen, func() { b.cache.SetNamespaces(namespaceObjs, requested) }) {
 			slog.Info("loadAllNamespaces discarded: context changed while loading")
 			return
 		}
@@ -595,21 +630,19 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 	workloadCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	k8sNs := activeNamespace
-	if k8sNs == "all" || k8sNs == "*" {
-		k8sNs = metav1.NamespaceAll
-	}
+	k8sNs := toK8sNamespace(activeNamespace)
 
-	var (
-		deployments  []DeploymentSummary
-		statefulSets []StatefulSetSummary
-		jobs         []JobSummary
-		cronJobs     []CronJobSummary
-		nodes        []NodeSummary
-		services     []ServiceSummary
-		ingresses    []IngressSummary
-		mu           sync.Mutex
-	)
+	// For the badges of the sidebar. What can't be listed stays unknown
+	counts := map[string]int{
+		"deployments":  CountUnknown,
+		"statefulsets": CountUnknown,
+		"jobs":         CountUnknown,
+		"cronjobs":     CountUnknown,
+		"nodes":        CountUnknown,
+		"services":     CountUnknown,
+		"ingresses":    CountUnknown,
+	}
+	var mu sync.Mutex // guards counts
 
 	g, gCtx := errgroup.WithContext(workloadCtx)
 
@@ -622,13 +655,13 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		}
 		if list != nil {
 			summaries := make([]DeploymentSummary, 0, len(list.Items))
-			for _, d := range list.Items {
-				summaries = append(summaries, MapDeploymentToSummary(d))
+			for i := range list.Items {
+				summaries = append(summaries, MapDeploymentToSummary(&list.Items[i]))
 			}
 			mu.Lock()
-			deployments = summaries
+			counts["deployments"] = len(summaries)
 			mu.Unlock()
-			b.cache.IfCurrent(cacheGen, func() { b.cache.SetDeployments(activeNamespace, summaries) })
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetDeployments(k8sNs, summaries) })
 		}
 		return nil
 	})
@@ -642,13 +675,13 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		}
 		if list != nil {
 			summaries := make([]StatefulSetSummary, 0, len(list.Items))
-			for _, s := range list.Items {
-				summaries = append(summaries, MapStatefulSetToSummary(s))
+			for i := range list.Items {
+				summaries = append(summaries, MapStatefulSetToSummary(&list.Items[i]))
 			}
 			mu.Lock()
-			statefulSets = summaries
+			counts["statefulsets"] = len(summaries)
 			mu.Unlock()
-			b.cache.IfCurrent(cacheGen, func() { b.cache.SetStatefulSets(activeNamespace, summaries) })
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetStatefulSets(k8sNs, summaries) })
 		}
 		return nil
 	})
@@ -662,13 +695,13 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		}
 		if list != nil {
 			summaries := make([]JobSummary, 0, len(list.Items))
-			for _, j := range list.Items {
-				summaries = append(summaries, MapJobToSummary(j))
+			for i := range list.Items {
+				summaries = append(summaries, MapJobToSummary(&list.Items[i]))
 			}
 			mu.Lock()
-			jobs = summaries
+			counts["jobs"] = len(summaries)
 			mu.Unlock()
-			b.cache.IfCurrent(cacheGen, func() { b.cache.SetJobs(activeNamespace, summaries) })
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetJobs(k8sNs, summaries) })
 		}
 		return nil
 	})
@@ -682,13 +715,13 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		}
 		if list != nil {
 			summaries := make([]CronJobSummary, 0, len(list.Items))
-			for _, cj := range list.Items {
-				summaries = append(summaries, MapCronJobToSummary(cj))
+			for i := range list.Items {
+				summaries = append(summaries, MapCronJobToSummary(&list.Items[i]))
 			}
 			mu.Lock()
-			cronJobs = summaries
+			counts["cronjobs"] = len(summaries)
 			mu.Unlock()
-			b.cache.IfCurrent(cacheGen, func() { b.cache.SetCronJobs(activeNamespace, summaries) })
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetCronJobs(k8sNs, summaries) })
 		}
 		return nil
 	})
@@ -702,11 +735,11 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		}
 		if list != nil {
 			summaries := make([]NodeSummary, 0, len(list.Items))
-			for _, n := range list.Items {
-				summaries = append(summaries, MapNodeToSummary(n))
+			for i := range list.Items {
+				summaries = append(summaries, MapNodeToSummary(&list.Items[i]))
 			}
 			mu.Lock()
-			nodes = summaries
+			counts["nodes"] = len(summaries)
 			mu.Unlock()
 			b.cache.IfCurrent(cacheGen, func() { b.cache.SetNodes(summaries) })
 		}
@@ -722,13 +755,13 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		}
 		if svcList != nil {
 			summaries := make([]ServiceSummary, 0, len(svcList.Items))
-			for _, s := range svcList.Items {
-				summaries = append(summaries, MapServiceToSummary(s))
+			for i := range svcList.Items {
+				summaries = append(summaries, MapServiceToSummary(&svcList.Items[i]))
 			}
 			mu.Lock()
-			services = summaries
+			counts["services"] = len(summaries)
 			mu.Unlock()
-			b.cache.IfCurrent(cacheGen, func() { b.cache.SetServices(activeNamespace, summaries) })
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetServices(k8sNs, summaries) })
 		}
 		return nil
 	})
@@ -741,39 +774,28 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 		}
 		if ingList != nil {
 			summaries := make([]IngressSummary, 0, len(ingList.Items))
-			for _, ing := range ingList.Items {
-				summaries = append(summaries, MapIngressToSummary(ing))
+			for i := range ingList.Items {
+				summaries = append(summaries, MapIngressToSummary(&ingList.Items[i]))
 			}
 			mu.Lock()
-			ingresses = summaries
+			counts["ingresses"] = len(summaries)
 			mu.Unlock()
-			b.cache.IfCurrent(cacheGen, func() { b.cache.SetIngresses(activeNamespace, summaries) })
+			b.cache.IfCurrent(cacheGen, func() { b.cache.SetIngresses(k8sNs, summaries) })
 		}
 		return nil
 	})
 
 	_ = g.Wait()
 
-	// Calculate countsMap for dynamic sidebar badges
-	countsMap := map[string]int{
-		"deployments":  len(deployments),
-		"statefulsets": len(statefulSets),
-		"jobs":         len(jobs),
-		"cronjobs":     len(cronJobs),
-		"nodes":        len(nodes),
-		"services":     len(services),
-		"ingresses":    len(ingresses),
-	}
-
-	if b.cache.Generation() != cacheGen {
+	if ctx.Err() != nil || b.cache.Generation() != cacheGen {
 		slog.Info("loadAuxiliaryWorkloads discarded: context changed while loading", "namespace", activeNamespace)
 		return
 	}
 
 	if b.emitter != nil {
-		b.emitter(EventSidebarCountsUpdated, countsMap)
+		b.emitter(EventSidebarCountsUpdated, counts)
 	}
-	slog.Info("loadAuxiliaryWorkloads returned", "namespace", activeNamespace, "counts", countsMap)
+	slog.Info("loadAuxiliaryWorkloads returned", "namespace", activeNamespace, "counts", counts)
 }
 
 // ============================================================================
@@ -781,8 +803,8 @@ func (b *Bootstrapper) loadAuxiliaryWorkloads(ctx context.Context, cs kubernetes
 // ============================================================================
 
 // MapPodToSummary converts a raw Kubernetes Pod into our PodSummary DTO.
-func MapPodToSummary(pod corev1.Pod) PodSummary {
-	status := DeterminePodStatus(&pod)
+func MapPodToSummary(pod *corev1.Pod) PodSummary {
+	status := DeterminePodStatus(pod)
 	readyCount := 0
 	restartCount := int32(0)
 
@@ -798,7 +820,7 @@ func MapPodToSummary(pod corev1.Pod) PodSummary {
 
 	totalContainers := len(pod.Spec.Containers)
 	containers := make([]string, 0, totalContainers)
-	defaultContainer := kube.DefaultContainer(&pod)
+	defaultContainer := kube.DefaultContainer(pod)
 	for _, c := range pod.Spec.Containers {
 		if c.Name == defaultContainer {
 			containers = slices.Insert(containers, 0, c.Name) // the UI opens the first one
@@ -899,7 +921,7 @@ func DeterminePodStatus(pod *corev1.Pod) string {
 }
 
 // MapDeploymentToSummary converts an apps/v1 Deployment to DeploymentSummary.
-func MapDeploymentToSummary(d appsv1.Deployment) DeploymentSummary {
+func MapDeploymentToSummary(d *appsv1.Deployment) DeploymentSummary {
 	totalReplicas := int32(1)
 	if d.Spec.Replicas != nil {
 		totalReplicas = *d.Spec.Replicas
@@ -939,7 +961,7 @@ func MapDeploymentToSummary(d appsv1.Deployment) DeploymentSummary {
 }
 
 // MapStatefulSetToSummary converts an apps/v1 StatefulSet to StatefulSetSummary.
-func MapStatefulSetToSummary(s appsv1.StatefulSet) StatefulSetSummary {
+func MapStatefulSetToSummary(s *appsv1.StatefulSet) StatefulSetSummary {
 	totalReplicas := int32(1)
 	if s.Spec.Replicas != nil {
 		totalReplicas = *s.Spec.Replicas
@@ -970,7 +992,7 @@ func MapStatefulSetToSummary(s appsv1.StatefulSet) StatefulSetSummary {
 }
 
 // MapJobToSummary converts a batch/v1 Job to JobSummary.
-func MapJobToSummary(j batchv1.Job) JobSummary {
+func MapJobToSummary(j *batchv1.Job) JobSummary {
 	// Only the conditions say a job is over: the counters also move while it still runs or retries
 	status := "Running"
 	if j.Spec.Suspend != nil && *j.Spec.Suspend {
@@ -1024,7 +1046,7 @@ func MapJobToSummary(j batchv1.Job) JobSummary {
 }
 
 // MapCronJobToSummary converts a batch/v1 CronJob to CronJobSummary.
-func MapCronJobToSummary(cj batchv1.CronJob) CronJobSummary {
+func MapCronJobToSummary(cj *batchv1.CronJob) CronJobSummary {
 	suspend := false
 	if cj.Spec.Suspend != nil {
 		suspend = *cj.Spec.Suspend
@@ -1068,7 +1090,7 @@ func FormatCronScheduleDescription(schedule string) string {
 }
 
 // MapNodeToSummary converts a core/v1 Node to NodeSummary.
-func MapNodeToSummary(n corev1.Node) NodeSummary {
+func MapNodeToSummary(n *corev1.Node) NodeSummary {
 	status := "NotReady"
 	for _, cond := range n.Status.Conditions {
 		if cond.Type == corev1.NodeReady && cond.Status == corev1.ConditionTrue {
@@ -1118,7 +1140,7 @@ func MapNodeToSummary(n corev1.Node) NodeSummary {
 }
 
 // MapServiceToSummary converts a core/v1 Service to ServiceSummary.
-func MapServiceToSummary(s corev1.Service) ServiceSummary {
+func MapServiceToSummary(s *corev1.Service) ServiceSummary {
 	var externalIPs []string
 	for _, ing := range s.Status.LoadBalancer.Ingress {
 		if ing.IP != "" {
@@ -1172,7 +1194,7 @@ func MapServiceToSummary(s corev1.Service) ServiceSummary {
 }
 
 // MapIngressToSummary converts an Ingress to IngressSummary.
-func MapIngressToSummary(ing networkingv1.Ingress) IngressSummary {
+func MapIngressToSummary(ing *networkingv1.Ingress) IngressSummary {
 	var hosts []string
 	for _, r := range ing.Spec.Rules {
 		if r.Host != "" {

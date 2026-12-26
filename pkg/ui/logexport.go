@@ -35,7 +35,7 @@ type exportRecord struct {
 	Parsed    json.RawMessage `json:"parsed,omitempty"`
 }
 
-// formatLogs writes lines as "json" records or, for any other format, as text.
+// formatLogs writes lines as "json" records or, for any other format, as text with the columns of the screen.
 func formatLogs(lines []*logLine, format string, prefixes, timestamps bool) (string, error) {
 	if format == "json" {
 		records := make([]exportRecord, len(lines))
@@ -45,9 +45,7 @@ func formatLogs(lines []*logLine, format string, prefixes, timestamps bool) (str
 				records[i].Timestamp = &l.timestamp
 			}
 			if l.hasJSON {
-				if payload, ok := extractJSONPayload(l.text); ok {
-					records[i].Parsed = json.RawMessage(payload.json)
-				}
+				records[i].Parsed = json.RawMessage(l.payload.json)
 			}
 		}
 		var out strings.Builder
@@ -59,11 +57,11 @@ func formatLogs(lines []*logLine, format string, prefixes, timestamps bool) (str
 	}
 	var out strings.Builder
 	for _, l := range lines {
-		if timestamps && l.timestamp != "" {
-			out.WriteString(l.timestamp + " ")
-		}
 		if prefixes && l.pod != "" {
 			out.WriteString(l.prefix() + " ")
+		}
+		if timestamps && l.timestamp != "" {
+			out.WriteString(l.timestamp + " ")
 		}
 		out.WriteString(l.text + "\n")
 	}
@@ -76,6 +74,14 @@ func (l *logLine) prefix() string {
 		return "[" + l.pod + "]"
 	}
 	return "[" + l.pod + "/" + l.container + "]"
+}
+
+// prefixLen is the length of prefix, which is needed for every line and not only for those in view.
+func (l *logLine) prefixLen() int {
+	if l.container == "" {
+		return len(l.pod) + 2
+	}
+	return len(l.pod) + len(l.container) + 3
 }
 
 var unsafeFileCharsRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
@@ -105,7 +111,7 @@ var (
 )
 
 // parseJumpTime reads what was typed in the "go to time" field: an offset from the newest line (-5m), a
-// time of day in UTC or local time, whichever is nearer to the log on screen, or a full date and time.
+// time of day in UTC or local time, whichever is nearer to the log on screen, or a date with or without a time.
 func parseJumpTime(input string, lines []*logLine, now time.Time) (time.Time, bool) {
 	input = strings.TrimSpace(input)
 	oldest, newest := now, now
@@ -152,13 +158,12 @@ func parseJumpTime(input string, lines []*logLine, now time.Time) (time.Time, bo
 			return t, true
 		}
 	}
-	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02T15:04", "2006-01-02 15:04"} {
+	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02T15:04", "2006-01-02 15:04", time.DateOnly} {
 		if t, err := time.ParseInLocation(layout, input, time.Local); err == nil {
 			return t, true
 		}
 	}
-	t, err := time.Parse(time.DateOnly, input)
-	return t, err == nil
+	return time.Time{}, false
 }
 
 // nearestRow is the first line at or after target, or else the one closest to it; -1 if no line has a time.

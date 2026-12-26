@@ -137,6 +137,14 @@ func (d *filterDialog) problem(id string, pattern *fluidui.Property[string], isR
 	})
 }
 
+// regexNote marks a rule as a regular expression. One saved by an older version may be invalid.
+func (d *filterDialog) regexNote(pattern string) fluidui.Element {
+	if problem := regexProblem(pattern); problem != "" {
+		return text("invalid regex, used as plain text", textBody, d.w.pal.rose).WithTooltip(problem).NoShrink()
+	}
+	return text("regex", textBody, d.w.pal.muted).NoShrink()
+}
+
 // list is the rules in use, or what to do when there are none.
 func (d *filterDialog) list(title, empty string, clear func(), rows []fluidui.Element) fluidui.Element {
 	heading := []fluidui.Element{text(title, textBody, d.w.pal.text).Weight(600), spacer()}
@@ -176,6 +184,15 @@ func (d *filterDialog) addFilters(rules ...filterRule) {
 	})
 }
 
+// changeFilter edits a filter, unless it is gone by now.
+func (d *filterDialog) changeFilter(id string, edit func(*filterRule)) {
+	d.change(func(r *logRules) {
+		if i := slices.IndexFunc(r.filters, func(f filterRule) bool { return f.ID == id }); i >= 0 {
+			edit(&r.filters[i])
+		}
+	})
+}
+
 func (d *filterDialog) filters() []fluidui.Element {
 	w := d.w
 	submit := func() {
@@ -204,11 +221,11 @@ func (d *filterDialog) filters() []fluidui.Element {
 		common = append(common, d.quick(filterTypeLabel(f.Type)+" "+f.Pattern, "", func() { d.addFilters(f) }))
 	}
 	var rows []fluidui.Element
-	for i, rule := range d.p.rules.filters {
+	for _, rule := range d.p.rules.filters {
 		if rule.ID == d.editing {
-			rows = append(rows, d.editFilter(i))
+			rows = append(rows, d.editFilter(rule.ID))
 		} else {
-			rows = append(rows, d.filterRow(i, rule))
+			rows = append(rows, d.filterRow(rule))
 		}
 	}
 	return []fluidui.Element{
@@ -228,17 +245,17 @@ func (d *filterDialog) filters() []fluidui.Element {
 	}
 }
 
-func (d *filterDialog) filterRow(i int, rule filterRule) fluidui.Element {
+func (d *filterDialog) filterRow(rule filterRule) fluidui.Element {
 	w := d.w
 	parts := []fluidui.Element{
 		d.toggle(filterTypeLabel(rule.Type)+" "+rule.Pattern, rule.Active, func() {
-			d.change(func(r *logRules) { r.filters[i].Active = !rule.Active })
+			d.changeFilter(rule.ID, func(f *filterRule) { f.Active = !rule.Active })
 		}),
 		text(filterTypeLabel(rule.Type), textBody, w.pal.muted).Width(fluidui.Px(70)).NoShrink(),
 		clipped(rule.Pattern, textBody, w.pal.text).WithFontFamily(fluidui.MonospaceFont),
 	}
 	if rule.IsRegex {
-		parts = append(parts, text("regex", textBody, w.pal.muted).NoShrink())
+		parts = append(parts, d.regexNote(rule.Pattern))
 	}
 	return row(append(parts, spacer(),
 		iconButton("Edit filter "+rule.Pattern, lucide.Pencil, smallH, func() {
@@ -248,11 +265,13 @@ func (d *filterDialog) filterRow(i int, rule filterRule) fluidui.Element {
 			w.post(func() { _ = w.ui.Focus("filter-edit") })
 		}),
 		iconButton("Delete filter "+rule.Pattern, lucide.Trash, smallH, func() {
-			d.change(func(r *logRules) { r.filters = slices.Delete(r.filters, i, i+1) })
+			d.change(func(r *logRules) {
+				r.filters = slices.DeleteFunc(r.filters, func(f filterRule) bool { return f.ID == rule.ID })
+			})
 		}))...).Gap(10).Padding(3, 0)
 }
 
-func (d *filterDialog) editFilter(i int) fluidui.Element {
+func (d *filterDialog) editFilter(id string) fluidui.Element {
 	w := d.w
 	save := func() {
 		pattern := strings.TrimSpace(d.editText.Get())
@@ -260,9 +279,7 @@ func (d *filterDialog) editFilter(i int) fluidui.Element {
 			return
 		}
 		d.editing = ""
-		d.change(func(r *logRules) {
-			r.filters[i].Type, r.filters[i].Pattern, r.filters[i].IsRegex = d.editKind, pattern, d.editIsRegex
-		})
+		d.changeFilter(id, func(f *filterRule) { f.Type, f.Pattern, f.IsRegex = d.editKind, pattern, d.editIsRegex })
 	}
 	field := fluidui.NewInput(fluidui.InputProps{
 		OnChange: func(s string) { d.editText.Set(s); w.redraw("filter-edit-problem") },
@@ -292,6 +309,15 @@ func (d *filterDialog) addHighlight(rule highlightRule) {
 	d.change(func(r *logRules) {
 		rule.ID, rule.Active = newID("hl"), true
 		r.highlights = append(r.highlights, rule)
+	})
+}
+
+// changeHighlight edits a highlight, unless it is gone by now.
+func (d *filterDialog) changeHighlight(id string, edit func(*highlightRule)) {
+	d.change(func(r *logRules) {
+		if i := slices.IndexFunc(r.highlights, func(h highlightRule) bool { return h.ID == id }); i >= 0 {
+			edit(&r.highlights[i])
+		}
 	})
 }
 
@@ -333,8 +359,8 @@ func (d *filterDialog) highlights() []fluidui.Element {
 		common = append(common, d.quick(h.Name, "", func() { d.addHighlight(h) }))
 	}
 	var rows []fluidui.Element
-	for i, rule := range d.p.rules.highlights {
-		rows = append(rows, d.highlightRow(i, rule))
+	for _, rule := range d.p.rules.highlights {
+		rows = append(rows, d.highlightRow(rule))
 	}
 	return []fluidui.Element{
 		stack(
@@ -356,11 +382,11 @@ func (d *filterDialog) highlights() []fluidui.Element {
 	}
 }
 
-func (d *filterDialog) highlightRow(i int, rule highlightRule) fluidui.Element {
+func (d *filterDialog) highlightRow(rule highlightRule) fluidui.Element {
 	w, name := d.w, cmp.Or(rule.Name, rule.Pattern)
 	parts := []fluidui.Element{
 		d.toggle("Highlight "+name, rule.Active, func() {
-			d.change(func(r *logRules) { r.highlights[i].Active = !rule.Active })
+			d.changeHighlight(rule.ID, func(h *highlightRule) { h.Active = !rule.Active })
 		}),
 		row(row().Width(fluidui.Px(12)).Height(fluidui.Px(12)).Radius(6).Background(fluidui.Solid(rgb(highlightInks[rule.Color])))).
 			Padding(4).Radius(4).Background(fluidui.Solid(w.pal.terminal)).NoShrink(),
@@ -370,14 +396,16 @@ func (d *filterDialog) highlightRow(i int, rule highlightRule) fluidui.Element {
 	}
 	parts = append(parts, clipped(rule.Pattern, textBody, w.pal.muted).WithFontFamily(fluidui.MonospaceFont))
 	if rule.IsRegex {
-		parts = append(parts, text("regex", textBody, w.pal.muted).NoShrink())
+		parts = append(parts, d.regexNote(rule.Pattern))
 	}
 	return row(append(parts, spacer(),
 		fluidui.NewSelect(fluidui.SelectProps{Value: rule.Color, Options: colorOptions(), OnChange: func(c string) {
-			w.post(func() { d.change(func(r *logRules) { r.highlights[i].Color = c }) })
+			w.post(func() { d.changeHighlight(rule.ID, func(h *highlightRule) { h.Color = c }) })
 		}}).AccessibleName("Colour of "+name).Width(fluidui.Px(104)).Height(fluidui.Px(smallH)).NoShrink(),
 		iconButton("Delete highlight "+name, lucide.Trash, smallH, func() {
-			d.change(func(r *logRules) { r.highlights = slices.Delete(r.highlights, i, i+1) })
+			d.change(func(r *logRules) {
+				r.highlights = slices.DeleteFunc(r.highlights, func(h highlightRule) bool { return h.ID == rule.ID })
+			})
 		}))...).Gap(10).Padding(3, 0)
 }
 

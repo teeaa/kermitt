@@ -105,7 +105,7 @@ func (p *prefs) togglePin(context, namespace, podName string) {
 	}
 	pattern := podPattern(podName)
 	p.savePin(pin{
-		Label: pinLabel(pattern), Emoji: "📦", Color: pinColors[rand.IntN(6)].id,
+		Label: pinLabel(pattern), Emoji: "📦", Color: pinColors[rand.IntN(len(pinColors))].id,
 		Context: context, Namespace: namespace, PodPattern: pattern,
 	})
 }

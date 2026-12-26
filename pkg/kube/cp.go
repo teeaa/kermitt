@@ -3,6 +3,7 @@ package kube
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -253,83 +254,78 @@ func makeTarFromLocalPath(localPath string, targetName string, w io.Writer) (int
 	return totalBytes, filesCount, skippedLinks, nil
 }
 
-// sanitizeTarEntryPath prevents zip-slip / tar path traversal outside destDir.
-func sanitizeTarEntryPath(destDir, entryName string) (string, error) {
-	cleaned := path.Clean("/" + strings.ReplaceAll(entryName, "\\", "/"))
-	cleaned = strings.TrimPrefix(cleaned, "/")
-	if cleaned == "" || cleaned == "." {
-		return destDir, nil
-	}
-	target := filepath.Join(destDir, filepath.FromSlash(cleaned))
-	absDest, err := filepath.Abs(destDir)
-	if err != nil {
-		return "", err
-	}
-	absTarget, err := filepath.Abs(target)
-	if err != nil {
-		return "", err
-	}
-	if absTarget != absDest && !strings.HasPrefix(absTarget, absDest+string(filepath.Separator)) {
-		return "", fmt.Errorf("unsafe tar archive path %q escapes destination", entryName)
-	}
-	return target, nil
+// tarEntryName is the local name of an archive entry, relative to the folder it is extracted into.
+func tarEntryName(name string) string {
+	cleaned := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(name, "\\", "/")), "/")
+	return cmp.Or(filepath.FromSlash(cleaned), ".")
 }
 
-// writeLocalFile writes to a temporary file next to target and renames it into place on success,
+// writeLocalFile writes to a temporary file next to name and renames it into place on success,
 // so a failed transfer never damages a file that already exists there. It returns the file size.
-func writeLocalFile(target string, mode os.FileMode, write func(io.Writer) error) (int64, error) {
-	if resolved, err := filepath.EvalSymlinks(target); err == nil {
-		target = resolved
-	}
-	tmp := filepath.Join(filepath.Dir(target), fmt.Sprintf(".kermitt-%d.tmp", time.Now().UnixNano()))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+// A link called name is replaced, not followed.
+func writeLocalFile(root *os.Root, name string, mode os.FileMode, r io.Reader) (int64, error) {
+	tmp := filepath.Join(filepath.Dir(name), fmt.Sprintf(".kermitt-%d.tmp", time.Now().UnixNano()))
+	f, err := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = os.Remove(tmp) }() // no-op once renamed
+	defer func() { _ = root.Remove(tmp) }() // no-op once renamed
 
-	writeErr := write(f)
+	_, writeErr := io.Copy(f, r)
 	info, statErr := f.Stat()
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, statErr, closeErr); err != nil {
 		return 0, err
 	}
-	if existing, err := os.Stat(target); err == nil {
-		if err := os.Chmod(tmp, existing.Mode().Perm()); err != nil {
+	if existing, err := root.Lstat(name); err == nil && existing.Mode().IsRegular() {
+		if err := root.Chmod(tmp, existing.Mode().Perm()); err != nil {
 			return 0, err
 		}
 	}
-	return info.Size(), os.Rename(tmp, target)
+	return info.Size(), root.Rename(tmp, name)
+}
+
+// saveFile writes r to the file that the user chose. If that is a link, the file behind it is written.
+func saveFile(localPath string, mode os.FileMode, r io.Reader) (int64, error) {
+	if resolved, err := filepath.EvalSymlinks(localPath); err == nil {
+		localPath = resolved
+	}
+	dir := filepath.Dir(localPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	return writeLocalFile(root, filepath.Base(localPath), mode, r)
 }
 
 // extractTarToLocalPath extracts a tar stream from r to localPath.
 // If the tar contains a single regular file and localPath does not exist as a directory,
-// it writes directly to localPath. Otherwise it extracts into localPath as a directory.
-func extractTarToLocalPath(r io.Reader, localPath string) (int64, int, error) {
+// it writes directly to localPath. Otherwise it extracts into localPath as a directory, and never outside
+// it: a link there that leads out is an error.
+// It returns the bytes and files written, and whether the archive has a folder.
+func extractTarToLocalPath(r io.Reader, localPath string) (totalBytes int64, filesCount int, hasFolder bool, err error) {
 	tr := tar.NewReader(r)
-	writeEntry := func(w io.Writer) error {
-		_, err := io.Copy(w, tr)
-		return err
-	}
-
 	destStat, destErr := os.Stat(localPath)
 	destIsExistingDir := destErr == nil && destStat.IsDir()
 
-	var totalBytes int64
-	var filesCount int
-	var firstEntryHandled bool
+	var root *os.Root // localPath as a directory
+	defer func() {
+		if root != nil {
+			_ = root.Close()
+		}
+	}()
 
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			break
+			return totalBytes, filesCount, hasFolder, nil
 		}
 		if err != nil {
-			return totalBytes, filesCount, fmt.Errorf("failed reading tar stream: %w", err)
-		}
-
-		if hdr.Typeflag == tar.TypeXHeader || hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeGNULongName || hdr.Typeflag == tar.TypeGNULongLink {
-			continue
+			return totalBytes, filesCount, hasFolder, fmt.Errorf("failed reading tar stream: %w", err)
 		}
 		// Links and special files are skipped before anything is created on disk for them
 		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeDir {
@@ -337,53 +333,46 @@ func extractTarToLocalPath(r io.Reader, localPath string) (int64, int, error) {
 		}
 
 		// Fast path: single file downloaded to explicit destination file path
-		if !firstEntryHandled && !destIsExistingDir && hdr.Typeflag == tar.TypeReg {
-			firstEntryHandled = true
-			if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-				return totalBytes, filesCount, err
-			}
-			n, err := writeLocalFile(localPath, os.FileMode(hdr.Mode)&0o777|0o600, writeEntry)
+		if root == nil && filesCount == 0 && !destIsExistingDir && hdr.Typeflag == tar.TypeReg {
+			n, err := saveFile(localPath, os.FileMode(hdr.Mode)&0o777|0o600, tr)
 			if err != nil {
-				return totalBytes, filesCount, err
+				return totalBytes, filesCount, hasFolder, err
 			}
 			totalBytes += n
 			filesCount++
 			continue
 		}
 
-		firstEntryHandled = true
-		if err := os.MkdirAll(localPath, 0o755); err != nil {
-			return totalBytes, filesCount, err
+		if root == nil {
+			if err := os.MkdirAll(localPath, 0o755); err != nil {
+				return totalBytes, filesCount, hasFolder, err
+			}
+			if root, err = os.OpenRoot(localPath); err != nil {
+				return totalBytes, filesCount, hasFolder, err
+			}
 		}
-
-		targetPath, err := sanitizeTarEntryPath(localPath, hdr.Name)
+		name := tarEntryName(hdr.Name)
+		if hdr.Typeflag == tar.TypeDir {
+			hasFolder = true
+			if err := root.MkdirAll(name, 0o755); err != nil {
+				return totalBytes, filesCount, hasFolder, err
+			}
+			continue
+		}
+		if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			return totalBytes, filesCount, hasFolder, err
+		}
+		mode := os.FileMode(hdr.Mode) & 0o777
+		if mode == 0 {
+			mode = 0o644
+		}
+		n, err := writeLocalFile(root, name, mode, tr)
 		if err != nil {
-			return totalBytes, filesCount, err
+			return totalBytes, filesCount, hasFolder, err
 		}
-
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, 0o755); err != nil {
-				return totalBytes, filesCount, err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-				return totalBytes, filesCount, err
-			}
-			mode := os.FileMode(hdr.Mode) & 0o777
-			if mode == 0 {
-				mode = 0o644
-			}
-			n, err := writeLocalFile(targetPath, mode, writeEntry)
-			if err != nil {
-				return totalBytes, filesCount, err
-			}
-			totalBytes += n
-			filesCount++
-		}
+		totalBytes += n
+		filesCount++
 	}
-
-	return totalBytes, filesCount, nil
 }
 
 // CopyToPod uploads a local file or directory into a running pod container via SPDY exec + tar.
@@ -513,7 +502,7 @@ func CopyToPod(
 	if execErr != nil {
 		detail := strings.TrimSpace(stderrBuf.String())
 		if detail != "" {
-			return nil, fmt.Errorf("copy to pod failed: %s", detail)
+			return nil, fmt.Errorf("copy to pod failed: %s (%w)", detail, execErr)
 		}
 		return nil, fmt.Errorf("copy to pod failed: %w", execErr)
 	}
@@ -564,90 +553,68 @@ func CopyFromPod(
 
 	var totalBytes int64
 	var filesCount int
+	var hasFolder bool
 	var stderrBuf bytes.Buffer
-	download := func(tarFlags string) (execErr, extractErr error) {
+	// download runs a command in the container and passes its output to save. The output ends with an error
+	// if the command fails.
+	download := func(save func(io.Reader) error, cmd ...string) (execErr, saveErr error) {
+		execCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		pr, pw := io.Pipe()
-		extractDone := make(chan struct{})
+		saved := make(chan struct{})
 		go func() {
-			defer close(extractDone)
-			totalBytes, filesCount, extractErr = extractTarToLocalPath(pr, opts.LocalPath)
+			defer close(saved)
+			if saveErr = save(pr); saveErr != nil {
+				cancel() // or else the rest would still be downloaded
+				_ = pr.CloseWithError(saveErr)
+				return
+			}
 			// Drain any trailing bytes so SPDY writer never blocks
 			_, _ = io.Copy(io.Discard, pr)
 		}()
 
 		stderrBuf.Reset()
-		execErr = runExecCommand(
-			ctx,
-			clientset,
-			restConfig,
-			opts.Namespace,
-			opts.PodName,
-			containerName,
-			[]string{"tar", tarFlags, "-", "-C", remoteDir, remoteBase},
-			nil,
-			pw,
-			&stderrBuf,
-		)
-		_ = pw.Close()
-		<-extractDone
-		return execErr, extractErr
+		execErr = runExecCommand(execCtx, clientset, restConfig, opts.Namespace, opts.PodName, containerName, cmd, nil, pw, &stderrBuf)
+		_ = pw.CloseWithError(execErr)
+		<-saved
+		if saveErr != nil && !errors.Is(saveErr, execErr) && ctx.Err() == nil {
+			execErr = nil // saving failed by itself, which stopped the command
+		}
+		return execErr, saveErr
+	}
+	extract := func(r io.Reader) (err error) {
+		totalBytes, filesCount, hasFolder, err = extractTarToLocalPath(r, opts.LocalPath)
+		return err
 	}
 
-	execErr, extractErr := download("cf")
-	if execErr == nil && extractErr == nil && filesCount == 0 {
+	execErr, saveErr := download(extract, "tar", "cf", "-", "-C", remoteDir, remoteBase)
+	if execErr == nil && saveErr == nil && filesCount == 0 {
 		// The path is probably a symlink, as every mounted ConfigMap or Secret file is. Links are not
 		// followed up front: a dangling one fails a whole directory, and a loop inflates it endlessly.
-		execErr, extractErr = download("chf")
+		execErr, saveErr = download(extract, "tar", "chf", "-", "-C", remoteDir, remoteBase)
 	}
 
 	// Fallback to `cat <remotePath>` if container lacks `tar`
 	if execErr != nil && isTarNotFound(execErr, stderrBuf.String()) {
 		slog.Info("[CP] Container missing tar binary; falling back to cat download", "pod", opts.PodName, "container", containerName)
-		if err := os.MkdirAll(filepath.Dir(opts.LocalPath), 0o755); err != nil {
-			return nil, err
-		}
-		var fbStderr bytes.Buffer
-		size, err := writeLocalFile(opts.LocalPath, 0o644, func(w io.Writer) error {
-			return runExecCommand(
-				ctx,
-				clientset,
-				restConfig,
-				opts.Namespace,
-				opts.PodName,
-				containerName,
-				[]string{"cat", cleanedRemote},
-				nil,
-				w,
-				&fbStderr,
-			)
-		})
-		if err != nil {
-			detail := strings.TrimSpace(fbStderr.String())
-			if detail != "" {
-				return nil, fmt.Errorf("download failed: %s", detail)
-			}
-			return nil, fmt.Errorf("download failed: %w", err)
-		}
-		return &CopyTransferResult{
-			LocalPath:        opts.LocalPath,
-			RemotePath:       cleanedRemote,
-			BytesTransferred: size,
-			FilesCount:       1,
-			DurationMs:       time.Since(start).Milliseconds(),
-		}, nil
+		filesCount = 1
+		execErr, saveErr = download(func(r io.Reader) (err error) {
+			totalBytes, err = saveFile(opts.LocalPath, 0o644, r)
+			return err
+		}, "cat", cleanedRemote)
 	}
 
 	if execErr != nil {
 		detail := strings.TrimSpace(stderrBuf.String())
 		if detail != "" {
-			return nil, fmt.Errorf("copy from pod failed: %s", detail)
+			return nil, fmt.Errorf("copy from pod failed: %s (%w)", detail, execErr)
 		}
 		return nil, fmt.Errorf("copy from pod failed: %w", execErr)
 	}
-	if extractErr != nil {
-		return nil, fmt.Errorf("failed extracting downloaded files: %w", extractErr)
+	if saveErr != nil {
+		return nil, fmt.Errorf("failed saving downloaded files: %w", saveErr)
 	}
-	if filesCount == 0 {
+	if filesCount == 0 && !hasFolder {
 		return nil, fmt.Errorf("no files found at %s", cleanedRemote)
 	}
 
@@ -669,6 +636,9 @@ func ListContainerFiles(
 ) ([]ContainerFileEntry, error) {
 	if clientset == nil || restConfig == nil {
 		return nil, fmt.Errorf("kubernetes client is not initialized")
+	}
+	if namespace == "" || podName == "" {
+		return nil, fmt.Errorf("namespace and podName are required")
 	}
 	if dirPath == "" {
 		dirPath = "/"
@@ -697,7 +667,7 @@ func ListContainerFiles(
 	if execErr != nil {
 		detail := strings.TrimSpace(stderrBuf.String())
 		if detail != "" {
-			return nil, fmt.Errorf("failed listing %s: %s", cleanedDir, detail)
+			return nil, fmt.Errorf("failed listing %s: %s (%w)", cleanedDir, detail, execErr)
 		}
 		return nil, fmt.Errorf("failed listing %s: %w", cleanedDir, execErr)
 	}
@@ -721,9 +691,12 @@ func isSymlink(e ContainerFileEntry) bool {
 
 // markLinkedDirs marks the links that lead to folders, given the output of `ls -1aLp`.
 func markLinkedDirs(entries []ContainerFileEntry, followed string) {
-	names := strings.Split(followed, "\n")
+	names := map[string]bool{}
+	for name := range strings.SplitSeq(followed, "\n") {
+		names[name] = true
+	}
 	for i := range entries {
-		if isSymlink(entries[i]) && slices.Contains(names, entries[i].Name+"/") {
+		if isSymlink(entries[i]) && names[entries[i].Name+"/"] {
 			entries[i].IsDir = true
 		}
 	}
@@ -750,19 +723,28 @@ func parseLsOutput(output, baseDir string) []ContainerFileEntry {
 			continue
 		}
 		fields := strings.Fields(line)
-		// Standard ls -la has at least 9 fields: perms links owner group size mon day time/year name...
-		if len(fields) < 9 {
+		// perms links owner group size, then the time and the name. The time is "Dec 16 10:00", or an ISO date
+		// where the container's TIME_STYLE asks for that.
+		if len(fields) < 8 {
 			continue
 		}
 		perms := fields[0]
-		if len(perms) < 1 {
+		timeAt := 5
+		if strings.HasSuffix(fields[4], ",") { // a device has "major, minor" for a size
+			timeAt++
+		}
+		nameAt := timeAt + 3
+		if _, err := time.Parse(time.DateOnly, fields[timeAt]); err == nil && !strings.Contains(fields[timeAt+1], ".") {
+			nameAt-- // long-iso; full-iso has a fraction of a second and then a time zone
+		}
+		if len(fields) <= nameAt {
 			continue
 		}
-		size := fields[4]
-		modified := strings.Join(fields[5:8], " ")
+		size := strings.Join(fields[4:timeAt], " ")
+		modified := strings.Join(fields[timeAt:nameAt], " ")
 		// The name is the rest of the line after one space, because it can hold spaces itself
 		name := line
-		for range 8 {
+		for range nameAt {
 			_, name, _ = strings.Cut(strings.TrimLeft(name, " "), " ")
 		}
 		// Handle symlink display "foo -> /bar"

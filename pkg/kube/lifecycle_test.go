@@ -176,4 +176,7 @@ func TestGetCronJobLatestJob(t *testing.T) {
 	if _, err := GetCronJobLatestJob(context.Background(), clientset, "default", "never-ran"); !errors.Is(err, ErrNoJobPods) {
 		t.Errorf("expected ErrNoJobPods for a cronjob without runs, got %v", err)
 	}
+	if _, err := GetCronJobLatestJob(context.Background(), nil, "default", "backup"); err == nil {
+		t.Error("expected an error without a clientset")
+	}
 }

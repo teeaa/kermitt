@@ -86,6 +86,31 @@ func TestStreamReconnectsUntilTheContainerHasFinished(t *testing.T) {
 	})
 }
 
+func TestStreamEndsWhenItsContainerIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// A pod of a StatefulSet can come back under the same name with other containers
+		clientset := fake.NewClientset(&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "db-0"},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "renamed"}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		})
+		mgr := NewLogStreamManager()
+		err := mgr.StartStream(context.Background(), clientset, "s", LogStreamOptions{
+			Namespace: "ns", PodName: "db-0", ContainerName: "app", Follow: true, Timestamps: true,
+			Reconnect: func() (kubernetes.Interface, error) { return clientset, nil },
+		}, nil, nil, func(err error) { t.Error(err) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if mgr.HasStream("s") {
+			t.Error("the stream still tries to reconnect")
+			mgr.StopAll()
+		}
+	})
+}
+
 func TestContainerFinished(t *testing.T) {
 	always := corev1.ContainerRestartPolicyAlways
 	stopped := func(code int32) corev1.ContainerStatus {
@@ -96,6 +121,9 @@ func TestContainerFinished(t *testing.T) {
 	}
 	setup := &corev1.Pod{Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyAlways, InitContainers: []corev1.Container{{Name: "c"}}}}
 	sidecar := &corev1.Pod{Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, InitContainers: []corev1.Container{{Name: "c", RestartPolicy: &always}}}}
+	debug := pod(corev1.RestartPolicyAlways)
+	debug.Spec.Containers[0].Name = "app"
+	debug.Spec.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "c"}}}
 	done := pod(corev1.RestartPolicyAlways)
 	done.Status.Phase = corev1.PodSucceeded
 	for name, tt := range map[string]struct {
@@ -110,6 +138,7 @@ func TestContainerFinished(t *testing.T) {
 		"init container is done": {setup, stopped(0), true},
 		"init container failed":  {setup, stopped(1), false},
 		"sidecar":                {sidecar, stopped(0), false},
+		"debug container":        {debug, stopped(1), true},
 		"waiting":                {pod(corev1.RestartPolicyAlways), corev1.ContainerStatus{}, false},
 		"pod is done":            {done, corev1.ContainerStatus{}, true},
 	} {

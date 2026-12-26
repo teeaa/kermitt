@@ -152,8 +152,9 @@ func newDeployments(m *mainWindow) resourceView {
 			[][2]string{{"Age", d.Age}, {"Up to date", strconv.Itoa(int(d.UpToDate))}, {"Conditions", d.Conditions}}}
 	}, func(d item) menuItem {
 		return menuItem{icon: lucide.Tag, label: "Copy pod selector", do: func() {
+			context := m.context
 			async(m.win, func() (ipc.ResourceMetadata, error) {
-				return m.Bridge.GetResourceMetadata("Deployment", d.Namespace, d.Name)
+				return m.Bridge.GetResourceMetadata(context, "Deployment", d.Namespace, d.Name)
 			}, func(meta ipc.ResourceMetadata, err error) {
 				if err != nil {
 					m.toast(fmt.Sprintf("Could not read the pod selector of %q: %s", d.Name, errorText(err)))
@@ -325,7 +326,7 @@ func newCronJobs(m *mainWindow) resourceView {
 // openJobLogs shows the logs of a job's newest pod.
 func (m *mainWindow) openJobLogs(kind, name, namespace string, previous bool) {
 	context := m.context
-	async(m.win, func() (*ipc.PodSummary, error) { return m.Bridge.GetJobLatestPod(kind, namespace, name) }, func(pod *ipc.PodSummary, err error) {
+	async(m.win, func() (*ipc.PodSummary, error) { return m.Bridge.GetJobLatestPod(context, kind, namespace, name) }, func(pod *ipc.PodSummary, err error) {
 		if context != m.context {
 			return
 		}
@@ -525,12 +526,12 @@ func newSecrets(m *mainWindow) *listView[ipc.SecretSummary] {
 // pair is two lists in one view, with a switch between them.
 type pair struct {
 	m      *mainWindow
-	lists  [2]resourceView
+	both   [2]resourceView
 	active int
 }
 
 func newPair[A, B any](m *mainWindow, a *listView[A], b *listView[B], titleA, titleB string) resourceView {
-	p := &pair{m: m, lists: [2]resourceView{a, b}}
+	p := &pair{m: m, both: [2]resourceView{a, b}}
 	tabs := func() fluidui.Element {
 		nA, nB := len(a.items), len(b.items)
 		return m.segmented("Resource type", []choice{{value: "0", label: titleA, count: &nA}, {value: "1", label: titleB, count: &nB}}, strconv.Itoa(p.active), func(to string) {
@@ -553,12 +554,15 @@ func newPair[A, B any](m *mainWindow, a *listView[A], b *listView[B], titleA, ti
 	return p
 }
 
-func (p *pair) element() fluidui.Element { return p.lists[p.active].element() }
+func (p *pair) element() fluidui.Element { return p.both[p.active].element() }
+func (p *pair) lists() []any {
+	return append(p.both[p.active].lists(), p.both[1-p.active].lists()...)
+}
 func (p *pair) load() {
-	p.lists[0].load()
-	p.lists[1].load()
+	p.both[0].load()
+	p.both[1].load()
 }
 func (p *pair) refresh() {} // like nodes, they are read again only when asked for
 func (p *pair) key(key fluidui.Key, mods fluidui.Modifiers) bool {
-	return p.lists[p.active].key(key, mods)
+	return p.both[p.active].key(key, mods)
 }

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,13 +20,7 @@ func podCompleted(p ipc.PodSummary) bool {
 	return s == "completed" || s == "succeeded"
 }
 
-// healthyRe lists the statuses without a problem: a pod's status is whatever reason Kubernetes gives.
-// GetClusterOverview in bridge.go counts the failing pods of the top bar by the same list.
-var healthyRe = regexp.MustCompile(`^(Init:)?(Running|Pending|ContainerCreating|PodInitializing|Terminating)$`)
-
-func podHasIssue(p ipc.PodSummary) bool {
-	return !podCompleted(p) && !healthyRe.MatchString(string(p.Status))
-}
+func podHasIssue(p ipc.PodSummary) bool { return p.Status.Failing() }
 
 func podTone(p ipc.PodSummary) statusTone {
 	switch {
@@ -46,10 +39,13 @@ var statusSeverity = map[ipc.PodPhase]int{
 // millicores reads an amount of CPU as Kubernetes writes it. Without one it is -1, to sort first.
 func millicores(s string) float64 {
 	s = strings.TrimSpace(s)
-	for suffix, scale := range map[string]float64{"m": 1, "u": 1e-3, "n": 1e-6} {
-		if number, ok := strings.CutSuffix(s, suffix); ok {
-			return amount(number, scale)
-		}
+	switch {
+	case strings.HasSuffix(s, "m"):
+		return amount(s[:len(s)-1], 1)
+	case strings.HasSuffix(s, "u"):
+		return amount(s[:len(s)-1], 1e-3)
+	case strings.HasSuffix(s, "n"):
+		return amount(s[:len(s)-1], 1e-6)
 	}
 	return amount(s, 1000)
 }
@@ -57,15 +53,23 @@ func millicores(s string) float64 {
 // memoryBytes reads an amount of memory as Kubernetes writes it.
 func memoryBytes(s string) float64 {
 	s = strings.TrimSpace(s)
-	for suffix, scale := range map[string]float64{"Ki": 1 << 10, "Mi": 1 << 20, "Gi": 1 << 30, "Ti": 1 << 40} {
-		if number, ok := strings.CutSuffix(s, suffix); ok {
-			return amount(number, scale)
-		}
+	switch {
+	case strings.HasSuffix(s, "Ki"):
+		return amount(s[:len(s)-2], 1<<10)
+	case strings.HasSuffix(s, "Mi"):
+		return amount(s[:len(s)-2], 1<<20)
+	case strings.HasSuffix(s, "Gi"):
+		return amount(s[:len(s)-2], 1<<30)
+	case strings.HasSuffix(s, "Ti"):
+		return amount(s[:len(s)-2], 1<<40)
 	}
 	return amount(s, 1)
 }
 
 func amount(number string, scale float64) float64 {
+	if number == "" { // common, and the error of ParseFloat is slow to make
+		return -1
+	}
 	n, err := strconv.ParseFloat(number, 64)
 	if err != nil {
 		return -1
@@ -309,7 +313,8 @@ func (m *mainWindow) runTool(id string, p ipc.PodSummary) {
 // podChanged reads the pods now, and again once the replacement has had time to appear.
 func (m *mainWindow) podChanged() {
 	m.loadPods(false)
-	time.AfterFunc(1500*time.Millisecond, func() { m.post(func() { m.loadPods(false) }) })
+	stop(&m.podTimer)
+	m.after(&m.podTimer, 1500*time.Millisecond, func() { m.loadPods(false) })
 }
 
 func (v *podsView) podMenu(p ipc.PodSummary) []menuItem {
@@ -356,8 +361,9 @@ func (m *mainWindow) copyItem(glyph lucide.Icon, label, value string) menuItem {
 }
 
 func (m *mainWindow) copyImage(p ipc.PodSummary) {
+	context := m.context
 	async(m.win, func() (string, error) {
-		containers, err := m.Bridge.GetContainerDetails(p.Namespace, p.Name)
+		containers, err := m.Bridge.GetContainerDetails(context, p.Namespace, p.Name)
 		if err == nil && (len(containers) == 0 || containers[0].Image == "") {
 			err = errors.New("no container image found")
 		}

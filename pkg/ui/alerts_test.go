@@ -28,7 +28,10 @@ func TestAlertMonitor(t *testing.T) {
 		{"new pod", defaultAlerts, []pods{{api}, {api, testPod("web", "Running", 0)}}, []string{"", "Pod created"}},
 		{"ordinary change", defaultAlerts, []pods{{testPod("api", "Pending", 0)}, {api}}, []string{"", ""}},
 		{"failure after another alert", defaultAlerts, []pods{{api}, {api, testPod("b", "Running", 0)}, {testPod("api", "Error", 0), testPod("b", "Running", 0)}}, []string{"", "Pod created", "Pod failed"}},
-		{"empty list", defaultAlerts, []pods{{api}, {}, {api, testPod("b", "Running", 0)}}, []string{"", "", ""}},
+		{"scaled up from nothing", defaultAlerts, []pods{{}, {api}, {}, {testPod("api", "Error", 0)}}, []string{"", "Pod created", "", "Pod failed"}},
+		{"failure with a restart", defaultAlerts, []pods{{api}, {testPod("api", "CrashLoopBackOff", 1)}}, []string{"", "Pod failed"}},
+		{"image that can't be pulled", defaultAlerts, []pods{{testPod("api", "ContainerCreating", 0)}, {testPod("api", "ErrImagePull", 0)}, {testPod("api", "ImagePullBackOff", 0)}, {testPod("api", "ErrImagePull", 0)}}, []string{"", "Pod failed", "", ""}},
+		{"new pod that fails", defaultAlerts, []pods{{api}, {api, testPod("web", "InvalidImageName", 0)}}, []string{"", "Pod failed"}},
 		{"disabled", alertSettings{OnRestarted: true}, []pods{{api}, {testPod("api", "Running", 1)}}, []string{"", ""}},
 		{"disabled trigger", noRestarts, []pods{{api}, {testPod("api", "Running", 1)}}, []string{"", ""}},
 	} {

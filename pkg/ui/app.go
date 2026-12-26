@@ -28,6 +28,7 @@ type LogTarget struct {
 	Context  string // the cluster that the pods are in
 	Streams  []LogStream
 	Previous bool // the logs of the run before the last restart
+	Prefixes bool // shows the pod of each line
 
 	Kind, Name string // the workload whose new pods are added, if any
 }

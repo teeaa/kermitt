@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	utilexec "k8s.io/client-go/util/exec"
 	"k8s.io/streaming/pkg/httpstream"
 	"k8s.io/streaming/pkg/httpstream/spdy"
 )
@@ -43,7 +45,7 @@ func TestTarRoundTripSingleFile(t *testing.T) {
 	}
 
 	destFile := filepath.Join(tmpDir, "out", "downloaded.yaml")
-	extracted, extCount, err := extractTarToLocalPath(&buf, destFile)
+	extracted, extCount, _, err := extractTarToLocalPath(&buf, destFile)
 	if err != nil {
 		t.Fatalf("extractTarToLocalPath failed: %v", err)
 	}
@@ -60,15 +62,64 @@ func TestTarRoundTripSingleFile(t *testing.T) {
 	}
 }
 
-func TestSanitizeTarEntryPathBlocksTraversal(t *testing.T) {
-	dest := t.TempDir()
-	got, err := sanitizeTarEntryPath(dest, "../../etc/passwd")
-	if err != nil {
-		t.Fatalf("unexpected error for normalized path: %v", err)
+func TestTarEntryNameStaysInside(t *testing.T) {
+	for entry, want := range map[string]string{
+		"../../etc/passwd": filepath.Join("etc", "passwd"), "/etc/passwd": filepath.Join("etc", "passwd"),
+		`..\\..\\x`: "x", "./": ".", "logs/": "logs",
+	} {
+		if got := tarEntryName(entry); got != want {
+			t.Errorf("tarEntryName(%q) = %q, want %q", entry, got, want)
+		}
 	}
-	want := filepath.Join(dest, "etc", "passwd")
-	if got != want {
-		t.Fatalf("expected %q, got %q", want, got)
+}
+
+func writeTar(t *testing.T, headers ...tar.Header) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, h := range headers {
+		if h.Typeflag == tar.TypeReg {
+			h.Size = int64(len("from pod"))
+		}
+		if err := tw.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			_, _ = io.WriteString(tw, "from pod")
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &buf
+}
+
+// Links that are already in the folder on this computer must not lead a download out of it.
+func TestExtractTarDoesNotFollowLinksOut(t *testing.T) {
+	outside, dest := t.TempDir(), t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	writeTestFile(t, secret, "precious")
+	for link, target := range map[string]string{"dir": outside, "file": secret} {
+		if err := os.Symlink(target, filepath.Join(dest, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	folder := tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}
+	if _, _, _, err := extractTarToLocalPath(writeTar(t, folder, tar.Header{Name: "./dir/secret", Typeflag: tar.TypeReg, Mode: 0o644}), dest); err == nil {
+		t.Error("expected an error for a folder that is a link to somewhere else")
+	}
+	if _, files, _, err := extractTarToLocalPath(writeTar(t, folder, tar.Header{Name: "./file", Typeflag: tar.TypeReg, Mode: 0o644}), dest); err != nil || files != 1 {
+		t.Errorf("got %d files, %v", files, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dest, "file")); string(got) != "from pod" {
+		t.Errorf("the link was not replaced: %q", got)
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "precious" {
+		t.Errorf("a file outside the folder was changed to %q", got)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+		t.Errorf("files were written outside the folder: %v", entries)
 	}
 }
 
@@ -92,6 +143,21 @@ lrwxrwxrwx 1 root root   11 Dec 16 09:00 latest.log -> logs/a.log
 	}
 	if entries[2].Name != "latest.log" || entries[2].Path != "/app/latest.log" {
 		t.Fatalf("expected symlink target stripped, got %+v", entries[2])
+	}
+}
+
+func TestParseLsOutput_DevicesAndISODates(t *testing.T) {
+	for line, want := range map[string]ContainerFileEntry{
+		"crw-rw-rw- 1 root root 1, 3 Dec 16 10:00 null":                     {Name: "null", Size: "1, 3", Modified: "Dec 16 10:00"},
+		"brw-rw----    1 root     disk        8,   0 Dec 16 10:00 sda":      {Name: "sda", Size: "8, 0", Modified: "Dec 16 10:00"},
+		"-rw-r--r-- 1 root root 12 2026-12-16 10:00 a b":                    {Name: "a b", Size: "12", Modified: "2026-12-16 10:00"},
+		"crw-rw-rw- 1 root root 1, 3 2026-12-16 10:00 null":                 {Name: "null", Size: "1, 3", Modified: "2026-12-16 10:00"},
+		"-rw-r--r-- 1 root root 12 2026-12-16 10:00:00.000000000 +0000 a b": {Name: "a b", Size: "12", Modified: "2026-12-16 10:00:00.000000000 +0000"},
+	} {
+		want.Path, want.Permissions = "/dev/"+want.Name, line[:10]
+		if got := parseLsOutput(line, "/dev"); len(got) != 1 || got[0] != want {
+			t.Errorf("%q gives %+v, want %+v", line, got, want)
+		}
 	}
 }
 
@@ -248,16 +314,74 @@ func TestCopyFromPod(t *testing.T) {
 		})
 	}
 
-	t.Run("nothing to copy is an error", func(t *testing.T) {
+	t.Run("empty folder", func(t *testing.T) {
 		clientset, cfg := newExecServer(t, runLocally)
+		local := filepath.Join(t.TempDir(), "out")
+		res, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
+			Namespace: "ns", PodName: "p", ContainerName: "c", RemotePath: filepath.Join(remote, "empty"), LocalPath: local,
+		})
+		if err != nil || res.FilesCount != 0 {
+			t.Fatalf("got %+v, %v", res, err)
+		}
+		if info, err := os.Stat(filepath.Join(local, "empty")); err != nil || !info.IsDir() {
+			t.Errorf("the folder was not created: %v", err)
+		}
+	})
+
+	t.Run("nothing to copy is an error", func(t *testing.T) {
+		clientset, cfg := newExecServer(t, func(_ []string, stdout, _ io.Writer) int { // as for a socket
+			_ = tar.NewWriter(stdout).Close()
+			return 0
+		})
 		_, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
-			Namespace: "ns", PodName: "p", ContainerName: "c",
-			RemotePath: filepath.Join(remote, "empty"), LocalPath: filepath.Join(t.TempDir(), "out"),
+			Namespace: "ns", PodName: "p", ContainerName: "c", RemotePath: "/run/app.sock", LocalPath: filepath.Join(t.TempDir(), "out"),
 		})
 		if err == nil || !strings.Contains(err.Error(), "no files found") {
 			t.Fatalf("expected a 'no files found' error, got %v", err)
 		}
 	})
+}
+
+// The container has far more to send than the test could wait for.
+func TestCopyFromPod_StopsWhenItCannotSave(t *testing.T) {
+	endless := func(stdout io.Writer) int {
+		chunk := make([]byte, 32<<10)
+		for began := time.Now(); time.Since(began) < 20*time.Second; {
+			if _, err := stdout.Write(chunk); err != nil {
+				break
+			}
+		}
+		return 0
+	}
+	for name, run := range map[string]func([]string, io.Writer, io.Writer) int{
+		"tar": func(_ []string, stdout, _ io.Writer) int {
+			_ = tar.NewWriter(stdout).WriteHeader(&tar.Header{Name: "big", Typeflag: tar.TypeReg, Mode: 0o644, Size: 1 << 40})
+			return endless(stdout)
+		},
+		"cat": func(cmd []string, stdout, stderr io.Writer) int {
+			if cmd[0] == "tar" {
+				return runWithoutTar(cmd, stdout, stderr)
+			}
+			return endless(stdout)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clientset, cfg := newExecServer(t, run)
+			file := filepath.Join(t.TempDir(), "file")
+			writeTestFile(t, file, "precious")
+			began := time.Now()
+			_, err := CopyFromPod(context.Background(), clientset, cfg, CopyFromPodOptions{
+				Namespace: "ns", PodName: "p", ContainerName: "c", RemotePath: "/big", LocalPath: filepath.Join(file, "big"),
+			})
+			if err == nil || !strings.Contains(err.Error(), "failed saving") {
+				t.Errorf("expected the reason it could not be saved, got %v", err)
+			}
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("it took %v to stop", took)
+			}
+		})
+	}
 }
 
 func TestIsTarNotFound(t *testing.T) {
@@ -290,6 +414,9 @@ func TestCopyToPod_ReportsWhyTheContainerRefused(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "Permission denied") {
 		t.Fatalf("expected the container's reason, got %v", err)
+	}
+	if _, ok := errors.AsType[utilexec.ExitError](err); !ok {
+		t.Errorf("the error of the command itself is lost: %v", err)
 	}
 }
 

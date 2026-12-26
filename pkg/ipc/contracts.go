@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
@@ -36,7 +37,7 @@ const (
 	// Payload: KubeContext
 	EventContextChanged = "k8s:context:changed"
 
-	// EventContextsReady is fired when all kubeconfig contexts have been loaded and classified.
+	// EventContextsReady is fired when all kubeconfig contexts have been loaded.
 	// Payload: []KubeContext
 	EventContextsReady = "k8s:contexts:ready"
 
@@ -45,7 +46,7 @@ const (
 	EventNamespacesReady = "k8s:namespaces:ready"
 
 	// EventSidebarCountsUpdated is fired when resource counts for sidebar badges are updated.
-	// Payload: map[string]int
+	// Payload: map[string]int, with CountUnknown for what could not be counted
 	EventSidebarCountsUpdated = "k8s:sidebar-counts:updated"
 
 	// EventResourceChanged is fired when a Kubernetes resource is added, updated, or deleted via informers.
@@ -87,17 +88,12 @@ const (
 	ErrCodeContextNotFound   ErrorCode = "CONTEXT_NOT_FOUND"
 	ErrCodeConnectionRefused ErrorCode = "CONNECTION_REFUSED"
 	ErrCodeClusterTimeout    ErrorCode = "CLUSTER_TIMEOUT"
-	ErrCodeNamespaceNotFound ErrorCode = "NAMESPACE_NOT_FOUND"
 	ErrCodePodNotFound       ErrorCode = "POD_NOT_FOUND"
-	ErrCodeContainerNotFound ErrorCode = "CONTAINER_NOT_FOUND"
-	ErrCodeStreamNotFound    ErrorCode = "STREAM_NOT_FOUND"
-	ErrCodeStreamTerminated  ErrorCode = "STREAM_TERMINATED"
 	ErrCodeInternalError     ErrorCode = "INTERNAL_ERROR"
 	ErrCodeInvalidRequest    ErrorCode = "INVALID_REQUEST"
 )
 
-// AppError is the error that the bridge returns.
-// All backend errors returned to TypeScript are serialized to or match this structure.
+// AppError is what every error of the bridge is, so that the interface can tell failures apart by their code.
 type AppError struct {
 	Code      ErrorCode `json:"code"`
 	Message   string    `json:"message"`
@@ -172,6 +168,16 @@ const (
 	PodPhaseCrashLoopBackOff PodPhase = "CrashLoopBackOff"
 	PodPhaseUnknown          PodPhase = "Unknown"
 )
+
+// Failing is whether a pod with this status has a problem. The status is whatever reason Kubernetes gives, so
+// this lists those without one.
+func (p PodPhase) Failing() bool {
+	switch strings.TrimPrefix(string(p), "Init:") {
+	case "Running", "Pending", "ContainerCreating", "PodInitializing", "Terminating", "Completed", "Succeeded":
+		return false
+	}
+	return true
+}
 
 // PodSummary represents a flattened, performant DTO tailored for virtualized list views.
 type PodSummary struct {
@@ -322,10 +328,8 @@ type LogStreamRequest struct {
 	PodName       string `json:"podName"`
 	ContainerName string `json:"containerName"`
 	TailLines     *int64 `json:"tailLines,omitempty"`
-	Follow        bool   `json:"follow"`
-	Timestamps    bool   `json:"timestamps"`
 	SinceSeconds  *int64 `json:"sinceSeconds,omitempty"`
-	Previous      bool   `json:"previous,omitempty"`
+	Previous      bool   `json:"previous,omitempty"` // those of the container's last run, which end; others are followed
 	AllLines      bool   `json:"allLines,omitempty"`
 }
 
@@ -359,6 +363,15 @@ type CopyFileResult struct {
 	DurationMs       int64  `json:"durationMs"`
 }
 
+// ListPodFilesRequest specifies which directory of a container to list.
+type ListPodFilesRequest struct {
+	ContextName   string `json:"contextName"`
+	Namespace     string `json:"namespace"`
+	PodName       string `json:"podName"`
+	ContainerName string `json:"containerName,omitempty"`
+	Path          string `json:"path"`
+}
+
 // PodFileEntry represents a single entry returned when browsing a container directory.
 type PodFileEntry struct {
 	Name        string `json:"name"`
@@ -388,7 +401,7 @@ type StreamErrorPayload struct {
 // StreamEndPayload indicates that a log stream completed gracefully (EOF or stopped).
 type StreamEndPayload struct {
 	StreamID string `json:"streamId"`
-	Reason   string `json:"reason"` // "eof", "stopped", "context_switched"
+	Reason   string `json:"reason"` // "eof" or "stopped"
 }
 
 // Values of StreamStatusPayload.Status.
@@ -524,7 +537,10 @@ type ConfigData struct {
 	BinaryKeys []string          `json:"binaryKeys"` // keys whose value isn't text and is given as base64
 }
 
-// ClusterConfigCounts holds the totals beside the views in the sidebar, except for pods.
+// CountUnknown stands for a total that could not be read, for example without the right to list the resource.
+const CountUnknown = -1
+
+// ClusterConfigCounts holds the totals beside the views in the sidebar, except for pods. Each can be CountUnknown.
 type ClusterConfigCounts struct {
 	DeploymentCount  int `json:"deploymentCount"`
 	StatefulSetCount int `json:"statefulSetCount"`
@@ -582,7 +598,7 @@ type KubeBridgeContract interface {
 	RerunJob(contextName, namespace, jobName string) (*JobSummary, error)
 
 	// GetContainerDetails returns detailed container statuses for a specific pod.
-	GetContainerDetails(namespace, podName string) ([]ContainerDetail, error)
+	GetContainerDetails(contextName, namespace, podName string) ([]ContainerDetail, error)
 
 	// StartLogStream initiates an asynchronous log stream and returns a unique stream session ID.
 	// Log lines are emitted asynchronously as EventLogStreamData.
@@ -604,7 +620,7 @@ type KubeBridgeContract interface {
 	RestartPod(contextName, namespace, podName string) error
 
 	// GetJobLatestPod returns the newest pod of a Job, or of the newest run of a CronJob.
-	GetJobLatestPod(kind, namespace, name string) (*PodSummary, error)
+	GetJobLatestPod(contextName, kind, namespace, name string) (*PodSummary, error)
 
 	// GetControllerPods returns all active matching pods for a given workload controller.
 	GetControllerPods(contextName, namespace, kind, name string) ([]PodSummary, error)
@@ -630,17 +646,17 @@ type KubeBridgeContract interface {
 	// GetSecrets returns all secrets in the specified namespace (or all if namespace is "all" or "").
 	GetSecrets(namespace string) ([]SecretSummary, error)
 
-	// GetClusterConfigCounts returns the totals for the sidebar.
+	// GetClusterConfigCounts returns the totals for the sidebar. With an error, all are CountUnknown.
 	GetClusterConfigCounts(namespace string) (ClusterConfigCounts, error)
 
 	// GetResourceYAML fetches a resource by kind, namespace, and name, returning its authentic YAML manifest.
-	GetResourceYAML(kind, namespace, name string) (string, error)
+	GetResourceYAML(contextName, kind, namespace, name string) (string, error)
 
 	// GetResourceEvents returns the events recorded against a resource, newest first.
-	GetResourceEvents(kind, namespace, name string) ([]ResourceEvent, error)
+	GetResourceEvents(contextName, kind, namespace, name string) ([]ResourceEvent, error)
 
 	// GetResourceMetadata returns the live labels, annotations, and pod selector of a resource.
-	GetResourceMetadata(kind, namespace, name string) (ResourceMetadata, error)
+	GetResourceMetadata(contextName, kind, namespace, name string) (ResourceMetadata, error)
 
 	// ScaleWorkload sets the replica count of a Deployment or StatefulSet.
 	ScaleWorkload(contextName, namespace, kind, name string, replicas int32) error
@@ -655,10 +671,10 @@ type KubeBridgeContract interface {
 	SetCronJobSuspend(contextName, namespace, name string, suspend bool) error
 
 	// GetConfigMapData returns all key-value entries for a configmap.
-	GetConfigMapData(namespace, name string) (*ConfigData, error)
+	GetConfigMapData(contextName, namespace, name string) (*ConfigData, error)
 
 	// GetSecretData returns all decoded key-value entries for a secret.
-	GetSecretData(namespace, name string) (*ConfigData, error)
+	GetSecretData(contextName, namespace, name string) (*ConfigData, error)
 
 	// DeleteConfigMap deletes a configmap by name in the specified namespace.
 	DeleteConfigMap(contextName, namespace, name string) error
@@ -706,7 +722,7 @@ type KubeBridgeContract interface {
 	CopyFileFromPod(req CopyFromPodRequest) (*CopyFileResult, error)
 
 	// ListPodFiles lists entries inside a directory of a running container.
-	ListPodFiles(contextName, namespace, podName, containerName, dirPath string) ([]PodFileEntry, error)
+	ListPodFiles(req ListPodFilesRequest) ([]PodFileEntry, error)
 }
 
 // ============================================================================

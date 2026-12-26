@@ -9,7 +9,9 @@ import (
 
 func testPrefs(t testing.TB) *prefs {
 	t.Helper()
-	return newPrefs(settings.NewStoreAt(filepath.Join(t.TempDir(), "settings.json")))
+	store := settings.NewStoreAt(filepath.Join(t.TempDir(), "settings.json"))
+	t.Cleanup(func() { _ = store.Flush() }) // no write may be under way when the folder is removed
+	return newPrefs(store)
 }
 
 func TestPreferencesFallBackWhenDamagedOrOutOfRange(t *testing.T) {
@@ -38,5 +40,22 @@ func TestWatchHearsRealChangesOnly(t *testing.T) {
 	p.set("a", "2")
 	if len(heard) != 1 || heard[0] != "a" {
 		t.Errorf("heard %v", heard)
+	}
+}
+
+func TestPreferencesAreDecodedOncePerChange(t *testing.T) {
+	p := testPrefs(t)
+	decoded := 0
+	read := func() int {
+		return cached(p, "n", func() int { decoded++; return loadJSON(p, "n", 1) })
+	}
+	for _, step := range []struct {
+		set           string
+		want, decoded int
+	}{{"", 1, 1}, {"2", 2, 2}, {"3", 3, 3}} {
+		p.set("n", step.set)
+		if a, b := read(), read(); a != step.want || b != step.want || decoded != step.decoded {
+			t.Errorf("after %q: read %d and %d, decoded %d times", step.set, a, b, decoded)
+		}
 	}
 }

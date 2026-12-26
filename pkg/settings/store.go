@@ -20,9 +20,12 @@ type AppSettings struct {
 
 // Store manages atomic persistence of AppSettings to disk.
 type Store struct {
+	saving sync.Mutex // held during a write, which keeps writes in order; taken before mu
+
 	mu       sync.RWMutex
 	path     string
 	settings AppSettings
+	unsaved  bool // settings holds a change that is not on disk
 }
 
 // DefaultSettingsPath returns the OS-specific settings.json path inside the kermitt config directory.
@@ -77,13 +80,45 @@ func (s *Store) load() {
 	s.settings = loaded
 }
 
-func (s *Store) saveLocked() error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+// update makes a change and writes the settings to disk, during which they can be read. If writing fails, the
+// change still holds until the app quits, and the next Flush writes it too.
+func (s *Store) update(change func(*AppSettings)) error {
+	s.change(change)
+	return s.Flush()
+}
+
+func (s *Store) change(change func(*AppSettings)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change(&s.settings)
+	s.unsaved = true
+}
+
+// Flush writes the changes that are not on disk yet, if any, and waits for a write that is under way.
+func (s *Store) Flush() error {
+	s.saving.Lock()
+	defer s.saving.Unlock()
+	s.mu.Lock()
+	if !s.unsaved {
+		s.mu.Unlock()
+		return nil
 	}
 	data, err := json.MarshalIndent(s.settings, "", "  ")
+	s.unsaved = false
+	s.mu.Unlock()
+	if err == nil {
+		err = s.write(data)
+	}
 	if err != nil {
+		s.mu.Lock()
+		s.unsaved = true
+		s.mu.Unlock()
+	}
+	return err
+}
+
+func (s *Store) write(data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
 	tmpPath := s.path + ".tmp"
@@ -113,32 +148,30 @@ func (s *Store) Get() AppSettings {
 	return cp
 }
 
-// SetLastContext persists the active context and returns its previously saved namespace (if any).
-func (s *Store) SetLastContext(contextName string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.settings.LastContext = contextName
-	savedNs := s.settings.ContextNamespaces[contextName]
-	if savedNs != "" {
-		s.settings.LastNamespace = savedNs
-	}
-	return savedNs, s.saveLocked()
+// SetLastContext persists the active context and returns its previously saved namespace (if any), also when
+// persisting fails.
+func (s *Store) SetLastContext(contextName string) (savedNs string, err error) {
+	err = s.update(func(a *AppSettings) {
+		a.LastContext = contextName
+		savedNs = a.ContextNamespaces[contextName]
+		if savedNs != "" {
+			a.LastNamespace = savedNs
+		}
+	})
+	return savedNs, err
 }
 
 // SetLastNamespace persists the active namespace globally and for the given context.
 func (s *Store) SetLastNamespace(contextName, namespace string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.settings.LastNamespace = namespace
-	if contextName != "" {
-		if s.settings.ContextNamespaces == nil {
-			s.settings.ContextNamespaces = make(map[string]string)
+	return s.update(func(a *AppSettings) {
+		a.LastNamespace = namespace
+		if contextName != "" {
+			if a.ContextNamespaces == nil {
+				a.ContextNamespaces = make(map[string]string)
+			}
+			a.ContextNamespaces[contextName] = namespace
 		}
-		s.settings.ContextNamespaces[contextName] = namespace
-	}
-	return s.saveLocked()
+	})
 }
 
 // GetNamespaceForContext returns the saved namespace for a specific context, or "" if none saved.
@@ -164,22 +197,18 @@ func (s *Store) Preference(key string) string {
 	return s.settings.Preferences[key]
 }
 
-// PatchPreferences merges key-value string preferences into the store and persists atomically.
-func (s *Store) PatchPreferences(patch map[string]string) error {
-	if len(patch) == 0 {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if s.settings.Preferences == nil {
-		s.settings.Preferences = make(map[string]string)
-	}
-	for k, v := range patch {
-		if k == "" {
-			continue
+// SetPreference changes a single preference at once and writes it to disk in the background, so that the
+// interface doesn't wait for that. Changes made during a write go to disk together. Flush waits for them.
+func (s *Store) SetPreference(key, value string) {
+	s.change(func(a *AppSettings) {
+		if a.Preferences == nil {
+			a.Preferences = make(map[string]string)
 		}
-		s.settings.Preferences[k] = v
-	}
-	return s.saveLocked()
+		a.Preferences[key] = value
+	})
+	go func() {
+		if err := s.Flush(); err != nil {
+			slog.Warn("[SETTINGS] Could not save a preference", "key", key, "error", err)
+		}
+	}()
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -46,26 +47,39 @@ func namedLevel(name string) (logLevel, bool) {
 // parseLogLevel finds the level of a line. A structured level wins over words in the message, and of
 // several words the most severe one counts.
 func parseLogLevel(raw string) logLevel {
-	for _, re := range []*regexp.Regexp{jsonLevelRe, logfmtLevelRe} {
-		if m := re.FindStringSubmatch(raw); m != nil {
+	for _, s := range structuredLevels {
+		if strings.IndexByte(raw, s.needs) < 0 {
+			continue
+		}
+		if m := s.re.FindStringSubmatch(raw); m != nil {
 			if level, ok := namedLevel(m[1]); ok {
 				return level
 			}
 		}
 	}
-	for _, re := range []*regexp.Regexp{bracketLevelRe, wordLevelRe} {
-		found := map[logLevel]bool{}
-		for _, m := range re.FindAllStringSubmatch(raw, -1) {
-			level, _ := namedLevel(m[1])
-			found[level] = true
-		}
-		for _, level := range []logLevel{levelError, levelWarn, levelInfo, levelDebug} {
-			if found[level] {
-				return level
-			}
+	if strings.IndexByte(raw, '[') >= 0 {
+		if level := worstLevel(bracketLevelRe, raw); level != levelDefault {
+			return level
 		}
 	}
-	return levelDefault
+	return worstLevel(wordLevelRe, raw)
+}
+
+// structuredLevels are slow to look for, so a line is first searched for a character that they need.
+var structuredLevels = []struct {
+	needs byte
+	re    *regexp.Regexp
+}{{'"', jsonLevelRe}, {'=', logfmtLevelRe}}
+
+var levelsBySeverity = []logLevel{levelError, levelWarn, levelInfo, levelDebug, levelDefault}
+
+func worstLevel(re *regexp.Regexp, raw string) logLevel {
+	worst := len(levelsBySeverity) - 1
+	for _, m := range re.FindAllStringSubmatchIndex(raw, -1) {
+		level, _ := namedLevel(raw[m[2]:m[3]])
+		worst = min(worst, slices.Index(levelsBySeverity, level))
+	}
+	return levelsBySeverity[worst]
 }
 
 // jsonPayload is a line split around the JSON object in it.
@@ -111,12 +125,14 @@ func extractJSONPayload(raw string) (jsonPayload, bool) {
 	if first < 0 || last <= first {
 		return jsonPayload{}, false
 	}
-	for _, end := range []int{last, balancedBraceEnd(raw, first)} {
-		if end > first && json.Valid([]byte(raw[first:end+1])) {
-			return jsonPayload{raw[:first], raw[first : end+1], raw[end+1:]}, true
+	end := last
+	if !json.Valid([]byte(raw[first : end+1])) {
+		end = balancedBraceEnd(raw, first)
+		if end <= first || end == last || !json.Valid([]byte(raw[first:end+1])) {
+			return jsonPayload{}, false
 		}
 	}
-	return jsonPayload{}, false
+	return jsonPayload{raw[:first], raw[first : end+1], raw[end+1:]}, true
 }
 
 type jsonTokenKind int
@@ -174,13 +190,15 @@ type logLine struct {
 	lower     string // text in lower case, with every byte at the same offset
 	level     logLevel
 	hasJSON   bool
-	cells     int  // how many columns of a terminal the text is wide
-	plain     bool // one byte per column
-	wrapCols  int  // how many lines it takes at this width, kept because it is slow to count
+	payload   jsonPayload // if hasJSON
+	cells     int         // how many columns of a terminal the text is wide
+	plain     bool        // one byte per column
+	wrapCols  int         // how many lines it takes at this width, kept because it is slow to count
 	wrapLines int
 	isStderr  bool
 	color     uint32
-	banner    bool // a message of Kermitt's own about the stream
+	banner    bool   // a message of Kermitt's own about the stream
+	raw       string // of a line in the application log: as it was logged
 }
 
 // linesAt is how many lines the text takes at a width of cols; 0 is no limit.
@@ -205,8 +223,10 @@ func newLogLine(l logLine) *logLine {
 	if !l.isStderr {
 		l.level = parseLogLevel(l.text)
 	}
-	_, l.hasJSON = extractJSONPayload(l.text)
-	l.cells, l.plain = cellsIn(l.text), isPlain(l.text)
+	l.payload, l.hasJSON = extractJSONPayload(l.text)
+	if l.cells, l.plain = len(l.text), isPlain(l.text); !l.plain {
+		l.cells = cellsIn(l.text)
+	}
 	l.id = l.streamID + "-" + strconv.FormatUint(logLineSeq.Add(1), 10)
 	return &l
 }

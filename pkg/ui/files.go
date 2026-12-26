@@ -46,6 +46,7 @@ type fileCopy struct {
 	entries  []ipc.PodFileEntry
 	problem  string
 	listing  int // counts the reads, so that only the latest one is shown
+	open     func() bool
 }
 
 type copiedFile struct{ from, to, size string }
@@ -57,13 +58,18 @@ func (m *mainWindow) openFiles(namespace, pod, container string, containers []st
 	}
 	f.setContainers(container, containers)
 	if len(containers) == 0 {
-		async(m.win, func() ([]ipc.ContainerDetail, error) { return m.Bridge.GetContainerDetails(namespace, pod) }, func(all []ipc.ContainerDetail, _ error) {
+		async(m.win, func() ([]ipc.ContainerDetail, error) { return m.Bridge.GetContainerDetails(f.context, namespace, pod) }, func(all []ipc.ContainerDetail, err error) {
+			if err != nil { // copying still works, with the pod's default container
+				f.failure = "Could not list the containers: " + errorText(err)
+				f.redraw("files-result")
+				return
+			}
 			names := make([]string, len(all))
 			for i, c := range all {
 				names[i] = c.Name
 			}
 			f.setContainers(f.container, names)
-			m.redraw("files-direction")
+			f.redraw("files-direction")
 		})
 	}
 	m.open(dialog{id: filesID, title: "Copy files", description: "Pod " + pod + " in " + namespace, width: 640, footer: "files-footer", stayOpen: true},
@@ -72,7 +78,15 @@ func (m *mainWindow) openFiles(namespace, pod, container string, containers []st
 		m.region("files-local", f.localPart),
 		m.region("files-result", f.result),
 		m.region("files-footer", f.footer))
+	f.open = m.stillOpen(filesID)
 	return f
+}
+
+// redraw is for when something has been read or copied, as another dialog can be open by then.
+func (f *fileCopy) redraw(ids ...string) {
+	if f.open() {
+		f.m.redraw(ids...)
+	}
 }
 
 func (f *fileCopy) setContainers(chosen string, all []string) {
@@ -172,7 +186,7 @@ func (f *fileCopy) list(dir string) {
 	f.m.redraw("files-browser")
 	container := f.container
 	async(f.m.win, func() ([]ipc.PodFileEntry, error) {
-		return f.m.Bridge.ListPodFiles(f.context, f.namespace, f.pod, container, dir)
+		return f.m.Bridge.ListPodFiles(ipc.ListPodFilesRequest{ContextName: f.context, Namespace: f.namespace, PodName: f.pod, ContainerName: container, Path: dir})
 	}, func(entries []ipc.PodFileEntry, err error) {
 		if current != f.listing {
 			return
@@ -183,7 +197,7 @@ func (f *fileCopy) list(dir string) {
 		} else {
 			f.dir = dir
 		}
-		f.m.redraw("files-browser")
+		f.redraw("files-browser")
 	})
 }
 
@@ -291,6 +305,9 @@ func (f *fileCopy) choose() {
 		}
 		return b.PickSaveFile("Save the download as", name)
 	}, func(picked string, err error) {
+		if !f.open() {
+			return
+		}
 		f.failure = ""
 		if err != nil {
 			f.failure = errorText(err)
@@ -309,9 +326,18 @@ func (f *fileCopy) choose() {
 
 func (f *fileCopy) copy() {
 	remote, local := strings.TrimSpace(f.remote.Get()), strings.TrimSpace(f.local.Get())
-	if f.running || remote == "" || local == "" {
+	if f.running || f.m.switching || remote == "" || local == "" {
 		return
 	}
+	if env, _ := f.m.prefs.environment(f.context); f.upload && env == envProduction {
+		f.m.confirm(confirmation{parent: filesID, title: "Upload to pod", danger: true, namespace: f.namespace, name: f.pod, proceed: func() { f.start(remote, local) },
+			description: fmt.Sprintf("This copies %s to %s in container %s, and replaces files that are already there.", local, remote, f.container)})
+		return
+	}
+	f.start(remote, local)
+}
+
+func (f *fileCopy) start(remote, local string) {
 	f.m.prefs.remember("cp-remote-path", remote)
 	f.m.prefs.remember("cp-local-path", local)
 	f.running, f.failure = true, ""
@@ -324,10 +350,10 @@ func (f *fileCopy) copy() {
 		return f.m.Bridge.CopyFileFromPod(ipc.CopyFromPodRequest{ContextName: f.context, Namespace: f.namespace, PodName: f.pod, ContainerName: container, RemotePath: remote, LocalPath: local})
 	}, func(result *ipc.CopyFileResult, err error) {
 		f.running = false
-		defer f.m.redraw("files-direction", "files-result", "files-footer")
+		defer f.redraw("files-direction", "files-result", "files-footer")
 		if err != nil {
 			f.failure = errorText(err)
-			if !f.m.isOpen(filesID) { // the copy goes on when the dialog is closed
+			if !f.open() { // the copy goes on when the dialog is closed
 				f.m.reportIn("copy files", f.namespace, err)
 			}
 			return
@@ -346,7 +372,7 @@ func (f *fileCopy) copy() {
 		}
 		f.done = append([]copiedFile{c}, f.done[:min(5, len(f.done))]...)
 		f.m.toast(said)
-		if f.browsing && upload {
+		if f.browsing && upload && f.open() {
 			f.list(f.dir)
 		}
 	})
@@ -372,9 +398,13 @@ func (f *fileCopy) footer() fluidui.Element {
 		label = "Upload"
 	}
 	ready := strings.TrimSpace(f.remote.Get()) != "" && strings.TrimSpace(f.local.Get()) != ""
-	parts := []fluidui.Element{spacer(), button("Close", fluidui.Outline, noIcon, func() { f.m.close(filesID) })}
+	var parts []fluidui.Element
+	if badge, ok := f.m.environmentBadge(f.context); ok {
+		parts = append(parts, badge)
+	}
+	parts = append(parts, clipped(f.context, textBody, f.m.pal.muted), spacer(), button("Close", fluidui.Outline, noIcon, func() { f.m.close(filesID) }))
 	if f.running {
 		parts = append(parts, f.m.spinner())
 	}
-	return row(append(parts, button(label, fluidui.Default, noIcon, f.copy).Disabled(f.running || !ready))...).Gap(8)
+	return row(append(parts, button(label, fluidui.Default, noIcon, f.copy).Disabled(f.running || f.m.switching || !ready))...).Gap(8)
 }

@@ -98,10 +98,7 @@ func newBridgeFor(t *testing.T, contexts ...struct {
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", path)
-	cm, err := kube.NewClientManager()
-	if err != nil {
-		t.Fatal(err)
-	}
+	cm := kube.NewClientManager()
 	b := NewKubeBridge(cm)
 	t.Cleanup(b.Close)
 	return b
@@ -300,7 +297,7 @@ func TestSwitchContext_DiscardsInFlightResponses(t *testing.T) {
 }
 
 // Rows from staging can still be on screen when the backend is already on prod.
-func TestMutations_RefuseOtherContext(t *testing.T) {
+func TestMutationsAndInspection_RefuseOtherContext(t *testing.T) {
 	ok := func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Success"}`)
 	}
@@ -333,7 +330,17 @@ func TestMutations_RefuseOtherContext(t *testing.T) {
 			_, err := b.CopyFileFromPod(CopyFromPodRequest{ContextName: "staging", Namespace: "shop", PodName: "api", LocalPath: t.TempDir(), RemotePath: "/tmp"})
 			return err
 		},
-		"ListPodFiles": func() error { _, err := b.ListPodFiles("staging", "shop", "api", "app", "/tmp"); return err },
+		"ListPodFiles": func() error {
+			_, err := b.ListPodFiles(ListPodFilesRequest{ContextName: "staging", Namespace: "shop", PodName: "api", ContainerName: "app", Path: "/tmp"})
+			return err
+		},
+		"GetContainerDetails": func() error { _, err := b.GetContainerDetails("staging", "shop", "api"); return err },
+		"GetJobLatestPod":     func() error { _, err := b.GetJobLatestPod("staging", "Job", "shop", "api"); return err },
+		"GetResourceYAML":     func() error { _, err := b.GetResourceYAML("staging", "Secret", "shop", "api"); return err },
+		"GetResourceMetadata": func() error { _, err := b.GetResourceMetadata("staging", "Pod", "shop", "api"); return err },
+		"GetResourceEvents":   func() error { _, err := b.GetResourceEvents("staging", "Pod", "shop", "api"); return err },
+		"GetConfigMapData":    func() error { _, err := b.GetConfigMapData("staging", "shop", "api"); return err },
+		"GetSecretData":       func() error { _, err := b.GetSecretData("staging", "shop", "api"); return err },
 	} {
 		var appErr *AppError
 		if err := mutate(); !errors.As(err, &appErr) || appErr.Code != ErrCodeInvalidRequest {
@@ -371,7 +378,7 @@ func TestGetResourceYAML_ReturnsLiveManifest(t *testing.T) {
 				fmt.Fprintf(w, `{"kind":%q,"apiVersion":%q,"metadata":{"name":"x","namespace":"shop","labels":{"team":"payments"},"managedFields":[{"manager":"kubectl"}]}}`, canonical, gvk)
 			})
 			b := newBridgeFor(t, apiContext{"a", api})
-			got, err := b.GetResourceYAML(kind, "shop", "x")
+			got, err := b.GetResourceYAML("a", kind, "shop", "x")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -392,7 +399,7 @@ func TestGetResourceMetadata_ReturnsRealSelector(t *testing.T) {
 		io.WriteString(w, `{"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":"api","labels":{"team":"payments"}},"spec":{"selector":{"matchLabels":{"run":"checkout"}}}}`)
 	})
 	b := newBridgeFor(t, apiContext{"a", api})
-	got, err := b.GetResourceMetadata("Deployment", "shop", "api")
+	got, err := b.GetResourceMetadata("a", "Deployment", "shop", "api")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +419,7 @@ func TestGetResourceEvents_FiltersAndSortsNewestFirst(t *testing.T) {
 	})
 	b := newBridgeFor(t, apiContext{"a", api})
 
-	got, err := b.GetResourceEvents("pods", "shop", "api-1")
+	got, err := b.GetResourceEvents("a", "pods", "shop", "api-1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -214,7 +214,7 @@ func compileHighlights(rules []highlightRule) []compiledHighlight {
 		if !r.Active || pattern == "" {
 			continue
 		}
-		if !r.IsRegex {
+		if !r.IsRegex || regexProblem(pattern) != "" { // as in compileFilters
 			pattern = regexp.QuoteMeta(pattern)
 		}
 		if !r.CaseSensitive {

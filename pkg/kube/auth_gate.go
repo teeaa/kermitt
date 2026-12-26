@@ -2,8 +2,13 @@ package kube
 
 import (
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"sync"
+	"sync/atomic"
+
+	"k8s.io/client-go/transport"
 )
 
 var (
@@ -43,10 +48,16 @@ type AuthGate struct {
 	authInFlight      bool
 	authFailedPending bool
 	awaitingResume    bool
+	attempt           uint64 // the latest one; a reset takes a number too, so older attempts no longer count
+	interactive       bool   // the attempt in flight is
 
 	onPauseChanged func(paused bool)
 	onResumeReady  func()
 	onAuthSuccess  func()
+
+	paused  bool     // what onPauseChanged was last told, or is about to be
+	calls   []func() // callbacks that are still to be made
+	calling bool     // a goroutine is making the calls
 }
 
 // NewAuthGate creates an AuthGate initialized to awake and focused.
@@ -56,7 +67,8 @@ func NewAuthGate() *AuthGate {
 	}
 }
 
-// SetCallbacks registers lifecycle callbacks invoked outside the internal mutex.
+// SetCallbacks registers lifecycle callbacks. They are made in order and outside the internal mutex, so they
+// may use the gate. While one runs, another goroutine's change returns without waiting for its own callbacks.
 //   - onPauseChanged: called with true when polling/informers should pause, false when they may resume.
 //   - onResumeReady: called when the user returns (focus regained or system woke while focused)
 //     after a pending/unfinished auth state so the UI can perform a single refresh.
@@ -106,7 +118,7 @@ func (g *AuthGate) shouldPauseLocked() bool {
 	if g.asleepLocked() {
 		return true
 	}
-	if g.authInFlight {
+	if g.authInFlight && g.interactive {
 		return true
 	}
 	if g.authFailedPending && (!g.focused || g.awaitingResume) {
@@ -115,78 +127,123 @@ func (g *AuthGate) shouldPauseLocked() bool {
 	return false
 }
 
+// unlock ends a change: it releases mu and calls back. then is an extra callback, or nil.
+func (g *AuthGate) unlock(then func()) {
+	g.queueCallsLocked(then)
+	g.mu.Unlock()
+	g.callBack()
+}
+
+func (g *AuthGate) queueCallsLocked(then func()) {
+	if paused := g.shouldPauseLocked(); paused != g.paused {
+		g.paused = paused
+		if cb := g.onPauseChanged; cb != nil {
+			g.calls = append(g.calls, func() { cb(paused) })
+		}
+	}
+	if then != nil {
+		g.calls = append(g.calls, then)
+	}
+}
+
+// callBack makes the waiting callbacks. One goroutine at a time does that, which keeps them in order.
+func (g *AuthGate) callBack() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.calling {
+		return
+	}
+	g.calling = true
+	for len(g.calls) > 0 {
+		call := g.calls[0]
+		g.calls = g.calls[1:]
+		g.mu.Unlock()
+		call()
+		g.mu.Lock()
+	}
+	g.calling = false
+}
+
 // TryBeginAuth checks whether a new authentication attempt is permitted right now.
-// If permitted, it atomically marks authentication as in-flight and returns nil.
-// Callers receiving nil MUST eventually call CompleteAuthSuccess or CompleteAuthFailure.
-func (g *AuthGate) TryBeginAuth() error {
+// If permitted, it atomically marks authentication as in-flight and returns the attempt's number, which is
+// never 0. Callers MUST eventually pass it to CompleteAuthSuccess, CompleteAuthFailure or AbandonAuth.
+//
+// Informers pause during an interactive attempt. Others must not pause them, because that cancels their
+// requests, and one of those may be making the attempt.
+func (g *AuthGate) TryBeginAuth(interactive bool) (attempt uint64, err error) {
 	g.mu.Lock()
 	if g.authInFlight {
 		g.mu.Unlock()
-		return ErrAuthInProgress
+		return 0, ErrAuthInProgress
 	}
 	if g.asleepLocked() {
 		g.mu.Unlock()
-		return ErrAuthPaused
+		return 0, ErrAuthPaused
 	}
 	if g.authFailedPending && (!g.focused || g.awaitingResume) {
 		g.mu.Unlock()
-		return ErrAuthPaused
+		return 0, ErrAuthPaused
 	}
 
-	prevPaused := g.shouldPauseLocked()
 	g.authInFlight = true
-	newPaused := g.shouldPauseLocked()
-	cb := g.onPauseChanged
-	g.mu.Unlock()
-
-	if cb != nil && prevPaused != newPaused {
-		cb(newPaused)
-	}
-	return nil
+	g.interactive = interactive
+	g.attempt++
+	attempt = g.attempt
+	g.unlock(nil)
+	return attempt, nil
 }
 
-// CompleteAuthSuccess marks the active authentication attempt as finished and valid.
-func (g *AuthGate) CompleteAuthSuccess() {
-	g.mu.Lock()
-	wasInFlight := g.authInFlight
-	wasPending := g.authFailedPending
-	prevPaused := g.shouldPauseLocked()
-
+// endAttemptLocked reports false for an attempt that is no longer the one in flight, which must not change anything.
+func (g *AuthGate) endAttemptLocked(attempt uint64) bool {
+	if !g.authInFlight || attempt != g.attempt {
+		return false
+	}
 	g.authInFlight = false
-	g.authFailedPending = false
-	g.awaitingResume = false
-
-	newPaused := g.shouldPauseLocked()
-	pauseCb := g.onPauseChanged
-	successCb := g.onAuthSuccess
-	g.mu.Unlock()
-
-	if pauseCb != nil && prevPaused != newPaused {
-		pauseCb(newPaused)
-	}
-	if successCb != nil && (wasInFlight || wasPending) {
-		successCb()
-	}
+	return true
 }
 
-// CompleteAuthFailure records that an authentication attempt failed, timed out,
+// CompleteAuthSuccess marks the authentication attempt as finished and valid.
+func (g *AuthGate) CompleteAuthSuccess(attempt uint64) {
+	g.mu.Lock()
+	var then func()
+	if g.endAttemptLocked(attempt) {
+		g.authFailedPending = false
+		g.awaitingResume = false
+		then = g.onAuthSuccess
+	}
+	g.unlock(then)
+}
+
+// CompleteAuthFailure records that the authentication attempt failed, timed out,
 // or was rejected (401) without completing. Subsequent attempts are blocked until
 // the system is awake and the application regains focus (or the user explicitly retries).
-func (g *AuthGate) CompleteAuthFailure() {
+func (g *AuthGate) CompleteAuthFailure(attempt uint64) {
 	g.mu.Lock()
-	prevPaused := g.shouldPauseLocked()
-
-	g.authInFlight = false
-	g.authFailedPending = true
-	g.awaitingResume = true
-
-	newPaused := g.shouldPauseLocked()
-	pauseCb := g.onPauseChanged
-	g.mu.Unlock()
-
-	if pauseCb != nil && prevPaused != newPaused {
-		pauseCb(newPaused)
+	if g.endAttemptLocked(attempt) {
+		g.authFailedPending = true
+		g.awaitingResume = true
 	}
+	g.unlock(nil)
+}
+
+// AbandonAuth ends an attempt that says nothing about whether authentication works, such as one whose
+// request was cancelled. The next one may start right away.
+func (g *AuthGate) AbandonAuth(attempt uint64) {
+	g.mu.Lock()
+	g.endAttemptLocked(attempt)
+	g.unlock(nil)
+}
+
+// RecordUnauthorized blocks new attempts like CompleteAuthFailure, after the server rejected (401) the
+// credentials that attempt obtained. It does nothing if they are outdated: a newer attempt was started
+// since, or the context was switched.
+func (g *AuthGate) RecordUnauthorized(attempt uint64) {
+	g.mu.Lock()
+	if !g.authInFlight && attempt == g.attempt {
+		g.authFailedPending = true
+		g.awaitingResume = true
+	}
+	g.unlock(nil)
 }
 
 // SetFocused updates whether the application has OS focus.
@@ -198,26 +255,14 @@ func (g *AuthGate) SetFocused(focused bool) {
 		g.mu.Unlock()
 		return
 	}
-	prevPaused := g.shouldPauseLocked()
 	g.focused = focused
 
-	shouldNotifyResume := false
+	var then func()
 	if focused && !g.asleepLocked() && !g.authInFlight && g.authFailedPending && g.awaitingResume {
 		g.awaitingResume = false
-		shouldNotifyResume = true
+		then = g.onResumeReady
 	}
-
-	newPaused := g.shouldPauseLocked()
-	pauseCb := g.onPauseChanged
-	resumeCb := g.onResumeReady
-	g.mu.Unlock()
-
-	if pauseCb != nil && prevPaused != newPaused {
-		pauseCb(newPaused)
-	}
-	if shouldNotifyResume && resumeCb != nil {
-		resumeCb()
-	}
+	g.unlock(then)
 }
 
 // SetSystemAsleep updates whether the host OS is suspended/sleeping.
@@ -244,31 +289,19 @@ func (g *AuthGate) setSleepFlag(flag *bool, asleep bool) {
 		g.mu.Unlock()
 		return
 	}
-	prevPaused := g.shouldPauseLocked()
 	*flag = asleep
 
-	shouldNotifyResume := false
+	var then func()
 	if !g.asleepLocked() && g.focused && !g.authInFlight {
 		if g.authFailedPending && g.awaitingResume {
 			g.awaitingResume = false
-			shouldNotifyResume = true
-		} else if prevPaused {
+			then = g.onResumeReady
+		} else if g.paused {
 			// System woke while focused after being paused for sleep.
-			shouldNotifyResume = true
+			then = g.onResumeReady
 		}
 	}
-
-	newPaused := g.shouldPauseLocked()
-	pauseCb := g.onPauseChanged
-	resumeCb := g.onResumeReady
-	g.mu.Unlock()
-
-	if pauseCb != nil && prevPaused != newPaused {
-		pauseCb(newPaused)
-	}
-	if shouldNotifyResume && resumeCb != nil {
-		resumeCb()
-	}
+	g.unlock(then)
 }
 
 // AllowManualRetry clears the awaitingResume latch when the app is awake and focused,
@@ -280,33 +313,22 @@ func (g *AuthGate) AllowManualRetry() bool {
 		g.mu.Unlock()
 		return false
 	}
-	prevPaused := g.shouldPauseLocked()
 	g.awaitingResume = false
-	newPaused := g.shouldPauseLocked()
-	pauseCb := g.onPauseChanged
-	g.mu.Unlock()
-
-	if pauseCb != nil && prevPaused != newPaused {
-		pauseCb(newPaused)
-	}
+	g.unlock(nil)
 	return true
 }
 
 // Reset clears per-context authentication state (e.g. when switching Kubernetes contexts)
-// while preserving the current OS focus and sleep state.
+// while preserving the current OS focus and sleep state. The caller must call callBack after releasing
+// its own locks, which the callbacks may need.
 func (g *AuthGate) Reset() {
 	g.mu.Lock()
-	prevPaused := g.shouldPauseLocked()
+	defer g.mu.Unlock()
+	g.attempt++
 	g.authInFlight = false
 	g.authFailedPending = false
 	g.awaitingResume = false
-	newPaused := g.shouldPauseLocked()
-	pauseCb := g.onPauseChanged
-	g.mu.Unlock()
-
-	if pauseCb != nil && prevPaused != newPaused {
-		pauseCb(newPaused)
-	}
+	g.queueCallsLocked(nil)
 }
 
 // authGateRoundTripper wraps an http.RoundTripper to prevent requests from running
@@ -317,18 +339,18 @@ type authGateRoundTripper struct {
 	gate              *AuthGate
 	guardAuthProvider bool
 
-	mu            sync.RWMutex
-	authenticated bool
+	attempt *atomic.Uint64 // the one that authenticated, 0 if none did
 }
 
-func newAuthGateRoundTripper(base http.RoundTripper, gate *AuthGate, guardAuthProvider bool) http.RoundTripper {
-	if gate == nil {
-		return base
-	}
-	return &authGateRoundTripper{
-		base:              base,
-		gate:              gate,
-		guardAuthProvider: guardAuthProvider,
+// authGateWrapper returns a wrapper for the transports of one context. They share the login: shells, file
+// copies and port forwards each have a transport of their own.
+func authGateWrapper(gate *AuthGate, guardAuthProvider bool) transport.WrapperFunc {
+	attempt := &atomic.Uint64{}
+	return func(base http.RoundTripper) http.RoundTripper {
+		if gate == nil {
+			return base
+		}
+		return &authGateRoundTripper{base: base, gate: gate, guardAuthProvider: guardAuthProvider, attempt: attempt}
 	}
 }
 
@@ -341,36 +363,37 @@ func (rt *authGateRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		return rt.base.RoundTrip(req)
 	}
 
-	rt.mu.RLock()
-	authed := rt.authenticated
-	rt.mu.RUnlock()
-
-	if !authed {
-		if err := rt.gate.TryBeginAuth(); err != nil {
-			return nil, err
-		}
-		resp, err := rt.base.RoundTrip(req)
-		if err != nil {
-			rt.gate.CompleteAuthFailure()
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			rt.gate.CompleteAuthFailure()
-			return resp, nil
-		}
-		rt.mu.Lock()
-		rt.authenticated = true
-		rt.mu.Unlock()
-		rt.gate.CompleteAuthSuccess()
-		return resp, nil
+	attempt := rt.attempt.Load()
+	if attempt == 0 {
+		return rt.authenticate(req)
 	}
-
 	resp, err := rt.base.RoundTrip(req)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized {
-		rt.mu.Lock()
-		rt.authenticated = false
-		rt.mu.Unlock()
-		rt.gate.CompleteAuthFailure()
+		rt.attempt.CompareAndSwap(attempt, 0)
+		rt.gate.RecordUnauthorized(attempt)
+	}
+	return resp, err
+}
+
+// authenticate sends a request as an authentication attempt.
+func (rt *authGateRoundTripper) authenticate(req *http.Request) (*http.Response, error) {
+	attempt, err := rt.gate.TryBeginAuth(false)
+	if err != nil {
+		return nil, err
+	}
+	// The provider adds the credentials before the request goes to the API server, and gets them without this context
+	hasCredentials := false
+	ctx := httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GetConn: func(string) { hasCredentials = true }})
+	resp, err := rt.base.RoundTrip(req.WithContext(ctx))
+	var netErr net.Error
+	switch {
+	case err != nil && (hasCredentials || ctx.Err() != nil || errors.As(err, &netErr)):
+		rt.gate.AbandonAuth(attempt)
+	case err != nil || resp.StatusCode == http.StatusUnauthorized:
+		rt.gate.CompleteAuthFailure(attempt)
+	default:
+		rt.attempt.Store(attempt)
+		rt.gate.CompleteAuthSuccess(attempt)
 	}
 	return resp, err
 }

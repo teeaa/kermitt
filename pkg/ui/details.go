@@ -41,6 +41,7 @@ type inspector struct {
 	m      *mainWindow
 	tabs   []*inspectorTab
 	active *inspectorTab
+	open   func() bool
 }
 
 type inspectorTab struct {
@@ -67,6 +68,7 @@ func (m *mainWindow) inspect(title, subtitle, tab string, tabs func(d *inspector
 	}
 	content = append(content, m.region("inspector-body", d.body).Grow(1).MinHeight(fluidui.Px(0)), m.region("inspector-footer", d.footer))
 	m.open(dialog{id: inspectorID, title: title, description: subtitle, width: 820, height: max(420, m.ui.Viewport.H*.8), footer: "inspector-footer"}, content...)
+	d.open = m.stillOpen(inspectorID)
 	d.show(d.active)
 }
 
@@ -74,8 +76,10 @@ func (d *inspector) show(t *inspectorTab) {
 	d.active, t.tabContent, t.err = t, tabContent{n: t.n}, nil
 	d.redraw()
 	async(d.m.win, t.load, func(c tabContent, err error) {
-		t.tabContent, t.err = c, err
-		d.redraw()
+		if d.open() {
+			t.tabContent, t.err = c, err
+			d.redraw()
+		}
 	})
 }
 
@@ -125,8 +129,9 @@ func (w *win) spinner() fluidui.Element {
 // ---- Tabs ----
 
 func (d *inspector) yamlTab(kind, namespace, name string) *inspectorTab {
+	context := d.m.context
 	return &inspectorTab{choice: choice{value: "yaml", label: "YAML"}, what: "YAML", load: func() (tabContent, error) {
-		content, err := d.m.Bridge.GetResourceYAML(kind, namespace, name)
+		content, err := d.m.Bridge.GetResourceYAML(context, kind, namespace, name)
 		return tabContent{yaml: content, draw: func() fluidui.Element {
 			return stack(d.m.document("inspector-yaml", content, 0)).Fill()
 		}}, err
@@ -134,8 +139,9 @@ func (d *inspector) yamlTab(kind, namespace, name string) *inspectorTab {
 }
 
 func (d *inspector) eventsTab(kind, namespace, name string) *inspectorTab {
+	context := d.m.context
 	return &inspectorTab{choice: choice{value: "events", label: "Events"}, what: "events", load: func() (tabContent, error) {
-		events, err := d.m.Bridge.GetResourceEvents(kind, namespace, name)
+		events, err := d.m.Bridge.GetResourceEvents(context, kind, namespace, name)
 		n := len(events)
 		return tabContent{n: &n, draw: func() fluidui.Element { return d.m.eventList(events) }}, err
 	}}
@@ -202,11 +208,11 @@ func (w *win) keyValues(title string, values map[string]string) fluidui.Element 
 // ---- Dialogs ----
 
 func (m *mainWindow) openPodDetails(pod ipc.PodSummary, tab string) {
-	ns, name := pod.Namespace, pod.Name
+	context, ns, name := m.context, pod.Namespace, pod.Name
 	m.inspect(name, "Pod in "+ns, tab, func(d *inspector) []*inspectorTab {
 		return []*inspectorTab{
 			{choice: choice{value: "containers", label: "Containers"}, what: "containers", load: func() (tabContent, error) {
-				all, err := m.Bridge.GetContainerDetails(ns, name)
+				all, err := m.Bridge.GetContainerDetails(context, ns, name)
 				return tabContent{draw: func() fluidui.Element { return m.containerList(all) }}, err
 			}},
 			{choice: choice{value: "resources", label: "Resources"}, load: func() (tabContent, error) {
@@ -218,7 +224,7 @@ func (m *mainWindow) openPodDetails(pod ipc.PodSummary, tab string) {
 				}}, nil
 			}},
 			{choice: choice{value: "metadata", label: "Labels"}, what: "labels", load: func() (tabContent, error) {
-				meta, err := m.Bridge.GetResourceMetadata("Pod", ns, name)
+				meta, err := m.Bridge.GetResourceMetadata(context, "Pod", ns, name)
 				return tabContent{draw: func() fluidui.Element {
 					return stack(m.keyValues("Labels", meta.Labels), m.keyValues("Annotations", meta.Annotations)).Gap(24)
 				}}, err
@@ -253,10 +259,11 @@ func (m *mainWindow) containerList(containers []ipc.ContainerDetail) fluidui.Ele
 }
 
 func (m *mainWindow) openWorkloadDetails(w workload, tab string) {
+	context := m.context
 	m.inspect(w.name, w.kind+" in "+w.namespace, tab, func(d *inspector) []*inspectorTab {
 		return []*inspectorTab{
 			{choice: choice{value: "details", label: "Details"}, what: "labels", load: func() (tabContent, error) {
-				meta, err := m.Bridge.GetResourceMetadata(w.kind, w.namespace, w.name)
+				meta, err := m.Bridge.GetResourceMetadata(context, w.kind, w.namespace, w.name)
 				return tabContent{draw: func() fluidui.Element {
 					facts := append([][2]string{{"Status", w.status}, {"Ready pods", fmt.Sprintf("%d/%d", w.ready, w.total)}}, w.facts...)
 					if meta.Selector != "" {
@@ -290,13 +297,13 @@ func (m *mainWindow) openYAML(kind, namespace, name string) {
 // ---- ConfigMaps and secrets ----
 
 func (m *mainWindow) openConfigData(kind, namespace, name string) {
-	secret, read := kind == "secret", m.Bridge.GetConfigMapData
+	context, secret, read := m.context, kind == "secret", m.Bridge.GetConfigMapData
 	if secret {
 		read = m.Bridge.GetSecretData
 	}
 	m.inspect(name, kindLabels[kind]+" in "+namespace, "data", func(d *inspector) []*inspectorTab {
 		return []*inspectorTab{{choice: choice{value: "data", label: "Data"}, what: kindLabels[kind], load: func() (tabContent, error) {
-			data, err := read(namespace, name)
+			data, err := read(context, namespace, name)
 			if err == nil && data == nil {
 				err = errors.New("the cluster returned no data")
 			}
@@ -371,11 +378,15 @@ func (v *configValues) list() fluidui.Element {
 	if len(keys) == 0 {
 		return text(fmt.Sprintf("Nothing matches %q", strings.TrimSpace(v.query.Get())), textBody, p.muted)
 	}
+	binary := make(map[string]bool, len(v.data.BinaryKeys))
+	for _, key := range v.data.BinaryKeys {
+		binary[key] = true
+	}
 	var all []fluidui.Element
 	for _, key := range keys {
 		value := v.data.Values[key]
 		size := fmt.Sprintf("%d %s", len(value), plural(len(value), "byte"))
-		if slices.Contains(v.data.BinaryKeys, key) {
+		if binary[key] {
 			size = "Binary, shown as base64"
 		}
 		visible := !v.secret || v.shownAll || v.shown[key]

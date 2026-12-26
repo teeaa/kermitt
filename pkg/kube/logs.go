@@ -26,15 +26,15 @@ type LogStreamOptions struct {
 	AllLines      bool
 
 	// Reconnect gives the client to go on with when a followed stream ends before its container has finished.
-	// An error means to try again later. It needs Timestamps; without Reconnect, the stream ends there.
+	// An error means to try again later. Without it, or without Timestamps, the stream ends there.
 	Reconnect func() (kubernetes.Interface, error)
 	// OnStatus is told when the stream is interrupted and goes on, in order with the lines.
 	OnStatus func(status string)
 }
 
+// streamEntry identifies one run of a stream. Cancelling it also ends a read that is waiting for the server.
 type streamEntry struct {
 	cancel context.CancelFunc
-	closer io.Closer
 }
 
 // LogStreamManager manages active Kubernetes log stream goroutines and their cancellation tokens.
@@ -51,6 +51,7 @@ func NewLogStreamManager() *LogStreamManager {
 }
 
 // StartStream begins streaming container logs from client-go line-by-line in a background goroutine.
+// ctx only limits how long connecting may take; StopStream ends the stream.
 func (m *LogStreamManager) StartStream(
 	ctx context.Context,
 	clientset kubernetes.Interface,
@@ -103,9 +104,6 @@ func (m *LogStreamManager) StartStream(
 	m.mu.Lock()
 	if oldEntry, exists := m.activeStreams[streamID]; exists {
 		oldEntry.cancel()
-		if oldEntry.closer != nil {
-			_ = oldEntry.closer.Close()
-		}
 		delete(m.activeStreams, streamID)
 	}
 
@@ -116,7 +114,9 @@ func (m *LogStreamManager) StartStream(
 	m.mu.Unlock()
 
 	req := clientset.CoreV1().Pods(opts.Namespace).GetLogs(opts.PodName, &podLogOpts)
+	stopWaiting := context.AfterFunc(ctx, cancel)
 	stream, err := req.Stream(streamCtx)
+	stopWaiting()
 	if err != nil {
 		m.mu.Lock()
 		if current, ok := m.activeStreams[streamID]; ok && current == entry {
@@ -137,15 +137,13 @@ func (m *LogStreamManager) StartStream(
 
 	m.mu.Lock()
 	// Ensure stream was not stopped while req.Stream was connecting
-	if current, ok := m.activeStreams[streamID]; ok && current == entry {
-		entry.closer = stream
-	} else {
-		m.mu.Unlock()
+	stopped := m.activeStreams[streamID] != entry
+	m.mu.Unlock()
+	if stopped {
 		_ = stream.Close()
 		cancel()
 		return fmt.Errorf("stream %q was cancelled during initialization", streamID)
 	}
-	m.mu.Unlock()
 
 	slog.Info("[LOGS] Started log stream session", "streamId", streamID, "pod", opts.PodName, "container", opts.ContainerName, "previous", opts.Previous)
 
@@ -165,7 +163,7 @@ func (m *LogStreamManager) StartStream(
 		}()
 
 		var follower *logFollower
-		if follow && opts.Reconnect != nil {
+		if follow && opts.Timestamps && opts.Reconnect != nil {
 			follower = newLogFollower(opts, podLogOpts)
 		}
 		var readErr error
@@ -190,7 +188,7 @@ func (m *LogStreamManager) StartStream(
 
 		if onEnd != nil {
 			if streamCtx.Err() != nil {
-				onEnd("context_cancelled")
+				onEnd("stopped")
 			} else {
 				onEnd("eof")
 			}
@@ -250,8 +248,8 @@ func readLogLine(r *bufio.Reader) (string, error) {
 
 // StopStream cancels the context for an active log stream and releases resources.
 // It is idempotent: if the stream has already finished, concluded, or does not exist,
-// it logs at debug level and returns nil without error.
-func (m *LogStreamManager) StopStream(streamID string) error {
+// it only logs that at debug level.
+func (m *LogStreamManager) StopStream(streamID string) {
 	m.mu.Lock()
 	entry, exists := m.activeStreams[streamID]
 	if exists {
@@ -261,15 +259,11 @@ func (m *LogStreamManager) StopStream(streamID string) error {
 
 	if !exists {
 		slog.Debug("StopLogStream called on inactive or concluded stream", "streamId", streamID)
-		return nil
+		return
 	}
 
 	entry.cancel()
-	if entry.closer != nil {
-		_ = entry.closer.Close()
-	}
 	slog.Info("[LOGS] Stopped log stream session", "streamId", streamID)
-	return nil
 }
 
 // StopAll cancels and closes all active log streams immediately.
@@ -284,9 +278,6 @@ func (m *LogStreamManager) StopAll() {
 
 	for _, entry := range entries {
 		entry.cancel()
-		if entry.closer != nil {
-			_ = entry.closer.Close()
-		}
 	}
 	slog.Info("[LOGS] Stopped all active log stream sessions", "count", len(entries))
 }

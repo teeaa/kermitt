@@ -2,6 +2,7 @@ package ui
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,7 +63,9 @@ func appLogLine(raw string) *logLine {
 	if attributes != "" {
 		shown += "  " + attributes
 	}
-	return newLogLine(logLine{id: raw, timestamp: clock, text: shown, level: level})
+	l := newLogLine(logLine{raw: raw, timestamp: clock, text: shown})
+	l.level = level // not the one that newLogLine finds, which can be a word in the message
+	return l
 }
 
 // appLog shows what Kermitt itself logged.
@@ -70,6 +73,8 @@ type appLog struct {
 	m       *mainWindow
 	text    *logText
 	lines   []*logLine
+	queue   []string // logged since the lines were last drawn
+	showing string   // the message in place of the lines, if any
 	query   string
 	failure string
 }
@@ -98,7 +103,7 @@ func (m *mainWindow) toggleAppLogs() {
 		if err != nil {
 			d.failure = "Could not load the logs: " + errorText(err)
 		}
-		d.lines = nil // what arrived since the dialog opened is in lines too
+		d.lines, d.queue = nil, nil // what arrived since the dialog opened is in lines too
 		d.add(lines...)
 	})
 }
@@ -107,11 +112,14 @@ func (d *appLog) add(raw ...string) {
 	for _, r := range raw {
 		d.lines = append(d.lines, appLogLine(r))
 	}
-	d.lines = d.lines[max(0, len(d.lines)-maxAppLines):]
+	d.lines = slices.Delete(d.lines, 0, max(0, len(d.lines)-maxAppLines))
 	d.show()
 }
 
 func (d *appLog) show() {
+	if d.m.appLog != d { // closed while something loaded
+		return
+	}
 	q := strings.ToLower(strings.TrimSpace(d.query))
 	var found []*logLine
 	for _, l := range d.lines {
@@ -119,25 +127,32 @@ func (d *appLog) show() {
 			found = append(found, l)
 		}
 	}
-	empty := len(d.text.rows) == 0
 	d.text.setLines(found)
-	if empty != (len(found) == 0) || len(found) == 0 {
+	if d.message() != d.showing {
 		d.m.redraw("app-log-body")
 	}
 	d.m.redraw("app-log-footer")
 }
 
+// message is what to say when there are no lines, or else "".
+func (d *appLog) message() string {
+	q := strings.TrimSpace(d.query)
+	switch {
+	case len(d.text.rows) > 0:
+		return ""
+	case d.failure != "":
+		return d.failure
+	case q != "":
+		return "Nothing matches " + strconv.Quote(q)
+	}
+	return "Nothing logged yet"
+}
+
 func (d *appLog) body() fluidui.Element {
 	c := d.m.pal
 	inside := d.text.element()
-	if len(d.text.rows) == 0 {
-		message := "Nothing logged yet"
-		if q := strings.TrimSpace(d.query); d.failure != "" {
-			message = d.failure
-		} else if q != "" {
-			message = "Nothing matches " + strconv.Quote(q)
-		}
-		inside = row(text(message, textBody, c.muted)).Justify(fluidui.JustifyCenter).Padding(32)
+	if d.showing = d.message(); d.showing != "" {
+		inside = row(text(d.showing, textBody, c.muted)).Justify(fluidui.JustifyCenter).Padding(32)
 	}
 	return stack(inside).Fill().Background(fluidui.Solid(c.terminal)).Radius(8)
 }
@@ -146,7 +161,7 @@ func (d *appLog) footer() fluidui.Element {
 	copyAll := func() {
 		var all []string
 		for _, r := range d.text.rows {
-			all = append(all, r.id)
+			all = append(all, r.raw)
 		}
 		d.m.copy(strings.Join(all, "\n"), "Copied logs to clipboard")
 	}
@@ -163,17 +178,30 @@ func (d *appLog) footer() fluidui.Element {
 
 func (d *appLog) clear() {
 	async(d.m.win, func() (struct{}, error) { return struct{}{}, d.m.Bridge.ClearApplicationLogs() }, func(_ struct{}, err error) {
+		d.failure = ""
 		if err != nil {
 			d.failure = errorText(err)
 		}
-		d.lines = nil
+		d.lines, d.queue = nil, nil
 		d.show()
 	})
 }
 
-// event adds a line as it is logged.
+// event adds a line as it is logged. Lines are collected for a moment, as in logPane.
 func (d *appLog) event(name string, data any) {
-	if line, ok := data.(string); ok && name == logger.EventEntry && d != nil {
-		d.add(line)
+	line, ok := data.(string)
+	if !ok || name != logger.EventEntry || d == nil {
+		return
+	}
+	if d.queue = append(d.queue, line); len(d.queue) == 1 {
+		time.AfterFunc(drainEvery, func() { d.m.post(d.drain) })
+	}
+}
+
+func (d *appLog) drain() {
+	fresh := d.queue
+	d.queue = nil
+	if len(fresh) > 0 {
+		d.add(fresh...)
 	}
 }

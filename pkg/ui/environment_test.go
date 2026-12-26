@@ -78,7 +78,7 @@ func TestChosenEnvironmentWinsOverTheName(t *testing.T) {
 		t.Fatal("the button chose the context")
 	}
 
-	for env, want := range map[environment]string{envProduction: "PROD", envStaging: "STAGE", envDev: "DEV", envUnknown: "", guessEnvironment: "STAGE"} {
+	for env, want := range map[environment]string{envProduction: "PROD", envStaging: "STAGE", envDev: "DEV", envLocal: "LOCAL", envUnknown: "", guessEnvironment: "STAGE"} {
 		m.prefs.setEnvironment(context, env)
 		if _, label := m.prefs.environment(context); label != want || m.prefs.chosenEnvironment(context) != env {
 			t.Errorf("%q gives %q, want %q", env, label, want)
@@ -139,4 +139,102 @@ func TestDeletingInProductionNeedsTheName(t *testing.T) {
 	if !b.has("delete acme-prod default/" + pod.Name) {
 		t.Errorf("calls %q", b.calls)
 	}
+}
+
+func TestStoppingAWorkloadInProductionIsConfirmed(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the context", func() bool { return m.context == "acme-prod" })
+	m.prefs.set(typeToDeleteKey, "true")
+	done := 0
+	scale := func(to string) {
+		t.Helper()
+		m.openScale(workload{kind: "Deployment", name: "api", namespace: "default", total: 2}, func() { done++ })
+		m.until(t, "the field", func() bool { return len(m.dirty) == 0 && m.ui.Focus("scale-count") == nil })
+		_ = m.ui.SetSelection("scale-count", 0, 100)
+		m.ui.TextInput(to)
+		m.until(t, "the button", func() bool { return len(m.dirty) == 0 && m.ui.Focus("scale-do") == nil })
+		press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	}
+
+	scale("1")
+	m.until(t, "one replica", func() bool { return done == 1 })
+	if m.isOpen("confirm") || !b.has("scale acme-prod Deployment default/api to 1") {
+		t.Errorf("calls %q", b.calls)
+	}
+
+	scale("0")
+	m.until(t, "the question", func() bool { return m.isOpen("confirm") && m.ui.Focused() == "confirm-name" })
+	if m.isOpen("scale") || b.has("scale acme-prod Deployment default/api to 0") {
+		t.Fatalf("calls %q before the answer", b.calls)
+	}
+	m.ui.TextInput("api")
+	m.until(t, "the button", func() bool { w, _ := m.ui.Lookup("confirm-do"); return len(m.dirty) == 0 && !w.Disabled })
+	_ = m.ui.Focus("confirm-do")
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	m.until(t, "no replicas", func() bool { return done == 2 })
+	if m.isOpen("confirm") || !b.has("scale acme-prod Deployment default/api to 0") {
+		t.Errorf("calls %q", b.calls)
+	}
+
+	m.prefs.setEnvironment("acme-prod", envDev)
+	scale("0")
+	m.until(t, "no replicas in development", func() bool { return done == 3 })
+}
+
+func TestUploadingToProductionIsConfirmed(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the context", func() bool { return m.context == "acme-prod" })
+	const call = "upload acme-prod default/api-1 app /home/me/a.txt to /tmp/"
+	f := m.openFiles("default", "api-1", "app", []string{"app"})
+	f.upload = true
+	f.local.Set("/home/me/a.txt")
+
+	m.switching = true
+	f.copy()
+	if m.switching = false; f.running || m.isOpen("confirm") {
+		t.Fatal("uploads during a context switch")
+	}
+	f.copy()
+	if !m.isOpen("confirm") || f.running {
+		t.Fatal("uploads without asking")
+	}
+	m.until(t, "the question", func() bool { return len(m.dirty) == 0 && m.ui.Focus("confirm-do") == nil })
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	m.until(t, "the upload", func() bool { return len(f.done) == 1 })
+	if !b.has(call) || m.isOpen("confirm") || !m.isOpen(filesID) {
+		t.Errorf("calls %q", b.calls)
+	}
+
+	m.prefs.setEnvironment("acme-prod", envDev)
+	f.copy()
+	m.until(t, "the upload in development", func() bool { return len(f.done) == 2 })
+}
+
+func TestAConfirmationStaysOpenWhileItRuns(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the context", func() bool { return m.context == "acme-prod" })
+	answer := make(chan struct{})
+	m.confirm(confirmation{title: "Delete pod", name: "api", run: func(string, bool) (string, error) {
+		<-answer
+		return "deleted", nil
+	}})
+	m.until(t, "the button", func() bool { return len(m.dirty) == 0 && m.ui.Focus("confirm-do") == nil })
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	frames := 0
+	m.until(t, "the action to start", func() bool { frames++; return frames > 4 && len(m.dirty) == 0 })
+	press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+	frames = 0
+	m.until(t, "a few frames", func() bool { frames++; return frames > 4 })
+	if !m.isOpen("confirm") {
+		t.Error("Escape closed it while the action ran")
+	}
+	close(answer)
+	m.until(t, "the dialog to close", func() bool { return !m.isOpen("confirm") })
+
+	m.confirm(confirmation{title: "Delete pod", name: "api"})
+	m.until(t, "the dialog", func() bool { return len(m.dirty) == 0 })
+	press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
+	m.until(t, "Escape to close it", func() bool { return !m.isOpen("confirm") })
 }

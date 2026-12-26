@@ -24,7 +24,9 @@ var quickTools = []quickTool{
 const quickToolsKey = "kermitt_quick_tools"
 
 // quickTools are the chosen ones, in the user's order. There is always at least one.
-func (p *prefs) quickTools() []quickTool {
+func (p *prefs) quickTools() []quickTool { return cached(p, quickToolsKey, p.readQuickTools) }
+
+func (p *prefs) readQuickTools() []quickTool {
 	var chosen []quickTool
 	for _, id := range loadJSON[[]string](p, quickToolsKey, nil) {
 		if i := slices.IndexFunc(quickTools, func(t quickTool) bool { return t.id == id }); i >= 0 {
@@ -32,7 +34,7 @@ func (p *prefs) quickTools() []quickTool {
 		}
 	}
 	if len(chosen) == 0 {
-		return quickTools
+		return slices.Clone(quickTools)
 	}
 	return chosen
 }

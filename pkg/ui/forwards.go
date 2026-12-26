@@ -47,8 +47,10 @@ func usualLocalPort(port string) string {
 
 func (m *mainWindow) forwardPodItem(p ipc.PodSummary) menuItem {
 	return menuItem{icon: lucide.Cable, label: "Forward port…", disabled: m.switching, do: func() {
-		offer := m.openForward("Pod", p.Namespace, p.Name)
-		async(m.win, func() ([]ipc.ContainerDetail, error) { return m.Bridge.GetContainerDetails(p.Namespace, p.Name) }, func(all []ipc.ContainerDetail, err error) {
+		context, offer := m.context, m.openForward("Pod", p.Namespace, p.Name)
+		async(m.win, func() ([]ipc.ContainerDetail, error) {
+			return m.Bridge.GetContainerDetails(context, p.Namespace, p.Name)
+		}, func(all []ipc.ContainerDetail, err error) {
 			var ports []string
 			for _, c := range all { // none after an error; the port can still be typed
 				ports = append(ports, c.Ports...)
@@ -68,6 +70,7 @@ func (m *mainWindow) forwardServiceItem(s ipc.ServiceSummary) menuItem {
 func (m *mainWindow) openForward(kind, namespace, name string) (offer func([]string)) {
 	context, running, failure, localTyped := m.context, false, "", false
 	var known []string
+	var open func() bool
 	port, local := fluidui.NewProperty(""), fluidui.NewProperty("")
 	redraw := func() { m.redraw("forward-ports", "forward-error", "forward-footer") }
 	portChanged := func(to string) {
@@ -95,13 +98,16 @@ func (m *mainWindow) openForward(kind, namespace, name string) (offer func([]str
 			running = false
 			if err != nil {
 				failure = errorText(err)
-				if !m.isOpen(forwardID) {
+				if open() {
+					redraw()
+				} else {
 					m.reportIn(fmt.Sprintf("forward a port of %q", name), namespace, err)
 				}
-				redraw()
 				return
 			}
-			m.close(forwardID)
+			if open() {
+				m.close(forwardID)
+			}
 			m.toast(fmt.Sprintf("%s now leads to port %d of %s", forwardAddress(*f), f.Port, f.Name))
 		})
 	}
@@ -143,7 +149,11 @@ func (m *mainWindow) openForward(kind, namespace, name string) (offer func([]str
 			}
 			return row(spacer(), button("Cancel", fluidui.Outline, noIcon, func() { m.close(forwardID) }), do).Gap(8)
 		}))
+	open = m.stillOpen(forwardID)
 	return func(ports []string) {
+		if !open() {
+			return
+		}
 		known = ports
 		if len(known) > 0 && port.Get() == "" {
 			m.setField("forward-port", port, known[0])
@@ -174,6 +184,9 @@ func (m *mainWindow) forwardsButton() fluidui.Element {
 	return m.pressable(
 		row(icon(lucide.Cable, 16, m.pal.accent), text(label, textBody, m.pal.text)).Gap(6).Padding(0, 12).Height(fluidui.Px(controlH)).Radius(6).NoShrink().ID("show-forwards"),
 		label, false, func() {
+			if len(m.forwards) == 0 { // the last one ended just now
+				return
+			}
 			m.openPopover(forwardsID, "show-forwards", 380, "copy-"+m.forwards[0].ID, m.region("forwards-list", m.forwardsList))
 		})
 }

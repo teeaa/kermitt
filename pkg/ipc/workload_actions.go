@@ -2,7 +2,6 @@ package ipc
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -17,7 +16,8 @@ import (
 
 const mutationTimeout = 15 * time.Second
 
-// clientsetForMutation returns the active clientset, refusing if the UI acted on another context.
+// clientsetForMutation returns the active clientset, refusing if the UI acted on another context. What reads a
+// single resource uses it too, as the new cluster can have one with the same name.
 func (b *KubeBridge) clientsetForMutation(contextName string) (kubernetes.Interface, error) {
 	if b.clientManager == nil {
 		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
@@ -48,11 +48,13 @@ func (b *KubeBridge) execClientFor(contextName string) (kubernetes.Interface, *r
 	return cs, config, nil
 }
 
-func clientError(err error) error {
-	if errors.Is(err, kube.ErrContextChanged) {
-		return NewAppError(ErrCodeInvalidRequest, "The active context changed, so nothing was done.", err.Error(), false)
+// clientError is apiError for when there is no client to send a request with.
+func clientError(err error) *AppError {
+	appErr := apiError(err, "unable to connect to the cluster")
+	if appErr.Code == ErrCodeInternalError {
+		appErr.Code = ErrCodeConnectionRefused
 	}
-	return NewAppError(ErrCodeConnectionRefused, "unable to connect to the cluster", err.Error(), false)
+	return appErr
 }
 
 // mutateWorkload runs a cluster mutation against contextName and, whatever the outcome,
@@ -70,9 +72,6 @@ func (b *KubeBridge) mutateWorkload(contextName, action, kind, namespace, name s
 	b.workloadCache.InvalidateWorkloads()
 	if err != nil {
 		slog.Error("Workload mutation failed", "action", action, "kind", kind, "namespace", namespace, "name", name, "error", err)
-		if appErr, ok := errors.AsType[*AppError](err); ok {
-			return appErr // mutate already explained it
-		}
 		return resourceError(err, action, kind, namespace, name)
 	}
 	return nil

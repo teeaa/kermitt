@@ -101,7 +101,6 @@ func main() {
 	// Initialize live IPC bridge
 	kubeBridge := ipc.NewKubeBridge(clientMgr)
 	kubeBridge.SetSettingsStore(settingsStore)
-	defer kubeBridge.Close()
 	appService.SetClientManager(clientMgr)
 
 	// Initialize native notification service
@@ -131,6 +130,7 @@ func main() {
 			if err := settingsStore.Flush(); err != nil {
 				slog.Error("Could not save the settings", "error", err)
 			}
+			kubeBridge.Close()
 		},
 	})
 

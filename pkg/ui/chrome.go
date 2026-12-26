@@ -275,7 +275,7 @@ func (m *mainWindow) openPicker(what string) {
 	}
 	choose := func(o pickerOption) {
 		m.close(pickerID + what)
-		if o.value == current {
+		if _, current, _ := m.pickerOptions(what); o.value == current {
 			return
 		}
 		if what == "context" {
@@ -298,7 +298,7 @@ func (m *mainWindow) openPicker(what string) {
 		p := m.pal
 		found := matches()
 		at = max(0, min(at, len(found)-1))
-		_, _, loading := m.pickerOptions(what)
+		_, current, loading := m.pickerOptions(what)
 		if len(found) == 0 {
 			message := "No " + what + "s"
 			if q := strings.TrimSpace(query); q != "" {

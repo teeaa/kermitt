@@ -107,6 +107,27 @@ func TestPickerFollowsWhatChangesWhileItIsOpen(t *testing.T) {
 	m.until(t, "the last context that is left", func() bool { return m.context == "acme-staging" })
 }
 
+type slowStart struct {
+	*fakeBridge
+	answer chan struct{}
+}
+
+func (b slowStart) GetInitialState() (*ipc.InitialBootstrapState, error) {
+	<-b.answer
+	return &ipc.InitialBootstrapState{ActiveContext: "acme-prod", ActiveNamespace: "default", Pods: fakePods()}, nil
+}
+
+func TestPickerOpenedDuringTheStartKnowsWhatIsActive(t *testing.T) {
+	b := slowStart{&fakeBridge{}, make(chan struct{})}
+	m := openMain(t, b)
+	m.openPicker("namespace")
+	m.until(t, "the list", func() bool { _, ok := m.ui.Bounds("option-0"); return ok && len(m.dirty) == 0 })
+	close(b.answer)
+	m.until(t, "the namespaces", func() bool { return m.namespace == "default" && len(m.namespaces) == 3 && len(m.dirty) == 0 })
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{}) // on the first line, which is all namespaces
+	m.until(t, "all namespaces", func() bool { return m.namespace == "all" })
+}
+
 // A screen reader can press the button of the other picker, which a click or the Tab key can't reach.
 func TestOpeningAPickerClosesTheOther(t *testing.T) {
 	m := openMain(t, &fakeBridge{})

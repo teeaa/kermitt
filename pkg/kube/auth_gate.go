@@ -1,6 +1,7 @@
 package kube
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -171,7 +172,17 @@ func (g *AuthGate) callBack() {
 // Informers pause during an interactive attempt. Others must not pause them, because that cancels their
 // requests, and one of those may be making the attempt.
 func (g *AuthGate) TryBeginAuth(interactive bool) (attempt uint64, err error) {
+	return g.tryBeginAuth(interactive, func() bool { return false })
+}
+
+// tryBeginAuth is TryBeginAuth for a caller that can be retired. One that is retired before a Reset can't
+// begin an attempt after it, which would hold up the next context.
+func (g *AuthGate) tryBeginAuth(interactive bool, retired func() bool) (attempt uint64, err error) {
 	g.mu.Lock()
+	if retired() {
+		g.mu.Unlock()
+		return 0, context.Canceled
+	}
 	if g.authInFlight {
 		g.mu.Unlock()
 		return 0, ErrAuthInProgress

@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -444,6 +446,64 @@ func TestGuardedExecAuthenticator_CloseCancelsInFlightExecWithoutMutatingGate(t 
 	snap := gate.Snapshot()
 	if snap.AuthFailedPending || snap.AuthInFlight {
 		t.Fatalf("expected clean gate after retired authenticator closed, got %+v", snap)
+	}
+}
+
+func TestGuardedExecAuthenticator_ContextSwitchDuringARequest(t *testing.T) {
+	gate := NewAuthGate()
+	gate.SetCallbacks(func(paused bool) { t.Errorf("the informers of the new context were told: paused %v", paused) }, nil, nil)
+	auth, err := NewGuardedExecAuthenticator(context.Background(), &clientcmdapi.ExecConfig{
+		Command:    "aws",
+		APIVersion: clientauthenticationv1.SchemeGroupVersion.String(),
+	}, nil, gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.runner = func(context.Context, string, []string, []string) ([]byte, []byte, error) {
+		t.Error("the plugin of the old context ran")
+		return nil, nil, context.Canceled
+	}
+	// The request finds that its credentials have expired, and then the context is switched
+	auth.cachedCreds = &execCredentials{token: "old", exp: time.Now().Add(-time.Hour)}
+	auth.now = func() time.Time {
+		auth.Close()
+		gate.Reset()
+		return time.Now()
+	}
+	if _, err := auth.getCredentials(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v", err)
+	}
+	auth.Wait()
+}
+
+func TestDefaultExecRunner_DoesNotWaitForWhatThePluginLeftBehind(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is not installed")
+	}
+	// Like a browser that was opened for the login, sleep keeps the output open
+	for name, tt := range map[string]struct {
+		script  string
+		timeout time.Duration
+		want    string
+		wantErr bool
+	}{
+		"finished": {"sleep 6 & echo token", time.Minute, "token\n", false},
+		"failed":   {"sleep 6 & exit 3", time.Minute, "", true},
+		"stopped":  {"sleep 6 & wait", 200 * time.Millisecond, "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), tt.timeout)
+			defer cancel()
+			began := time.Now()
+			out, _, err := defaultExecRunner(ctx, "sh", []string{"-c", tt.script}, os.Environ())
+			if string(out) != tt.want || (err != nil) != tt.wantErr {
+				t.Errorf("got %q, %v", out, err)
+			}
+			if took := time.Since(began); took > 4*time.Second {
+				t.Errorf("it took %v", took)
+			}
+		})
 	}
 }
 

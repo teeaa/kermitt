@@ -32,9 +32,10 @@ type shell struct {
 	session  string // empty while there is none
 	attempt  int    // goes up with every start and stop, so that a late session can tell it is not wanted
 	starting bool
-	early    []shellEvent // what came before the session's ID was known
-	work     chan func()  // input and sizes, in order and off the UI thread
-	left     bool         // the shell ended
+	early    []shellEvent  // what came before the session's ID was known
+	work     chan func()   // input and sizes, in order and off the UI thread
+	stopped  chan struct{} // closed along with work, which ends the session
+	left     bool          // the shell ended
 	problem  string
 	changed  func()
 }
@@ -191,8 +192,8 @@ func (s *shell) start() {
 	attempt := s.attempt
 	s.left, s.problem, s.starting, s.early = false, "", true, nil
 	_ = s.term.Clear()
-	work := make(chan func(), 4096)
-	s.work = work
+	work, stopped := make(chan func(), 4096), make(chan struct{})
+	s.work, s.stopped = work, stopped
 	go func() {
 		for do := range work {
 			do()
@@ -203,11 +204,19 @@ func (s *shell) start() {
 		Cols: uint16(s.columns), Rows: uint16(s.rows),
 	}
 	columns, rows := s.columns, s.rows
-	async(s.w, func() (string, error) { return s.w.Bridge.StartPodExec(request) }, func(session string, err error) {
+	async(s.w, func() (string, error) {
+		session, err := s.w.Bridge.StartPodExec(request)
+		if err == nil {
+			go func() { // from here, as a window that has closed does not run what follows
+				<-stopped
+				if err := s.w.Bridge.StopPodExec(session); err != nil {
+					slog.Debug("[EXEC] Could not stop the shell", "error", err)
+				}
+			}()
+		}
+		return session, err
+	}, func(session string, err error) {
 		if attempt != s.attempt {
-			if err == nil {
-				go func() { _ = s.w.Bridge.StopPodExec(session) }()
-			}
 			return
 		}
 		s.starting = false
@@ -232,24 +241,18 @@ func (s *shell) start() {
 // stop ends the session, if there is one.
 func (s *shell) stop() {
 	s.attempt++
+	s.session = ""
 	if s.work != nil {
 		close(s.work)
+		close(s.stopped)
 		s.work = nil
-	}
-	if session := s.session; session != "" {
-		s.session = ""
-		go func() {
-			if err := s.w.Bridge.StopPodExec(session); err != nil {
-				slog.Debug("[EXEC] Could not stop the shell", "error", err)
-			}
-		}()
 	}
 }
 
 func (s *shell) write(text string) { _, _ = s.term.Write([]byte(text)) }
 
 func (s *shell) end(problem string) {
-	s.session, s.left, s.problem = "", true, problem
+	s.left, s.problem = true, problem
 	s.stop()
 	if problem != "" {
 		s.write("\r\n\x1b[1;31m" + problem + "\x1b[0m\r\n")

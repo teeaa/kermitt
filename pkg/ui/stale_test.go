@@ -347,3 +347,41 @@ func TestALateLoadOfATabDoesNotReplaceANewerOne(t *testing.T) {
 		t.Errorf("the tab shows %q", slow.yaml)
 	}
 }
+
+// slowShells starts a shell only when it is told to.
+type slowShells struct {
+	*fakeBridge
+	answer chan struct{}
+}
+
+func (b slowShells) StartPodExec(r ipc.ExecRequest) (string, error) {
+	<-b.answer
+	return b.fakeBridge.StartPodExec(r)
+}
+
+func TestAShellThatStartsWhileItsWindowClosesIsStopped(t *testing.T) {
+	for _, answeredFirst := range []bool{false, true} {
+		b := slowShells{&fakeBridge{}, make(chan struct{})}
+		m := openMain(t, b)
+		b.emit = m.Emit
+		m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+		m.drawer.openShell(fakePods()[0])
+		s := m.drawer.active.shell
+		m.until(t, "the start", func() bool { return s.starting })
+		if answeredFirst {
+			close(b.answer)
+			time.Sleep(20 * time.Millisecond) // the answer waits for the UI thread, which never gets to it
+		}
+		m.ui.Close() // as the host does before it calls Close
+		m.win.view.Close()
+		if !answeredFirst {
+			close(b.answer)
+		}
+		for deadline := time.Now().Add(time.Second); !b.has("stop s1"); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Errorf("the shell goes on; answered before the window closed: %v", answeredFirst)
+				break
+			}
+		}
+	}
+}

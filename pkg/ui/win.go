@@ -222,6 +222,7 @@ func (w *win) redrawDirty() {
 			continue
 		}
 		focused := w.ui.Focused()
+		anchor, caret, typing := w.ui.Selection(focused)
 		body := w.regions[id]().ID(id + bodySuffix)
 		if err := w.ui.RemoveTree(id + bodySuffix); err != nil {
 			slog.Error("[UI] Could not redraw", "region", id, "error", err)
@@ -232,6 +233,9 @@ func (w *win) redrawDirty() {
 		}
 		if focused != "" && w.ui.Focused() != focused {
 			w.ui.RestoreFocus(focused)
+			if typing {
+				_ = w.ui.SetSelection(focused, anchor, caret)
+			}
 		}
 	}
 	// What is off screen is forgotten, along with the data it shows, such as the values of a Secret

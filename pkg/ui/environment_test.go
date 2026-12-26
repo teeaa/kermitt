@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -138,6 +139,33 @@ func TestDeletingInProductionNeedsTheName(t *testing.T) {
 	m.until(t, "the dialog to close", func() bool { return !m.isOpen("confirm") })
 	if !b.has("delete acme-prod default/" + pod.Name) {
 		t.Errorf("calls %q", b.calls)
+	}
+}
+
+func TestEnterSubmitsADialogOnce(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the context", func() bool { return m.context == "acme-prod" })
+
+	m.newPin()
+	m.until(t, "the name", func() bool { return len(m.dirty) == 0 && m.ui.Focus("pin-name") == nil })
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	m.ui.Flush()
+	if got := len(m.prefs.pins()); got != 1 || m.isOpen("pin") {
+		t.Errorf("%d pins, want 1; still open: %v", got, m.isOpen("pin"))
+	}
+
+	done := 0
+	m.openScale(workload{kind: "Deployment", name: "api", namespace: "default", total: 2}, func() { done++ })
+	m.until(t, "the field", func() bool { return len(m.dirty) == 0 && m.ui.Focus("scale-count") == nil })
+	_ = m.ui.SetSelection("scale-count", 0, 100)
+	m.ui.TextInput("1")
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
+	m.until(t, "one replica", func() bool { return done > 0 })
+	settled := time.Now().Add(50 * time.Millisecond) // a second call would run at the same time
+	m.until(t, "other calls", func() bool { return time.Now().After(settled) })
+	if done != 1 {
+		t.Errorf("scaled %d times, want once", done)
 	}
 }
 

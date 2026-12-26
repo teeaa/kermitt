@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,6 +110,29 @@ func TestOnlyTheListOnScreenIsRedrawn(t *testing.T) {
 	m.pods.loaded(nil, nil)
 	if len(m.dirty) != 0 {
 		t.Errorf("the pods, which are not on screen, redraw %v", m.dirty)
+	}
+}
+
+func TestTheTabsOfAViewShareOneSearch(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.selectResource("services")
+	both := m.view.(*pair)
+	services, ingresses := both.both[0].(*listView[ipc.ServiceSummary]), both.both[1].(*listView[ipc.IngressSummary])
+	services.search("web")
+	for i, tab := range []string{"Services 0", "Ingresses 0", "Ingresses 0", "Services 0"} { // also the one that is on already
+		m.until(t, "the tabs", func() bool { return len(m.dirty) == 0 && !services.loading && !ingresses.loading })
+		pressed := slices.ContainsFunc(m.ui.AccessibilityTree(), func(n fluidui.AccessibilityNode) bool {
+			return n.Name == tab && m.ui.PerformAccessibilityAction(n.ID, fluidui.AccessibilityActivate)
+		})
+		frames := 0
+		m.until(t, "the press to arrive", func() bool { frames++; return frames > 4 })
+		if a, b := services.query.Get(), ingresses.query.Get(); !pressed || a != "web" || i > 0 && b != "web" {
+			t.Fatalf("press %d, on %s: found it %v, and the searches are %q and %q", i, tab, pressed, a, b)
+		}
+	}
+	if both.active != 0 {
+		t.Error("the services are not shown again")
 	}
 }
 

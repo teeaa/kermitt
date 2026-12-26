@@ -154,9 +154,7 @@ func (s *Store) SetLastContext(contextName string) (savedNs string, err error) {
 	err = s.update(func(a *AppSettings) {
 		a.LastContext = contextName
 		savedNs = a.ContextNamespaces[contextName]
-		if savedNs != "" {
-			a.LastNamespace = savedNs
-		}
+		a.LastNamespace = savedNs // also if there is none, or it would open in that of the previous context
 	})
 	return savedNs, err
 }

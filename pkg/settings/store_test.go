@@ -62,6 +62,24 @@ func TestStorePersistenceAcrossRestarts(t *testing.T) {
 	}
 }
 
+func TestSetLastContext_LeavesTheNamespaceOfThePreviousOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	store := NewStoreAt(path)
+	if err := store.SetLastNamespace("staging", "payments"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SetLastContext("prod"); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewStoreAt(path)
+	if ns := restarted.GetNamespaceForContext("prod"); ns != "" {
+		t.Errorf("prod opens in %q, which was chosen in staging", ns)
+	}
+	if ns := restarted.GetNamespaceForContext("staging"); ns != "payments" {
+		t.Errorf("staging opens in %q, want payments", ns)
+	}
+}
+
 func TestDamagedSettingsAreBackedUp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	damaged := `{"lastContext": "prod", "preferences": {`

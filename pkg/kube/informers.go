@@ -330,8 +330,8 @@ func (im *InformerManager) IsPaused() bool {
 	return im.paused
 }
 
-// UpdateClientset moves to another cluster and the namespace on screen there, restarting informers if not
-// paused. See NewInformerManager and SetNamespace.
+// UpdateClientset moves to another cluster and the namespace on screen there. Informers that were started go
+// on there, if not paused; Start starts the others. See NewInformerManager and SetNamespace.
 func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface, contextName, namespace string) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
@@ -341,13 +341,8 @@ func (im *InformerManager) UpdateClientset(newClientset kubernetes.Interface, co
 	im.contextName = contextName
 	im.namespace = namespace
 	im.clusterForbidden = false
-	if newClientset != nil {
-		im.desiredRunning = true
-		if !im.paused {
-			im.startLocked()
-		}
-	} else {
-		im.desiredRunning = false
+	if im.desiredRunning && !im.paused {
+		im.startLocked()
 	}
 }
 

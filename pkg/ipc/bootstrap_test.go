@@ -4,12 +4,15 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/teeaa/kermitt/pkg/kube"
+	"github.com/teeaa/kermitt/pkg/settings"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -501,6 +504,90 @@ func TestSwitchContext_StopsWarmUpOfPreviousCluster(t *testing.T) {
 	if !b.informerManager.IsRunning() {
 		t.Error("the new cluster is not watched")
 	}
+}
+
+// emptyAPI has nothing in it, and keeps watches open.
+func emptyAPI(t *testing.T) *fakeAPI {
+	return newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch q := r.URL.Query(); {
+		case q.Get("sendInitialEvents") != "": // the newer way to list, which not every server has
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"BadRequest","code":400}`)
+		case q.Get("watch") != "":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			io.WriteString(w, `{"kind":"List","apiVersion":"v1","metadata":{"resourceVersion":"1"},"items":[]}`)
+		}
+	})
+}
+
+func TestGetInitialState_WatchesTheRestoredContext(t *testing.T) {
+	a, other := emptyAPI(t), emptyAPI(t)
+	b := newBridgeFor(t, apiContext{"a", a}, apiContext{"b", other})
+	store := settings.NewStoreAt(filepath.Join(t.TempDir(), "settings.json"))
+	if _, err := store.SetLastContext("b"); err != nil {
+		t.Fatal(err)
+	}
+	b.SetSettingsStore(store)
+	state, err := b.GetInitialState()
+	if err != nil || state.ActiveContext != "b" {
+		t.Fatalf("got %+v, %v, want context b", state, err)
+	}
+	waitForPods(t, b)
+	if n := a.count(http.MethodGet, "/api/v1/pods"); n != 0 {
+		t.Errorf("the default context is watched instead of the restored one")
+	}
+}
+
+func TestGetInitialState_TakesTheNamespaceOfTheRestoredContext(t *testing.T) {
+	b := newBridgeFor(t, apiContext{"a", emptyAPI(t)}, apiContext{"b", emptyAPI(t)})
+	path := os.Getenv("KUBECONFIG")
+	config, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config = []byte(strings.Replace(string(config), "{cluster: a,", "{namespace: only-in-a, cluster: a,", 1))
+	if err := os.WriteFile(path, config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := settings.NewStoreAt(filepath.Join(t.TempDir(), "settings.json"))
+	if _, err := store.SetLastContext("b"); err != nil {
+		t.Fatal(err)
+	}
+	b.SetSettingsStore(store)
+	if err := b.clientManager.SwitchContext("b"); err != nil { // as main does
+		t.Fatal(err)
+	}
+	state, err := b.GetInitialState()
+	if err != nil || state.ActiveContext != "b" || state.ActiveNamespace != "default" {
+		t.Errorf("got %+v, %v, want namespace default of context b", state, err)
+	}
+}
+
+// Refresh asks for the initial state again while there is no context.
+func TestGetInitialState_UsesAKubeconfigThatAppearsLater(t *testing.T) {
+	newBridgeFor(t, apiContext{"a", emptyAPI(t)})
+	path := os.Getenv("KUBECONFIG")
+	if err := os.Rename(path, path+".later"); err != nil {
+		t.Fatal(err)
+	}
+	b := NewKubeBridge(kube.NewClientManager())
+	t.Cleanup(b.Close)
+	if state, err := b.GetInitialState(); err != nil || state.ActiveContext != "" {
+		t.Fatalf("got %+v, %v without a kubeconfig", state, err)
+	}
+	if err := os.Rename(path+".later", path); err != nil {
+		t.Fatal(err)
+	}
+	state, err := b.GetInitialState()
+	if err != nil || state.ActiveContext != "a" {
+		t.Fatalf("got %+v, %v, want context a", state, err)
+	}
+	if _, err := b.clientManager.GetClientsetForContext("a"); err != nil {
+		t.Errorf("the context on screen can't be changed: %v", err)
+	}
+	waitForPods(t, b)
 }
 
 func TestClose_EndsWarmUpAndKeepsInformersStopped(t *testing.T) {

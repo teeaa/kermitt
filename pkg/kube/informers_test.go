@@ -178,6 +178,7 @@ func TestInformerManager_EventsNameTheirContext(t *testing.T) {
 		}
 	})
 	defer im.Stop()
+	im.Start()
 	for _, name := range []string{"staging", "prod"} {
 		im.UpdateClientset(fake.NewSimpleClientset(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}}), name, "")
 		select {

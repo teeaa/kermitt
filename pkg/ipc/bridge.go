@@ -366,6 +366,7 @@ func (b *KubeBridge) SwitchContext(contextName string) error {
 			slog.Error("SwitchContext: no live updates, as there is no client for them", "context", contextName, "error", err)
 		}
 		b.informerManager.UpdateClientset(streaming, contextName, toK8sNamespace(nextNamespace))
+		b.informerManager.Start() // if the switch came before the warm-up did
 	}
 
 	b.mu.Lock()

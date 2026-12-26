@@ -50,6 +50,7 @@ type inspectorTab struct {
 	load func() (tabContent, error)
 	tabContent
 	err error
+	seq int // counts the loads, so that only the latest one is shown
 }
 
 type tabContent struct {
@@ -75,8 +76,10 @@ func (m *mainWindow) inspect(title, subtitle, tab string, tabs func(d *inspector
 func (d *inspector) show(t *inspectorTab) {
 	d.active, t.tabContent, t.err = t, tabContent{n: t.n}, nil
 	d.redraw()
+	t.seq++
+	seq := t.seq
 	async(d.m.win, t.load, func(c tabContent, err error) {
-		if d.open() {
+		if d.open() && seq == t.seq {
 			t.tabContent, t.err = c, err
 			d.redraw()
 		}

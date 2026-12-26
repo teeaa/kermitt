@@ -321,3 +321,29 @@ func TestPressingWhatIsGoneDoesNothing(t *testing.T) {
 	m.pods.move(300, 5, 32)
 	m.pods.release(300, 5)
 }
+
+func TestALateLoadOfATabDoesNotReplaceANewerOne(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	loads := make(chan chan string)
+	slow := &inspectorTab{choice: choice{value: "slow", label: "Slow"}, load: func() (tabContent, error) {
+		answer := make(chan string)
+		loads <- answer
+		return tabContent{yaml: <-answer}, nil
+	}}
+	other := &inspectorTab{choice: choice{value: "other", label: "Other"}, load: func() (tabContent, error) { return tabContent{}, nil }}
+	var d *inspector
+	m.inspect("api", "", "slow", func(of *inspector) []*inspectorTab { d = of; return []*inspectorTab{slow, other} })
+	first := <-loads
+	d.show(other)
+	d.show(slow)
+	second := <-loads
+
+	second <- "new"
+	m.until(t, "the newer load", func() bool { return slow.yaml == "new" })
+	first <- "old"
+	settled := time.Now().Add(50 * time.Millisecond)
+	m.until(t, "the late load", func() bool { return time.Now().After(settled) })
+	if slow.yaml != "new" {
+		t.Errorf("the tab shows %q", slow.yaml)
+	}
+}

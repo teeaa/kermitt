@@ -468,7 +468,11 @@ func (p *logPane) openMore() {
 				p.w.toast("There are no log streams to open in a new window")
 				return
 			}
-			p.popOut(LogTarget{Title: p.title, Context: p.context, Streams: targets, Previous: p.previous})
+			target := LogTarget{Title: p.title, Context: p.context, Streams: targets, Previous: p.previous}
+			if p.followsPods() {
+				target.Kind, target.Name = p.kind, p.target
+			}
+			p.popOut(target)
 		}})
 	}
 	p.w.openMenuUnder("log-more", append(items, menuLine, menuItem{icon: lucide.Trash, label: "Clear logs", do: p.clear}))

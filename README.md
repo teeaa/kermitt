@@ -22,6 +22,8 @@ In the picture, a checkout fails. The storefront, the checkout API and the payme
 
 Select pods with <kbd>Cmd</kbd> or <kbd>Ctrl</kbd> and choose **View combined logs**, or open the logs of a whole deployment. Each pod gets its own colour, and you can mute, remove or add pods while the stream runs. One tab can follow up to 25 pods.
 
+The log of a workload also picks up its new pods as they start, so you can watch a rollout from one tab. When a container restarts or the network drops, the log goes on where it stopped, and a line shows where the container restarted.
+
 ### Filters and highlights
 
 Hide health checks, show only errors, or colour every trace ID, latency and HTTP 5xx. Rules can be plain text or regular expressions, and there are ready-made ones for the common cases. Save a set as a preset and apply it to any other log in two clicks.
@@ -46,7 +48,7 @@ You can also:
 
 ### You can tell when you are in production
 
-Kermitt reads the environment from the context name. In production the whole top bar turns red. Before Kermitt changes anything, it checks that the cluster on the screen is still the active one.
+Kermitt reads the environment from the context name. If the guess is wrong, set it yourself with the label button in the list of contexts. In production the whole top bar turns red. Before Kermitt changes anything, it checks that the cluster on the screen is still the active one. Under **Settings > Safety** you can make it ask for the name before it deletes something in production.
 
 ![Red top bar in a production context, with the list of contexts open and pinned pods in the sidebar](assets/production-context.png)
 
@@ -57,6 +59,8 @@ Pin a pod and get back to it with one click, whichever cluster and namespace you
 ### Shells and files
 
 Open a shell in a container in a tab next to your logs. To copy files, browse the container's file system instead of typing paths for `kubectl cp`.
+
+**Forward port…** in the menu of a pod or service makes one of its ports available on `127.0.0.1`. The top bar shows how many forwards are open, and lists them with a button to stop each. They all stop when you switch to another cluster.
 
 <p align="center">
   <img width="600" alt="Dialog for copying files, with a folder of the container open" src="assets/copy-files.png" />

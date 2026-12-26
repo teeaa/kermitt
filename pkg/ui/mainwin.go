@@ -60,6 +60,7 @@ type mainWindow struct {
 	expandedError      string
 	monitor            alertMonitor
 	appLog             *appLog // nil unless it is open
+	forwards           []ipc.PortForward
 
 	resource string
 	pods     *podsView
@@ -99,6 +100,8 @@ func newMainWindow(w *win) *mainWindow {
 				m.redraw("sidebar", "topbar", "drawer-tabs")
 			case zoomKey:
 				m.redraw("sidebar") // its width follows the zoom
+			case environmentsKey:
+				m.redraw("topbar", "picker-list")
 			case densityKey, quickToolsKey:
 				w.view.Invalidate()
 			}
@@ -318,6 +321,10 @@ func (m *mainWindow) event(name string, data any) {
 	case ipc.EventResourceChanged:
 		if e, ok := data.(ipc.ResourceChangeEvent); ok && e.ResourceType == "namespace" && !m.hidden {
 			m.loadNamespaces()
+		}
+	case ipc.EventPortForwardsChanged:
+		if c, ok := data.(ipc.PortForwardsChanged); ok {
+			m.forwardsChanged(c)
 		}
 	case EventHidden:
 		m.setHidden(data == true)

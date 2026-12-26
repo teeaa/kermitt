@@ -139,18 +139,18 @@ func (p palette) environment(env environment) (ink, background color.NRGBA) {
 	return p.accent, p.tint()
 }
 
-func (p palette) environmentBadge(context string) (fluidui.Element, bool) {
-	env, label := classifyEnvironment(context)
+func (w *win) environmentBadge(context string) (fluidui.Element, bool) {
+	env, label := w.prefs.environment(context)
 	if label == "" {
 		return row(), false
 	}
-	ink, background := p.environment(env)
+	ink, background := w.pal.environment(env)
 	return row(text(label, textSmall, ink).Weight(600)).Padding(0, 6).Height(fluidui.Px(18)).Radius(4).Background(fluidui.Solid(background)).NoShrink(), true
 }
 
 func (m *mainWindow) topbar() fluidui.Element {
 	p := m.pal
-	env, _ := classifyEnvironment(m.context)
+	env, _ := m.prefs.environment(m.context)
 	background, edge := p.surface, p.control
 	if env == envProduction { // seen from any view before anything is changed there
 		background, edge = p.roseBg, p.rose
@@ -161,7 +161,7 @@ func (m *mainWindow) topbar() fluidui.Element {
 	}
 
 	var context []fluidui.Element
-	if b, ok := p.environmentBadge(m.context); ok {
+	if b, ok := m.environmentBadge(m.context); ok {
 		context = append(context, b)
 	}
 	context = append(context, clipped(cmp.Or(m.context, "Choose a context"), textBody, p.text).Weight(500).MaxWidth(fluidui.Px(288)))
@@ -186,6 +186,9 @@ func (m *mainWindow) topbar() fluidui.Element {
 			label, false,
 			// The number is for the whole cluster, so nothing else may hide any of them
 			func() { m.showPods("all", "", "ISSUES") }))
+	}
+	if len(m.forwards) > 0 {
+		parts = append(parts, m.forwardsButton())
 	}
 	parts = append(parts, iconButton("Settings (Cmd+,)", lucide.Settings, controlH, m.openSettings))
 	return stack(
@@ -266,6 +269,11 @@ func (m *mainWindow) openPicker(what string) {
 		reload = m.loadNamespaces
 	}
 	const rowHeight = 34.0
+	labelling := "" // the context whose environment is being chosen
+	width := 330.0
+	if what == "context" {
+		width = 420 // for the environments
+	}
 	list := func() fluidui.Element {
 		found := matches()
 		at = max(0, min(at, len(found)-1))
@@ -280,6 +288,7 @@ func (m *mainWindow) openPicker(what string) {
 			return row(text(message, textBody, p.muted)).Padding(4, 12, 12, 12)
 		}
 		var rows []fluidui.Element
+		height := float64(len(found))*rowHeight + 4
 		for i, o := range found {
 			check := icon(lucide.Check, 16, p.accent)
 			if o.value != current {
@@ -287,16 +296,32 @@ func (m *mainWindow) openPicker(what string) {
 			}
 			e := row(check, clipped(o.label, textBody, p.text).Grow(1)).Gap(8).Padding(0, 8).Height(fluidui.Px(rowHeight)).Radius(6).Fluid()
 			if what == "context" {
-				if b, ok := p.environmentBadge(o.value); ok {
+				if b, ok := m.environmentBadge(o.value); ok {
 					e.Children = append(e.Children, b)
 				}
+				e.Children = append(e.Children, iconButton("Set the environment of "+o.label, lucide.Tag, smallH, func() {
+					if labelling == o.value {
+						labelling = ""
+					} else {
+						labelling = o.value
+					}
+					m.redraw("picker-list")
+				}).ID("environment-"+strconv.Itoa(i)))
 			}
 			if i == at {
 				e = e.Background(fluidui.Solid(p.hover))
 			}
 			rows = append(rows, m.pressable(e.ID("option-"+strconv.Itoa(i)), o.label, o.value == current, func() { choose(o) }).TabDisabled())
+			if what == "context" && o.value == labelling {
+				height += rowHeight + 4
+				rows = append(rows, row(m.segmented("Environment of "+o.label, []choice{
+					{value: guessEnvironment, label: "Auto"}, {value: string(envProduction), label: "Production"}, {value: string(envStaging), label: "Staging"},
+					{value: string(envDev), label: "Development"}, {value: string(envUnknown), label: "None"},
+				}, string(m.prefs.chosenEnvironment(o.value)), func(env string) { m.prefs.setEnvironment(o.value, environment(env)) })).
+					Height(fluidui.Px(rowHeight+4)).Padding(0, 8).NoShrink())
+			}
 		}
-		return m.scroll("picker-scroll", stack(rows...).Padding(0, 4, 4, 4).Fluid()).Height(fluidui.Px(min(288, float64(len(found))*rowHeight+4))).Fluid()
+		return m.scroll("picker-scroll", stack(rows...).Padding(0, 4, 4, 4).Fluid()).Height(fluidui.Px(min(288, height))).Fluid()
 	}
 	field := fluidui.NewInput(fluidui.InputProps{Placeholder: "Search " + what + "s", OnChange: func(s string) {
 		query, at = s, 0
@@ -325,7 +350,7 @@ func (m *mainWindow) openPicker(what string) {
 		}
 		return true
 	}
-	m.openPopover(pickerID+what, "choose-"+what, 330, "picker-search",
+	m.openPopover(pickerID+what, "choose-"+what, width, "picker-search",
 		row(field, m.region("picker-reload", func() fluidui.Element {
 			if _, _, loading := m.pickerOptions(what); loading {
 				return fluidui.NewSpinner().Width(fluidui.Px(controlH)).Height(fluidui.Px(controlH)).Padding(8)

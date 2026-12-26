@@ -28,6 +28,8 @@ type LogTarget struct {
 	Context  string // the cluster that the pods are in
 	Streams  []LogStream
 	Previous bool // the logs of the run before the last restart
+
+	Kind, Name string // the workload whose new pods are added, if any
 }
 
 // App is the state that all windows share.

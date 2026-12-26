@@ -383,7 +383,7 @@ func TestMapPodToSummary_DefaultContainerFirst(t *testing.T) {
 
 func TestKubeBridge_GetControllerPods_Validation(t *testing.T) {
 	bridgeNoCM := NewKubeBridge(nil)
-	pods, err := bridgeNoCM.GetControllerPods("default", "Deployment", "my-deploy")
+	pods, err := bridgeNoCM.GetControllerPods("a", "default", "Deployment", "my-deploy")
 	if err == nil {
 		t.Fatal("expected error when clientManager is nil")
 	}

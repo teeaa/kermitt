@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -118,9 +120,78 @@ func TestDrawerFollowsAllPodsOfAWorkload(t *testing.T) {
 		t.Errorf("%d lines with a pod hidden", len(pane.visible))
 	}
 	pane.remove(pane.streams[0])
-	if pane.title != "Combined (2 pods)" {
+	if pane.title != "api (2 pods)" {
 		t.Errorf("title after removing a pod %q", pane.title)
 	}
+}
+
+func TestDrawerFollowsNewPodsOfAWorkload(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openWorkload("Deployment", "api", "default")
+	pane := m.drawer.active.pane
+	m.until(t, "the first pods", func() bool { return len(pane.streams) == 3 && !pane.any(streamConnecting) })
+	pod := func(action, name, phase string) {
+		b.emit(ipc.EventResourceChanged, ipc.ResourceChangeEvent{ResourceType: "pod", Action: action, Name: name, Namespace: "default", Context: "acme-prod", Phase: phase})
+	}
+	follows := func(name string) bool {
+		return slices.ContainsFunc(pane.streams, func(s *podStream) bool { return s.Pod == name && s.state == streamLive })
+	}
+
+	// A StatefulSet gives a new pod the old name
+	again := pane.streams[0].Pod
+	pod("delete", again, "Terminated")
+	m.until(t, "the pod to end", func() bool { return pane.streams[0].gone && pane.title == "api (2 pods)" })
+	pod("update", again, "Running")
+	m.until(t, "the new pod", func() bool { return follows(again) && pane.title == "api (3 pods)" })
+
+	name := func(i int) string { return fmt.Sprintf("api-new-%02d", i) }
+	b.mu.Lock()
+	for i := range maxStreams {
+		b.extra = append(b.extra, ipc.PodSummary{Name: name(i), Namespace: "default", Containers: []string{"app"}})
+	}
+	b.mu.Unlock()
+	pod("update", "another-1", "Running")
+	pod("add", name(0), "Pending")
+	for i := range maxStreams {
+		pod("update", name(i), "Running")
+	}
+	m.until(t, "as many pods as fit", func() bool { return len(pane.streams) == maxStreams && !pane.any(streamConnecting) })
+	if pane.title != "api (25 of 28 pods)" || follows("another-1") || pane.others["another-1"] != podUnwanted {
+		t.Errorf("title %q, others %v", pane.title, pane.others)
+	}
+
+	first := pane.streams[0].Pod
+	pod("delete", first, "Terminated")
+	m.until(t, "a waiting pod to take the place", func() bool {
+		return pane.title == "api (25 of 27 pods)" && len(pane.streams) == maxStreams && !pane.any(streamConnecting) && !follows(first)
+	})
+	if !pane.text.following {
+		t.Error("the log does not follow new lines any more")
+	}
+}
+
+func TestLogShowsRestartsAndReconnects(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openPod(fakePods()[0], false)
+	pane := m.drawer.active.pane
+	m.until(t, "the log", func() bool { return len(pane.lines) == len(fakeLines) && pane.any(streamLive) })
+	id := pane.streams[0].id
+	b.emit(ipc.EventLogStreamStatus, ipc.StreamStatusPayload{StreamID: id, Status: ipc.StreamReconnecting})
+	m.until(t, "the interruption", func() bool { _, state := pane.state(); return state == "Reconnecting…" && !pane.ended() })
+	b.emit(ipc.EventLogStreamStatus, ipc.StreamStatusPayload{StreamID: id, Status: ipc.StreamRestarted})
+	b.emit(ipc.EventLogStreamData, []ipc.LogPayload{{StreamID: id, Line: "hello again"}})
+	m.until(t, "the new lines", func() bool { return len(pane.lines) == len(fakeLines)+2 && pane.any(streamLive) })
+	if l := pane.lines[len(fakeLines)]; !l.banner || !strings.Contains(l.text, "restarted") {
+		t.Errorf("before the new lines is %+v", l)
+	}
+	b.emit(ipc.EventLogStreamStatus, ipc.StreamStatusPayload{StreamID: id, Status: ipc.StreamReconnecting})
+	m.until(t, "the interruption", func() bool { return pane.any(streamReconnecting) })
+	m.drawer.close()
+	m.until(t, "the stream to stop", func() bool { return b.has("stop " + id) })
 }
 
 func TestDrawerRunsAShell(t *testing.T) {

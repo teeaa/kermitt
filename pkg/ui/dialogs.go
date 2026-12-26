@@ -26,8 +26,11 @@ type confirmation struct {
 func (m *mainWindow) confirm(c confirmation) {
 	const id = "confirm"
 	context, force, running, failure := m.context, false, false, ""
+	env, _ := m.prefs.environment(context)
+	mustType, typed := c.danger && env == envProduction && m.prefs.typeToDelete(), ""
+	blocked := func() bool { return running || m.switching || mustType && strings.TrimSpace(typed) != c.name }
 	run := func() {
-		if running || m.switching {
+		if blocked() {
 			return
 		}
 		running, failure = true, ""
@@ -60,6 +63,15 @@ func (m *mainWindow) confirm(c confirmation) {
 			text("Stops the containers at once, without time to shut down cleanly.", textBody, m.pal.muted).Padding(0, 0, 0, 24),
 		).Gap(2))
 	}
+	focus := "confirm-cancel" // the safe choice
+	if mustType {
+		focus = "confirm-name"
+		label := "Type " + c.name + " to delete it in production"
+		content = append(content, m.labelled(label, fluidui.NewInput(fluidui.InputProps{OnChange: func(s string) {
+			typed = s
+			m.redraw("confirm-footer")
+		}}).ID(focus).Height(fluidui.Px(controlH)).WithFontFamily(fluidui.MonospaceFont).AccessibleName(label).Fluid(), ""))
+	}
 	content = append(content,
 		m.region("confirm-error", func() fluidui.Element { return m.notice(failure, toneBad) }),
 		m.region("confirm-footer", func() fluidui.Element {
@@ -67,14 +79,13 @@ func (m *mainWindow) confirm(c confirmation) {
 			if c.danger {
 				variant = fluidui.Destructive
 			}
-			do := button(c.title, variant, noIcon, run).Disabled(running || m.switching)
+			do := button(c.title, variant, noIcon, run).ID("confirm-do").Disabled(blocked())
 			if running {
 				do = row(fluidui.NewSpinner().Width(fluidui.Px(16)).Height(fluidui.Px(16)), do).Gap(8)
 			}
 			return row(spacer(), button("Cancel", fluidui.Outline, noIcon, func() { m.close(id) }).ID("confirm-cancel").Disabled(running), do).Gap(8)
 		}))
-	// The safe choice gets the focus
-	m.open(dialog{id: id, title: c.title, width: 460, footer: "confirm-footer", focus: "confirm-cancel"}, content...)
+	m.open(dialog{id: id, title: c.title, width: 460, footer: "confirm-footer", focus: focus}, content...)
 }
 
 // fact is a label and a value beside it.

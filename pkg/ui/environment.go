@@ -60,3 +60,44 @@ func classifyEnvironment(context string) (environment, string) {
 	}
 	return envUnknown, ""
 }
+
+const (
+	environmentsKey  = "kermitt:context-environments" // by context; those that are not in it are guessed
+	typeToDeleteKey  = "kermitt:type-name-to-delete-in-production"
+	guessEnvironment = "auto"
+)
+
+// environment is the kind of cluster that a context is for, and the label of its badge: what the user chose,
+// or else what its name suggests.
+func (p *prefs) environment(context string) (environment, string) {
+	switch chosen := p.chosenEnvironment(context); chosen {
+	case guessEnvironment:
+		return classifyEnvironment(context)
+	case envProduction:
+		return chosen, "PROD"
+	case envStaging:
+		return chosen, "STAGE"
+	case envDev:
+		return chosen, "DEV"
+	}
+	return envUnknown, ""
+}
+
+func (p *prefs) chosenEnvironment(context string) environment {
+	if env, ok := loadJSON(p, environmentsKey, map[string]environment{})[context]; ok {
+		return env
+	}
+	return guessEnvironment
+}
+
+func (p *prefs) setEnvironment(context string, env environment) {
+	all := loadJSON(p, environmentsKey, map[string]environment{})
+	if env == guessEnvironment {
+		delete(all, context)
+	} else {
+		all[context] = env
+	}
+	p.setJSON(environmentsKey, all)
+}
+
+func (p *prefs) typeToDelete() bool { return p.choice(typeToDeleteKey, "false", "true") == "true" }

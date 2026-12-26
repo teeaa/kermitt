@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -51,6 +52,7 @@ type streamState int
 const (
 	streamConnecting streamState = iota
 	streamLive
+	streamReconnecting
 	streamEnded
 	streamFailed
 )
@@ -62,6 +64,11 @@ type podStream struct {
 	color uint32
 	state streamState
 	gone  bool // its pod was deleted
+}
+
+// open is whether the backend still reads the stream.
+func (s *podStream) open() bool {
+	return s.id != "" && (s.state == streamLive || s.state == streamReconnecting)
 }
 
 func (s *podStream) podKey() string { return s.Namespace + "/" + s.Pod }
@@ -96,6 +103,8 @@ type logPane struct {
 	span      timeRange
 	streams   []*podStream
 	hidden    map[string]bool // pods whose lines are not shown
+	others    map[string]podFate
+	looking   bool // for the workload's new pods
 	details   []ipc.ContainerDetail
 
 	lines    []*logLine
@@ -122,7 +131,7 @@ type logPane struct {
 func newLogPane(w *win, kind, namespace, target, title string) *logPane {
 	p := &logPane{
 		w: w, kind: kind, namespace: namespace, target: target, title: title, span: timeRanges[0], resolved: true,
-		hidden: map[string]bool{}, text: newLogText(w), query: fluidui.NewProperty(""),
+		hidden: map[string]bool{}, others: map[string]podFate{}, text: newLogText(w), query: fluidui.NewProperty(""),
 		changed: func() {}, active: func() bool { return true },
 	}
 	p.text.followed = func() { w.redraw("log-bar") }
@@ -176,6 +185,24 @@ func (p *logPane) start(s *podStream, started func()) {
 				timestamp: l.Timestamp, text: l.Line, isStderr: l.IsStderr, color: s.color,
 			}))
 		},
+		status: func(status string) {
+			if status == ipc.StreamRestarted {
+				what := fmt.Sprintf("Pod %q", s.Pod)
+				if s.Container != "" {
+					what = fmt.Sprintf("Container %q of pod %q", s.Container, s.Pod)
+				}
+				p.enqueue(generation, bannerLine(s.LogStream, what+" restarted"))
+			}
+			p.w.post(current(func() {
+				switch {
+				case s.state == streamEnded || s.state == streamFailed:
+				case status == ipc.StreamReconnecting:
+					s.state = streamReconnecting
+				default:
+					s.state = streamLive
+				}
+			}))
+		},
 		end: func(reason string) {
 			p.w.post(current(func() {
 				if s.state != streamFailed {
@@ -208,6 +235,9 @@ func (p *logPane) start(s *podStream, started func()) {
 		s.id = id
 		if s.state == streamConnecting {
 			s.state = streamLive
+		}
+		if !p.any(streamFailed) {
+			p.problem = ""
 		}
 		if started != nil {
 			started()
@@ -245,8 +275,9 @@ func (p *logPane) stop() {
 	p.generation++
 	p.queue = nil
 	p.mu.Unlock()
+	p.looking = false
 	for _, s := range p.streams {
-		if s.id != "" && s.state == streamLive {
+		if s.open() {
 			p.stopStream(s.id)
 		}
 		s.id = ""
@@ -258,24 +289,44 @@ func (p *logPane) restart() {
 	p.stop()
 	p.lines, p.problem = nil, ""
 	p.text.following = !p.previous
+	if p.followsPods() {
+		p.streams = slices.DeleteFunc(p.streams, func(s *podStream) bool { return s.gone })
+	}
 	p.refilter()
 	p.startAll()
 	p.stateChanged()
 }
 
 func (p *logPane) remove(s *podStream) {
-	if s.id != "" && s.state == streamLive {
+	if s.open() {
 		p.stopStream(s.id)
 	}
+	p.others[s.Pod] = podUnwanted
 	p.streams = slices.DeleteFunc(p.streams, func(o *podStream) bool { return o == s })
 	p.retitle()
 	p.stateChanged()
 }
 
 func (p *logPane) retitle() {
-	if !p.renamed {
-		p.title = streamsTitle(p.streams)
+	if p.renamed {
+		return
 	}
+	if !p.followsPods() {
+		p.title = streamsTitle(p.streams)
+		return
+	}
+	pods := map[string]bool{}
+	for _, s := range p.streams {
+		if !s.gone {
+			pods[s.Pod] = true
+		}
+	}
+	for pod, fate := range p.others {
+		if fate == podWaiting {
+			pods[pod] = true
+		}
+	}
+	p.title = p.target + " (" + podCount(len(pods)) + ")"
 }
 
 // addPod follows another pod too.
@@ -294,6 +345,127 @@ func (p *logPane) addPod(pod ipc.PodSummary) {
 		p.retitle()
 	})
 	p.stateChanged()
+}
+
+// ---- New pods of a workload ----
+
+const lookAfter = 500 * time.Millisecond // new pods often come together
+
+// podFate is what is known of a pod in the workload's namespace that has no stream.
+type podFate int
+
+const (
+	podNew      podFate = iota + 1 // whose it is is not known yet
+	podWaiting                     // the workload's, but there are maxStreams already
+	podUnwanted                    // not the workload's, or removed by the user
+)
+
+// followsPods is whether the pane shows a workload, whose new pods are added as they start.
+func (p *logPane) followsPods() bool {
+	return p.kind != "Pod" && p.kind != "Combined" && !p.previous
+}
+
+func (p *logPane) room() bool {
+	n := 0
+	for _, s := range p.streams {
+		if s.state != streamEnded {
+			n++
+		}
+	}
+	return n < maxStreams
+}
+
+// podStarted follows a pod that runs now, if it is the workload's.
+func (p *logPane) podStarted(name, phase string) {
+	known := false
+	for _, s := range p.streams {
+		if s.Pod != name {
+			continue
+		}
+		known = true
+		// It was not ready for its logs to be read, or a StatefulSet made it again
+		if phase == "Running" && (s.gone || s.state == streamFailed) {
+			p.start(s, p.retitle)
+			p.stateChanged()
+		}
+	}
+	if !known && p.others[name] == 0 {
+		p.others[name] = podNew
+		p.look()
+	}
+}
+
+// look asks which of the new pods are the workload's, and adds those as far as there is room.
+func (p *logPane) look() {
+	has := func(fate podFate) bool {
+		for _, f := range p.others {
+			if f == fate {
+				return true
+			}
+		}
+		return false
+	}
+	if p.looking || !p.resolved || !p.followsPods() {
+		return
+	}
+	if !has(podNew) && (!has(podWaiting) || !p.room()) {
+		return
+	}
+	p.looking = true
+	generation := p.generation
+	time.AfterFunc(lookAfter, func() {
+		p.w.post(func() {
+			if generation != p.generation {
+				return
+			}
+			asked := maps.Clone(p.others)
+			async(p.w, func() ([]ipc.PodSummary, error) {
+				return p.w.Bridge.GetControllerPods(p.context, p.namespace, p.kind, p.target)
+			}, func(pods []ipc.PodSummary, err error) {
+				if generation != p.generation {
+					return
+				}
+				p.looking = false
+				for name, fate := range asked {
+					if fate == podUnwanted || p.others[name] != fate {
+						continue
+					}
+					i := slices.IndexFunc(pods, func(pod ipc.PodSummary) bool { return pod.Name == name })
+					switch {
+					case err != nil:
+						delete(p.others, name) // its next change asks again
+					case i < 0:
+						p.others[name] = podUnwanted
+					case slices.ContainsFunc(p.streams, func(s *podStream) bool { return s.Pod == name }):
+						delete(p.others, name) // the user added it
+					case !p.room():
+						p.others[name] = podWaiting
+					default:
+						delete(p.others, name)
+						p.makeRoom()
+						p.addPod(pods[i])
+					}
+				}
+				if err != nil {
+					slog.Warn("[LOGS] Could not look for new pods", "kind", p.kind, "name", p.target, "error", err)
+				}
+				p.retitle()
+				p.stateChanged()
+			})
+		})
+	})
+}
+
+// makeRoom drops the oldest stream that ended when there are too many.
+func (p *logPane) makeRoom() {
+	i := slices.IndexFunc(p.streams, func(s *podStream) bool { return s.state == streamEnded })
+	if len(p.streams) < maxStreams || i < 0 {
+		return
+	}
+	if s := p.streams[i]; !s.gone {
+		p.others[s.Pod] = podUnwanted
+	}
+	p.streams = slices.Delete(p.streams, i, i+1)
 }
 
 func firstContainer(pod ipc.PodSummary) string {
@@ -414,7 +586,7 @@ func (p *logPane) any(state streamState) bool {
 
 // ended is whether no more lines will come.
 func (p *logPane) ended() bool {
-	return p.resolved && !p.any(streamLive) && !p.any(streamConnecting)
+	return p.resolved && !p.any(streamLive) && !p.any(streamConnecting) && !p.any(streamReconnecting)
 }
 
 func (p *logPane) terminated() bool {
@@ -433,24 +605,47 @@ func (p *logPane) state() (statusTone, string) {
 		return toneWarn, "Previous logs"
 	case p.any(streamLive):
 		return toneOK, "Live"
+	case p.any(streamReconnecting):
+		return toneBusy, "Reconnecting…"
+	case p.followsPods() && len(p.streams) == 0:
+		return toneIdle, "No pods"
 	}
 	return toneIdle, "Ended"
 }
 
 func (p *logPane) stateChanged() {
+	p.look() // as there can be room for another pod now
 	p.changed()
 	if p.active() {
 		p.w.redraw("log-bar", "log-body", "log-note", "log-foot")
 	}
 }
 
-// event ends the logs of a pod that is gone.
+// bannerLine is a line of the pane's own between those of a container.
+func bannerLine(s LogStream, message string) *logLine {
+	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	l := newLogLine(logLine{
+		namespace: s.Namespace, pod: s.Pod, container: s.Container, timestamp: now, banner: true, text: message + " (" + now + ")",
+	})
+	l.level, l.hasJSON = levelWarn, false
+	return l
+}
+
+// event ends the logs of a pod that is gone, and follows new ones of a workload.
 func (p *logPane) event(data any) {
 	e, ok := data.(ipc.ResourceChangeEvent)
 	if !ok || e.ResourceType != "pod" || e.Context != "" && e.Context != p.context {
 		return
 	}
-	if e.Action != "delete" && e.Phase != "Terminated" && e.Phase != "Failed" && e.Phase != "Completed" {
+	if p.followsPods() && e.Namespace == p.namespace {
+		if e.Action == "delete" {
+			delete(p.others, e.Name)
+			defer p.stateChanged() // it may have been waiting
+		} else if e.Phase == "Running" || e.Phase == "Succeeded" || e.Phase == "Failed" {
+			p.podStarted(e.Name, e.Phase)
+		}
+	}
+	if e.Action != "delete" { // the stream of a pod that has finished ends by itself, after its last lines
 		return
 	}
 	var container string
@@ -459,7 +654,7 @@ func (p *logPane) event(data any) {
 		if s.Pod != e.Name || e.Namespace != "" && s.Namespace != e.Namespace || s.gone || p.previous {
 			continue
 		}
-		if s.id != "" && s.state == streamLive {
+		if s.open() {
 			p.stopStream(s.id)
 		}
 		s.state, s.gone = streamEnded, true
@@ -472,16 +667,12 @@ func (p *logPane) event(data any) {
 		playPodGoneChime(p.w.prefs)
 	}
 	p.drain()
-	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	l := newLogLine(logLine{
-		namespace: e.Namespace, pod: e.Name, container: container, timestamp: now, banner: true,
-		text: fmt.Sprintf("Pod %q terminated, so its logs end here (%s)", e.Name, now),
-	})
-	l.level, l.hasJSON = levelWarn, false
-	if p.ended() {
+	if p.followsPods() {
+		p.retitle()
+	} else if p.ended() {
 		p.text.following = false
 	}
-	p.append([]*logLine{l})
+	p.append([]*logLine{bannerLine(LogStream{e.Namespace, e.Name, container}, fmt.Sprintf("Pod %q terminated, so its logs end here", e.Name))})
 	p.stateChanged()
 }
 

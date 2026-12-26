@@ -339,6 +339,7 @@ func (v *podsView) podMenu(p ipc.PodSummary) []menuItem {
 		menuItem{icon: lucide.Activity, label: "View events", do: func() { m.openPodDetails(p, "events") }},
 		menuItem{icon: lucide.SquareTerminal, label: "Open shell", do: func() { m.drawer.openShell(p) }},
 		menuItem{icon: lucide.FolderSync, label: "Copy files to or from pod", do: func() { m.openFiles(p.Namespace, p.Name, "", p.Containers) }},
+		m.forwardPodItem(p),
 		menuItem{icon: pinIcon, label: pinText, do: func() { m.prefs.togglePin(m.context, p.Namespace, p.Name) }},
 		menuLine,
 		m.copyItem(lucide.Copy, "Copy name", p.Name),

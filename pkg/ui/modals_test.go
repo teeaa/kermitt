@@ -112,7 +112,7 @@ func TestSettingsTabsBuild(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	m.openSettings()
 	d := &settingsDialog{m: m}
-	for _, tab := range []string{"appearance", "tools", "alerts"} {
+	for _, tab := range []string{"appearance", "tools", "alerts", "safety"} {
 		d.tab = tab
 		m.region("settings-body", d.body)
 		d.redraw()

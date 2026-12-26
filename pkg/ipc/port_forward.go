@@ -50,10 +50,13 @@ func (b *KubeBridge) StartPortForward(req PortForwardRequest) (*PortForward, err
 
 	pod, podPort := req.Name, req.Port
 	if req.Kind == "Service" {
-		ctx, cancel := context.WithTimeout(b.getContext(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(all, 10*time.Second)
 		pod, podPort, err = kube.ServicePod(ctx, clientset, req.Namespace, req.Name, req.Port)
 		cancel()
 		if err != nil {
+			if all.Err() != nil {
+				return nil, clientError(kube.ErrContextChanged)
+			}
 			return nil, forwardError(err, req)
 		}
 	}
@@ -88,7 +91,7 @@ func (b *KubeBridge) StartPortForward(req PortForwardRequest) (*PortForward, err
 	go func(forward PortForward) { // a copy, as the caller gets the other one
 		err := <-done
 		b.forwards.mu.Lock()
-		lost := b.dropForwardLocked(forward.ID) // otherwise it was stopped
+		lost := b.dropForwardLocked(forward.ID) && all.Err() == nil // otherwise it was stopped
 		if lost {
 			b.forwardsChangedLocked(&forward)
 		}
@@ -124,12 +127,12 @@ func (b *KubeBridge) StopPortForward(id string) error {
 	return nil
 }
 
-// forwardsContext is cancelled by the next stopAllForwards.
+// forwardsContext is cancelled by the next stopAllForwards, and when the bridge is closed.
 func (b *KubeBridge) forwardsContext() context.Context {
 	b.forwards.mu.Lock()
 	defer b.forwards.mu.Unlock()
 	if b.forwards.all == nil {
-		b.forwards.all, b.forwards.stopAll = context.WithCancel(context.Background())
+		b.forwards.all, b.forwards.stopAll = context.WithCancel(b.getContext())
 	}
 	return b.forwards.all
 }

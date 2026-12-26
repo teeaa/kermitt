@@ -17,6 +17,8 @@ import (
 	"time"
 
 	clientauthenticationv1 "k8s.io/client-go/pkg/apis/clientauthentication/v1"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -720,5 +722,49 @@ func TestGuardedExecAuthenticator_RenewsCredentialsBeforeTheyExpire(t *testing.T
 		if got := auth.getCachedCredentials() != nil; got != tt.usable {
 			t.Errorf("%s: usable is %v", tt.name, got)
 		}
+	}
+}
+
+func TestEncodeExecInfo_PassesClusterConfigFromKubeconfig(t *testing.T) {
+	config, err := clientcmd.RESTConfigFromKubeConfig([]byte(`
+apiVersion: v1
+kind: Config
+current-context: test
+contexts:
+- name: test
+  context: {cluster: test, user: test}
+clusters:
+- name: test
+  cluster:
+    server: https://example.test
+    min-connection-pool-size: 3
+    extensions:
+    - name: client.authentication.k8s.io/exec
+      extension: {audience: my-cluster}
+users:
+- name: test
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: plugin
+      interactiveMode: Never
+      provideClusterInfo: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := rest.ConfigToExecCluster(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := encodeExecInfo(config.ExecProvider.APIVersion, true, cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"kind":"ExecCredential","apiVersion":"client.authentication.k8s.io/v1","spec":{"cluster":{` +
+		`"server":"https://example.test","min-connection-pool-size":3,"config":{"audience":"my-cluster"}},"interactive":false}}`
+	if string(got) != want {
+		t.Errorf("exec info:\n got %s\nwant %s", got, want)
 	}
 }

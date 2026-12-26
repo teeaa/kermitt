@@ -639,10 +639,7 @@ func (t *logText) marksOf(r logRow, p palette) []textMark {
 	if r.hasJSON && !r.banner {
 		if payload, ok := extractJSONPayload(r.text); ok {
 			at := len(payload.prefix)
-			for i, token := range tokenizeJSON(payload.json) {
-				if i > jsonLineLimit {
-					break
-				}
+			for _, token := range tokenizeJSON(payload.json, jsonLineLimit) {
 				if token.kind != jsonSpace {
 					marks = append(marks, textMark{start: at, end: at + len(token.text), ink: jsonInk(token.kind, p)})
 				}

@@ -332,6 +332,9 @@ func (d *drawer) renameField(t *drawerTab) fluidui.Element {
 func (d *drawer) show(t *drawerTab) {
 	d.m.hideSuggestions() // of the search field that goes, which is not told that it loses the focus
 	d.active = t
+	if t != nil && t.pane != nil {
+		t.pane.drain() // it collected its lines for longer while nobody saw it
+	}
 	d.arrange()
 	if t != nil && t.shell != nil {
 		d.m.post(func() { _ = d.m.ui.Focus(terminalID + "-" + t.shell.id) })

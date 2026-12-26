@@ -141,6 +141,30 @@ func TestCmdClickSelectsSeveralPods(t *testing.T) {
 	}
 }
 
+func TestShiftClickSelectsFromTheClickedPodAfterItMoved(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 2 })
+	v := m.pods
+	first, second := v.items[0], v.items[1]
+	v.clickRow(part{kind: partRow, row: 0}, fluidui.Modifiers{})
+
+	// A pod that starts takes the place above it
+	added := first
+	added.Name = "a-" + first.Name
+	v.setItems(append([]ipc.PodSummary{added}, v.items...))
+	v.clickRow(part{kind: partRow, row: 2}, fluidui.Modifiers{Shift: true})
+	if got := v.selection(); len(got) != 2 || got[0].Name != first.Name || got[1].Name != second.Name {
+		t.Errorf("selected %v, want %s and %s", got, first.Name, second.Name)
+	}
+
+	// Without the pod there is nothing to select from
+	v.setItems(v.items[2:])
+	v.clickRow(part{kind: partRow, row: 1}, fluidui.Modifiers{Shift: true})
+	if got := v.selection(); len(got) != 1 || got[0].Name != v.items[1].Name {
+		t.Errorf("selected %v, want only %s", got, v.items[1].Name)
+	}
+}
+
 func TestSearchFieldCanBeCleared(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	m.until(t, "the pods", func() bool { return len(m.pods.items) == 4 })

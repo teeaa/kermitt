@@ -117,7 +117,7 @@ func containerLabel(c ipc.ContainerDetail) string {
 
 func (p *logPane) toBottom() {
 	p.text.following = true
-	p.text.y.to(p.text.y.limit())
+	p.text.y.ScrollTo(p.text.y.Limit())
 	p.w.redraw("log-bar")
 	p.w.view.Invalidate()
 }
@@ -350,11 +350,11 @@ func (p *logPane) openFilterMenu() {
 	items := []menuItem{menuHeading("Presets")}
 	for _, preset := range presets {
 		items = append(items, menuItem{
-			label: preset.Name + " (" + presetSummary(len(preset.Filters), len(preset.Highlights)) + ")", checkbox: true, checked: preset.Name == p.rules.preset,
-			do: func() { p.apply(preset) },
+			Label: preset.Name + " (" + presetSummary(len(preset.Filters), len(preset.Highlights)) + ")", Kind: fluidui.MenuCheckbox, Checked: preset.Name == p.rules.preset,
+			Do: func() { p.apply(preset) },
 		})
 	}
-	p.w.openMenuUnder("log-filter-button", append(items, menuLine, menuItem{icon: lucide.SlidersHorizontal, label: "Edit rules…", do: p.openFilters}))
+	p.w.openMenuUnder("log-filter-button", append(items, menuLine, menuItem{Icon: lucide.SlidersHorizontal, Label: "Edit rules…", Do: p.openFilters}))
 }
 
 func (p *logPane) openTime() {
@@ -457,15 +457,15 @@ func (p *logPane) toggle(key string, on *bool) func() {
 func (p *logPane) openMore() {
 	n := len(p.visible)
 	export := func(format string) menuItem {
-		return menuItem{label: "." + format, do: func() { p.export(format) }}
+		return menuItem{Label: "." + format, Do: func() { p.export(format) }}
 	}
 	items := []menuItem{
 		menuHeading("Display"),
-		{label: "Timestamps", checkbox: true, checked: p.text.timestamps, do: p.toggle(timestampsKey, &p.text.timestamps)},
-		{label: "Wrap lines", checkbox: true, checked: p.text.wrapped, do: p.toggle(wrapKey, &p.text.wrapped)},
-		{label: "Pod names", checkbox: true, checked: p.text.prefixes, do: p.toggle("", &p.text.prefixes)},
+		{Label: "Timestamps", Kind: fluidui.MenuCheckbox, Checked: p.text.timestamps, Do: p.toggle(timestampsKey, &p.text.timestamps)},
+		{Label: "Wrap lines", Kind: fluidui.MenuCheckbox, Checked: p.text.wrapped, Do: p.toggle(wrapKey, &p.text.wrapped)},
+		{Label: "Pod names", Kind: fluidui.MenuCheckbox, Checked: p.text.prefixes, Do: p.toggle("", &p.text.prefixes)},
 		menuLine,
-		{icon: lucide.Copy, label: fmt.Sprintf("Copy %s %s", thousands(n), plural(n, "line")), disabled: n == 0, do: func() {
+		{Icon: lucide.Copy, Label: fmt.Sprintf("Copy %s %s", thousands(n), plural(n, "line")), Disabled: n == 0, Do: func() {
 			lines, prefixes, timestamps := slices.Clone(p.visible), p.text.prefixes, p.text.timestamps
 			async(p.w, func() (string, error) { return formatLogs(lines, "log", prefixes, timestamps) }, func(content string, err error) {
 				if err != nil {
@@ -475,10 +475,10 @@ func (p *logPane) openMore() {
 				p.w.copy(content, fmt.Sprintf("Copied %s %s to clipboard", thousands(len(lines)), plural(len(lines), "line")))
 			})
 		}},
-		{icon: lucide.Download, label: "Export", disabled: n == 0, children: []menuItem{export("log"), export("json"), export("txt")}},
+		{Icon: lucide.Download, Label: "Export", Disabled: n == 0, Children: []menuItem{export("log"), export("json"), export("txt")}},
 	}
 	if p.popOut != nil {
-		items = append(items, menuItem{icon: lucide.ExternalLink, label: "Open in new window", do: func() {
+		items = append(items, menuItem{Icon: lucide.ExternalLink, Label: "Open in new window", Do: func() {
 			targets := p.targets()
 			if len(targets) == 0 {
 				p.w.toast("There are no log streams to open in a new window")
@@ -491,7 +491,7 @@ func (p *logPane) openMore() {
 			p.popOut(target)
 		}})
 	}
-	p.w.openMenuUnder("log-more", append(items, menuLine, menuItem{icon: lucide.Trash, label: "Clear logs", do: p.clear}))
+	p.w.openMenuUnder("log-more", append(items, menuLine, menuItem{Icon: lucide.Trash, Label: "Clear logs", Do: p.clear}))
 }
 
 func (p *logPane) export(format string) {

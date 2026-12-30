@@ -46,7 +46,7 @@ func usualLocalPort(port string) string {
 }
 
 func (m *mainWindow) forwardPodItem(p ipc.PodSummary) menuItem {
-	return menuItem{icon: lucide.Cable, label: "Forward port…", disabled: m.switching, do: func() {
+	return menuItem{Icon: lucide.Cable, Label: "Forward port…", Disabled: m.switching, Do: func() {
 		context, offer := m.context, m.openForward("Pod", p.Namespace, p.Name)
 		async(m.win, func() ([]ipc.ContainerDetail, error) {
 			return m.Bridge.GetContainerDetails(context, p.Namespace, p.Name)
@@ -61,7 +61,7 @@ func (m *mainWindow) forwardPodItem(p ipc.PodSummary) menuItem {
 }
 
 func (m *mainWindow) forwardServiceItem(s ipc.ServiceSummary) menuItem {
-	return menuItem{icon: lucide.Cable, label: "Forward port…", disabled: m.switching, do: func() {
+	return menuItem{Icon: lucide.Cable, Label: "Forward port…", Disabled: m.switching, Do: func() {
 		m.openForward("Service", s.Namespace, s.Name)(tcpPorts(s.Ports))
 	}}
 }

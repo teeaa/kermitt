@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
-	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/teeaa/wails-shared/about"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 )
@@ -442,23 +442,10 @@ func (m *mainWindow) problems() fluidui.Element {
 const repositoryURL = "https://github.com/teeaa/kermitt"
 
 func (m *mainWindow) openAbout() {
-	p, shut := m.pal, func() { m.close("about") }
-	about := []fluidui.Element{
-		m.appIcon(160),
-		text("Kermitt", 18, p.text).Weight(600),
-		text("Kubernetes desktop app", 14, p.text),
-	}
-	if m.Version != "" {
-		about = append(about, text("Version "+strings.TrimPrefix(m.Version, "v"), 14, p.muted))
-	}
-	link := button("Kermitt on GitHub", fluidui.Ghost, noIcon, func() {
-		if err := application.Get().Browser.OpenURL(repositoryURL); err != nil {
-			m.toast("Could not open the browser: " + err.Error())
-		}
-	})
-	link.Widget.Icons.Trailing = lucide.ExternalLink
-	m.open(dialog{id: "about", title: "About Kermitt", width: 380, bare: true},
-		row(text("About Kermitt", textBody, p.text).Weight(600), spacer(), iconButton("Close", lucide.X, smallH, shut)),
-		stack(append(about, row().Height(fluidui.Px(12)), link)...).Align(fluidui.AlignCenter).Gap(4))
+	m.show(dialogsID, "about", about.Dialog(about.Info{
+		Icon: m.Icon, Name: "Kermitt", Description: "Kubernetes desktop app", Version: m.Version,
+		LinkText: "Kermitt on GitHub", URL: repositoryURL,
+		OnError: func(err error) { m.toast("Could not open the browser: " + err.Error()) },
+	}).OnOpenChange(m.closing("about")), "", nil)
 	m.ui.Blur() // the first control would look chosen; Tab still starts there
 }

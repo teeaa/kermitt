@@ -21,6 +21,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The same command as `lint` in Taskfile.yml
+      - name: Set up Task
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ github.token }}
+
       - name: Lint
-        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
+        run: task lint

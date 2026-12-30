@@ -89,18 +89,18 @@ func TestScrollingUpLeavesTheNewestLine(t *testing.T) {
 	for range 5 {
 		wheel(-3)
 	}
-	if got := text.y.limit() - text.y.offset; text.following || got != 15 {
+	if got := text.y.Limit() - text.y.Offset; text.following || got != 15 {
 		t.Errorf("following %v, %v above the end", text.following, got)
 	}
 	wheel(3)
-	if !text.following || text.y.offset != text.y.limit() {
+	if !text.following || text.y.Offset != text.y.Limit() {
 		t.Error("scrolling back down does not follow again")
 	}
-	start, _ := text.y.thumb()
+	start, _ := text.y.Handle()
 	text.press(size.Width-2, start+5, false)
 	text.move(size.Width-2, start+4)
 	text.Layout(size)
-	if text.following || text.y.offset == text.y.limit() {
+	if text.following || text.y.Offset == text.y.Limit() {
 		t.Error("the scrollbar slipped back to the end")
 	}
 }
@@ -478,8 +478,8 @@ func TestALogWindowLooksLikeTheDrawer(t *testing.T) {
 	p := m.drawer.active.pane
 	m.until(t, "the lines", func() bool { return len(p.visible) == len(fakeLines) && len(m.dirty) == 0 })
 	p.openMore()
-	i := slices.IndexFunc(m.menuOptions, func(o fluidui.SelectOption) bool { return o.Label == "Open in new window" })
-	m.menuActions[m.menuOptions[i].Value]()
+	i := slices.IndexFunc(m.menu, func(it menuItem) bool { return it.Label == "Open in new window" })
+	m.menu[i].Do()
 	m.until(t, "the window", func() bool { return target.Title != "" })
 
 	w := newWin(m.App)

@@ -86,19 +86,19 @@ func workloadView[T any](m *mainWindow, v *listView[T], columns []column[T], of 
 		menu: func(it T) []menuItem {
 			w := of(it)
 			return []menuItem{
-				{icon: lucide.Box, label: "Show pods", do: func() {
+				{Icon: lucide.Box, Label: "Show pods", Do: func() {
 					m.showPods(w.namespace, w.name, "ALL")
 					m.toast("Showing the pods of " + w.name)
 				}},
-				{icon: lucide.FileText, label: "View logs", do: func() { m.drawer.openWorkload(w.kind, w.name, w.namespace) }},
-				{icon: lucide.ScanSearch, label: "View details", do: func() { m.openWorkloadDetails(w, "details") }},
-				{icon: lucide.Activity, label: "View events", do: func() { m.openWorkloadDetails(w, "events") }},
+				{Icon: lucide.FileText, Label: "View logs", Do: func() { m.drawer.openWorkload(w.kind, w.name, w.namespace) }},
+				{Icon: lucide.ScanSearch, Label: "View details", Do: func() { m.openWorkloadDetails(w, "details") }},
+				{Icon: lucide.Activity, Label: "View events", Do: func() { m.openWorkloadDetails(w, "events") }},
 				menuLine,
 				m.copyItem(lucide.Copy, "Copy name", w.name),
 				copyDetail(it),
 				menuLine,
-				{icon: lucide.Scaling, label: "Scale…", disabled: m.switching, do: func() { m.openScale(w, v.refresh) }},
-				{icon: lucide.RotateCw, label: "Restart rollout", disabled: m.switching, do: func() {
+				{Icon: lucide.Scaling, Label: "Scale…", Disabled: m.switching, Do: func() { m.openScale(w, v.refresh) }},
+				{Icon: lucide.RotateCw, Label: "Restart rollout", Disabled: m.switching, Do: func() {
 					m.confirm(confirmation{title: "Restart rollout", namespace: w.namespace, name: w.name, description: restartNote, done: v.refresh,
 						run: func(context string, _ bool) (string, error) {
 							return fmt.Sprintf("Restarting the rollout of %s %q", v.one, w.name), m.Bridge.RestartRollout(context, w.namespace, w.kind, w.name)
@@ -123,7 +123,7 @@ func workloadTone(status string) statusTone {
 }
 
 func (m *mainWindow) deleteItem(kind, one, namespace, name, note string, done func()) menuItem {
-	return menuItem{icon: lucide.Trash, label: "Delete " + one, danger: true, disabled: m.switching, do: func() {
+	return menuItem{Icon: lucide.Trash, Label: "Delete " + one, Danger: true, Disabled: m.switching, Do: func() {
 		m.confirm(confirmation{title: "Delete " + one, danger: true, namespace: namespace, name: name, description: note, done: done,
 			run: func(context string, _ bool) (string, error) {
 				return fmt.Sprintf("%s %q deleted", kind, name), m.Bridge.DeleteWorkload(context, namespace, kind, name)
@@ -151,7 +151,7 @@ func newDeployments(m *mainWindow) resourceView {
 		return workload{"Deployment", d.Name, d.Namespace, d.Status, int(d.ReadyReplicas), int(d.TotalReplicas),
 			[][2]string{{"Age", d.Age}, {"Up to date", strconv.Itoa(int(d.UpToDate))}, {"Conditions", d.Conditions}}}
 	}, func(d item) menuItem {
-		return menuItem{icon: lucide.Tag, label: "Copy pod selector", do: func() {
+		return menuItem{Icon: lucide.Tag, Label: "Copy pod selector", Do: func() {
 			context := m.context
 			async(m.win, func() (ipc.ResourceMetadata, error) {
 				return m.Bridge.GetResourceMetadata(context, "Deployment", d.Namespace, d.Name)
@@ -183,7 +183,7 @@ func newStatefulSets(m *mainWindow) resourceView {
 		return workload{"StatefulSet", s.Name, s.Namespace, s.Status, int(s.ReadyReplicas), int(s.TotalReplicas),
 			[][2]string{{"Age", s.Age}, {"Service", s.ServiceName}}}
 	}, func(s item) menuItem {
-		return menuItem{icon: lucide.Tag, label: "Copy service name", do: func() { m.copy(s.ServiceName, fmt.Sprintf("Copied service name %q", s.ServiceName)) }}
+		return menuItem{Icon: lucide.Tag, Label: "Copy service name", Do: func() { m.copy(s.ServiceName, fmt.Sprintf("Copied service name %q", s.ServiceName)) }}
 	}, "Its pods are replaced one at a time, from the last to the first.",
 		"This cannot be undone. Its pods are deleted too, but its PersistentVolumeClaims stay.")
 }
@@ -217,15 +217,15 @@ func newJobs(m *mainWindow) resourceView {
 		open: func(j item) { m.openJobDetails("Job", j.Namespace, j.Name, "yaml") },
 		menu: func(j item) []menuItem {
 			return []menuItem{
-				{icon: lucide.FileText, label: "View logs", do: func() { m.openJobLogs("Job", j.Name, j.Namespace, false) }},
-				{icon: lucide.Rewind, label: "View previous logs", do: func() { m.openJobLogs("Job", j.Name, j.Namespace, true) }},
-				{icon: lucide.ScanSearch, label: "View details", do: func() { m.openJobDetails("Job", j.Namespace, j.Name, "yaml") }},
-				{icon: lucide.Activity, label: "View events", do: func() { m.openJobDetails("Job", j.Namespace, j.Name, "events") }},
+				{Icon: lucide.FileText, Label: "View logs", Do: func() { m.openJobLogs("Job", j.Name, j.Namespace, false) }},
+				{Icon: lucide.Rewind, Label: "View previous logs", Do: func() { m.openJobLogs("Job", j.Name, j.Namespace, true) }},
+				{Icon: lucide.ScanSearch, Label: "View details", Do: func() { m.openJobDetails("Job", j.Namespace, j.Name, "yaml") }},
+				{Icon: lucide.Activity, Label: "View events", Do: func() { m.openJobDetails("Job", j.Namespace, j.Name, "events") }},
 				menuLine,
 				m.copyItem(lucide.Copy, "Copy name", j.Name),
 				m.copyItem(lucide.Box, "Copy container image", j.Image),
 				menuLine,
-				{icon: lucide.RotateCw, label: "Rerun job", disabled: m.switching, do: func() {
+				{Icon: lucide.RotateCw, Label: "Rerun job", Disabled: m.switching, Do: func() {
 					m.confirm(confirmation{title: "Rerun job", namespace: j.Namespace, name: j.Name, done: v.refresh,
 						description: "This starts a new job with the same settings. The old one stays.",
 						run: func(context string, _ bool) (string, error) {
@@ -287,21 +287,21 @@ func newCronJobs(m *mainWindow) resourceView {
 				title, note, done, glyph = "Resume schedule", "New jobs start again at the scheduled times.", "resumed", lucide.Play
 			}
 			return []menuItem{
-				{icon: lucide.FileText, label: "View latest run's logs", do: func() { m.openJobLogs("CronJob", c.Name, c.Namespace, false) }},
-				{icon: lucide.ScanSearch, label: "View details", do: func() { m.openJobDetails("CronJob", c.Namespace, c.Name, "yaml") }},
-				{icon: lucide.Activity, label: "View events", do: func() { m.openJobDetails("CronJob", c.Namespace, c.Name, "events") }},
+				{Icon: lucide.FileText, Label: "View latest run's logs", Do: func() { m.openJobLogs("CronJob", c.Name, c.Namespace, false) }},
+				{Icon: lucide.ScanSearch, Label: "View details", Do: func() { m.openJobDetails("CronJob", c.Namespace, c.Name, "yaml") }},
+				{Icon: lucide.Activity, Label: "View events", Do: func() { m.openJobDetails("CronJob", c.Namespace, c.Name, "events") }},
 				menuLine,
 				m.copyItem(lucide.Copy, "Copy name", c.Name),
 				m.copyItem(lucide.Clock, "Copy schedule", c.Schedule),
 				menuLine,
-				{icon: lucide.Play, label: "Run now", disabled: m.switching, do: func() {
+				{Icon: lucide.Play, Label: "Run now", Disabled: m.switching, Do: func() {
 					m.confirm(confirmation{title: "Run now", namespace: c.Namespace, name: c.Name, done: v.refresh,
 						description: "This starts a job right away. The schedule stays the same.",
 						run: func(context string, _ bool) (string, error) {
 							return started(m.Bridge.TriggerCronJob(context, c.Namespace, c.Name))
 						}})
 				}},
-				{icon: glyph, label: title, disabled: m.switching, do: func() {
+				{Icon: glyph, Label: title, Disabled: m.switching, Do: func() {
 					m.confirm(confirmation{title: title, namespace: c.Namespace, name: c.Name, description: note, done: v.refresh,
 						run: func(context string, _ bool) (string, error) {
 							return fmt.Sprintf("Schedule of %q %s", c.Name, done), m.Bridge.SetCronJobSuspend(context, c.Namespace, c.Name, !c.Suspend)
@@ -348,7 +348,7 @@ func (m *mainWindow) copyIfSet(glyph lucide.Icon, label, value, said string) []m
 	if !isSet(value) {
 		return nil
 	}
-	return []menuItem{{icon: glyph, label: label, do: func() { m.copy(value, said) }}}
+	return []menuItem{{Icon: glyph, Label: label, Do: func() { m.copy(value, said) }}}
 }
 
 func newNodes(m *mainWindow) resourceView {
@@ -370,11 +370,11 @@ func newNodes(m *mainWindow) resourceView {
 			open: func(n item) { m.openYAML("node", "", n.Name) },
 			menu: func(n item) []menuItem {
 				return []menuItem{
-					{icon: lucide.FileCode, label: "View YAML", do: func() { m.openYAML("node", "", n.Name) }},
+					{Icon: lucide.FileCode, Label: "View YAML", Do: func() { m.openYAML("node", "", n.Name) }},
 					menuLine,
-					{icon: lucide.Copy, label: "Copy name", do: func() { m.copy(n.Name, "Node name copied") }},
-					{icon: lucide.Network, label: "Copy internal IP", do: func() { m.copy(n.InternalIP, "Internal IP copied") }},
-					{icon: lucide.Tag, label: "Copy kubelet version", do: func() { m.copy(n.Version, "Kubelet version copied") }},
+					{Icon: lucide.Copy, Label: "Copy name", Do: func() { m.copy(n.Name, "Node name copied") }},
+					{Icon: lucide.Network, Label: "Copy internal IP", Do: func() { m.copy(n.InternalIP, "Internal IP copied") }},
+					{Icon: lucide.Tag, Label: "Copy kubelet version", Do: func() { m.copy(n.Version, "Kubelet version copied") }},
 				}
 			},
 		}}
@@ -405,10 +405,10 @@ func newServices(m *mainWindow) *listView[ipc.ServiceSummary] {
 			open: func(s item) { m.openYAML("service", s.Namespace, s.Name) },
 			menu: func(s item) []menuItem {
 				return slices.Concat([]menuItem{
-					{icon: lucide.FileCode, label: "View YAML", do: func() { m.openYAML("service", s.Namespace, s.Name) }},
+					{Icon: lucide.FileCode, Label: "View YAML", Do: func() { m.openYAML("service", s.Namespace, s.Name) }},
 					m.forwardServiceItem(s),
 					menuLine,
-					{icon: lucide.Copy, label: "Copy name", do: func() { m.copy(s.Name, "Service name copied") }},
+					{Icon: lucide.Copy, Label: "Copy name", Do: func() { m.copy(s.Name, "Service name copied") }},
 				}, m.copyIfSet(lucide.Network, "Copy cluster IP", s.ClusterIP, "Cluster IP copied"),
 					m.copyIfSet(lucide.Globe, "Copy external IP", s.ExternalIP, "External IP copied"),
 					m.copyIfSet(lucide.Plug, "Copy ports", s.Ports, "Ports copied"))
@@ -437,9 +437,9 @@ func newIngresses(m *mainWindow) *listView[ipc.IngressSummary] {
 			open: func(i item) { m.openYAML("ingress", i.Namespace, i.Name) },
 			menu: func(i item) []menuItem {
 				return slices.Concat([]menuItem{
-					{icon: lucide.FileCode, label: "View YAML", do: func() { m.openYAML("ingress", i.Namespace, i.Name) }},
+					{Icon: lucide.FileCode, Label: "View YAML", Do: func() { m.openYAML("ingress", i.Namespace, i.Name) }},
 					menuLine,
-					{icon: lucide.Copy, label: "Copy name", do: func() { m.copy(i.Name, "Ingress name copied") }},
+					{Icon: lucide.Copy, Label: "Copy name", Do: func() { m.copy(i.Name, "Ingress name copied") }},
 				}, m.copyIfSet(lucide.Globe, "Copy hosts", i.Hosts, "Hosts copied"),
 					m.copyIfSet(lucide.Network, "Copy endpoints", i.Endpoints, "Endpoints copied"))
 			},
@@ -460,13 +460,13 @@ func newIngresses(m *mainWindow) *listView[ipc.IngressSummary] {
 func (m *mainWindow) configMenu(kind, one, namespace, name string, remove func(context, namespace, name string) error, done func()) []menuItem {
 	called := strings.ToUpper(one[:1]) + one[1:]
 	return []menuItem{
-		{icon: lucide.KeyRound, label: "View data", do: func() { m.openConfigData(kind, namespace, name) }},
-		{icon: lucide.FileCode, label: "View YAML", do: func() { m.openYAML(kind, namespace, name) }},
+		{Icon: lucide.KeyRound, Label: "View data", Do: func() { m.openConfigData(kind, namespace, name) }},
+		{Icon: lucide.FileCode, Label: "View YAML", Do: func() { m.openYAML(kind, namespace, name) }},
 		menuLine,
-		{icon: lucide.Copy, label: "Copy name", do: func() { m.copy(name, called+" name copied") }},
-		{icon: lucide.Layers, label: "Copy namespace", do: func() { m.copy(namespace, "Namespace copied") }},
+		{Icon: lucide.Copy, Label: "Copy name", Do: func() { m.copy(name, called+" name copied") }},
+		{Icon: lucide.Layers, Label: "Copy namespace", Do: func() { m.copy(namespace, "Namespace copied") }},
 		menuLine,
-		{icon: lucide.Trash, label: "Delete " + one, danger: true, disabled: m.switching, do: func() {
+		{Icon: lucide.Trash, Label: "Delete " + one, Danger: true, Disabled: m.switching, Do: func() {
 			m.confirm(confirmation{title: "Delete " + one, danger: true, namespace: namespace, name: name,
 				description: "This cannot be undone. Pods that use it may fail, or not start again.",
 				run: func(context string, _ bool) (string, error) {

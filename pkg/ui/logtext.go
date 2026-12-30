@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teeaa/wails-shared/menus"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 )
@@ -113,7 +114,7 @@ func (t *logText) element() fluidui.Element {
 		}
 		return can
 	}
-	return t.w.withMenu(e, t.menu).Fill()
+	return menus.Context(e, t.menu).Fill()
 }
 
 // ---- Layout ----
@@ -161,9 +162,9 @@ func (t *logText) setLines(lines []*logLine) {
 	}
 	// The first line on screen that is still there, and how far below the top edge it is
 	anchor, below := -1, 0.0
-	for i := t.rowAt(t.y.offset); i < len(t.rows) && !t.following; i++ {
+	for i := t.rowAt(t.y.Offset); i < len(t.rows) && !t.following; i++ {
 		if n, ok := at[t.rows[i].logLine]; ok {
-			anchor, below = n, float64(t.rows[i].first)*t.lineH()-t.y.offset
+			anchor, below = n, float64(t.rows[i].first)*t.lineH()-t.y.Offset
 			break
 		}
 	}
@@ -197,7 +198,7 @@ func (t *logText) setLines(lines []*logLine) {
 	}
 	t.layout()
 	if anchor >= 0 {
-		t.y.to(float64(t.rows[anchor].first)*t.lineH() - below)
+		t.y.ScrollTo(float64(t.rows[anchor].first)*t.lineH() - below)
 	}
 	t.findMatches()
 	if i := slices.IndexFunc(t.matches, func(m logMatch) bool { return t.rows[m.row].logLine == match && m.start == start }); i >= 0 {
@@ -246,7 +247,7 @@ func (t *logText) drop(gone int) {
 		t.rows[i].first -= above
 	}
 	t.total -= above
-	t.y.offset = max(0, t.y.offset-float64(above)*t.lineH())
+	t.y.Offset = max(0, t.y.Offset-float64(above)*t.lineH())
 	if narrower {
 		was := t.widest
 		t.widest = 0
@@ -317,10 +318,10 @@ func (t *logText) widthOf(r *logRow) int {
 
 // fit tells the scrollbars how large the text and the view are.
 func (t *logText) fit() {
-	t.x.set(float64(t.widest+1)*t.cell+2*t.pad(), t.bounds.W)
-	t.y.set(float64(t.total)*t.lineH()+2*t.pad(), t.bounds.H)
+	t.x.Resize(float64(t.widest+1)*t.cell+2*t.pad(), t.bounds.W)
+	t.y.Resize(float64(t.total)*t.lineH()+2*t.pad(), t.bounds.H)
 	if t.following {
-		t.y.to(t.y.limit())
+		t.y.ScrollTo(t.y.Limit())
 	}
 }
 
@@ -376,7 +377,7 @@ func (t *logText) search(query string) {
 	clear(t.marks)
 	t.findMatches()
 	// Starts at what is on screen
-	if i := slices.IndexFunc(t.matches, func(m logMatch) bool { return m.row >= t.rowAt(t.y.offset) }); i >= 0 {
+	if i := slices.IndexFunc(t.matches, func(m logMatch) bool { return m.row >= t.rowAt(t.y.Offset) }); i >= 0 {
 		t.match = i
 	}
 	if len(t.matches) > 0 {
@@ -432,11 +433,11 @@ func (t *logText) show(from, to logPos) {
 	}
 	top, left := t.place(from)
 	_, right := t.place(to)
-	before := t.y.offset
-	if top < t.y.offset || top+t.lineH() > t.y.offset+t.y.view {
-		t.y.to(top - t.y.view/2)
+	before := t.y.Offset
+	if top < t.y.Offset || top+t.lineH() > t.y.Offset+t.y.View {
+		t.y.ScrollTo(top - t.y.View/2)
 	}
-	t.x.reveal(left-4*t.cell, right+4*t.cell)
+	t.x.Reveal(left-4*t.cell, right+4*t.cell)
 	t.scrolled(before)
 	t.w.view.Invalidate()
 }
@@ -446,7 +447,7 @@ func (t *logText) showRow(row int) {
 	t.following = false
 	t.jumped = t.rows[row].logLine
 	top, _ := t.place(logPos{row: row})
-	t.y.to(top - t.y.view/2)
+	t.y.ScrollTo(top - t.y.View/2)
 	if t.jumpTimer != nil {
 		t.jumpTimer.Stop()
 	}
@@ -493,7 +494,7 @@ func (t *logText) posAt(x, y float64) (logPos, bool) {
 	if len(t.rows) == 0 {
 		return logPos{}, false
 	}
-	y += t.y.offset
+	y += t.y.Offset
 	row := t.rowAt(y)
 	r := t.rows[row]
 	if y >= t.pad()+float64(t.total)*t.lineH() {
@@ -502,7 +503,7 @@ func (t *logText) posAt(x, y float64) (logPos, bool) {
 	parts := t.parts(r)
 	part := parts[max(0, min(len(parts)-1, int((y-t.pad())/t.lineH())-r.first))]
 	lead, _ := t.lead(r.logLine)
-	col := (x+t.x.offset-t.pad())/t.cell - float64(lead)
+	col := (x+t.x.Offset-t.pad())/t.cell - float64(lead)
 	if col < 0 {
 		return logPos{row, part.start}, false
 	}
@@ -514,7 +515,7 @@ func (t *logText) jsonButton(row int) fluidui.Rect {
 	r := t.rows[row]
 	lead, _ := t.lead(r.logLine)
 	return fluidui.Rect{
-		X: t.pad() + float64(lead-jsonCells)*t.cell - t.x.offset, Y: t.pad() + float64(r.first)*t.lineH() - t.y.offset + 1,
+		X: t.pad() + float64(lead-jsonCells)*t.cell - t.x.Offset, Y: t.pad() + float64(r.first)*t.lineH() - t.y.Offset + 1,
 		W: float64(jsonCells)*t.cell - 4, H: t.lineH() - 2,
 	}
 }
@@ -573,27 +574,27 @@ func (t *logText) toggleJSON(row int) {
 
 func (t *logText) menu(x, y float64) []menuItem {
 	items := []menuItem{
-		{icon: lucide.Copy, label: "Copy", disabled: t.from == t.to, do: t.copySelection},
-		{label: "Select all", disabled: len(t.rows) == 0, do: t.selectAll},
+		{Icon: lucide.Copy, Label: "Copy", Disabled: t.from == t.to, Do: t.copySelection},
+		{Label: "Select all", Disabled: len(t.rows) == 0, Do: t.selectAll},
 	}
 	p, _ := t.posAt(x-t.bounds.X, y-t.bounds.Y)
 	if p.row >= len(t.rows) {
 		return items
 	}
 	l := t.rows[p.row].logLine
-	items = append(items, menuItem{icon: lucide.TextAlignStart, label: "Copy line", do: func() { t.w.copy(l.text, "Copied line to clipboard") }})
+	items = append(items, menuItem{Icon: lucide.TextAlignStart, Label: "Copy line", Do: func() { t.w.copy(l.text, "Copied line to clipboard") }})
 	if l.hasJSON {
 		label := "Show formatted JSON"
 		if t.open[l] {
 			label = "Hide formatted JSON"
 		}
 		items = append(items, menuLine,
-			menuItem{icon: lucide.Braces, label: label, do: func() {
+			menuItem{Icon: lucide.Braces, Label: label, Do: func() {
 				if i := slices.IndexFunc(t.rows, func(r logRow) bool { return r.logLine == l }); i >= 0 {
 					t.toggleJSON(i)
 				}
 			}},
-			menuItem{icon: lucide.Copy, label: "Copy JSON", do: func() {
+			menuItem{Icon: lucide.Copy, Label: "Copy JSON", Do: func() {
 				t.w.copy(l.payload.indented(), "Copied JSON to clipboard")
 			}})
 	}
@@ -680,8 +681,8 @@ func (t *logText) Paint(r *fluidui.Renderer, c fluidui.CustomPaintContext) {
 	r.Fill(b, 0, p.terminal)
 	r.Clip(b, 0, func() {
 		r.WithFontFamily(fluidui.MonospaceFont, func() {
-			for i := t.rowAt(t.y.offset); i < len(t.rows); i++ {
-				top := b.Y + t.pad() + float64(t.rows[i].first)*t.lineH() - t.y.offset
+			for i := t.rowAt(t.y.Offset); i < len(t.rows); i++ {
+				top := b.Y + t.pad() + float64(t.rows[i].first)*t.lineH() - t.y.Offset
 				if top > b.Y+b.H {
 					break
 				}
@@ -719,7 +720,7 @@ func (t *logText) paintRow(r *fluidui.Renderer, i int, top float64, p palette) {
 		r.Fill(fluidui.Rect{X: b.X, Y: top, W: 2, H: area.H}, 0, edge)
 	}
 
-	x := b.X + t.pad() - t.x.offset
+	x := b.X + t.pad() - t.x.Offset
 	lead, prefix := t.lead(row.logLine)
 	put := func(s string, cells int, weight int, ink color.NRGBA) {
 		r.Text(fluidui.Rect{X: x, Y: top, W: float64(cells)*t.cell + 4, H: lineH}, s, size, weight, ink, false)
@@ -759,7 +760,7 @@ func (t *logText) paintRow(r *fluidui.Renderer, i int, top float64, p palette) {
 			marks = append(marks, textMark{t.matches[n].start, t.matches[n].end, ink, back})
 		}
 	}
-	left := b.X + t.pad() + float64(lead)*t.cell - t.x.offset
+	left := b.X + t.pad() + float64(lead)*t.cell - t.x.Offset
 	for n, part := range t.parts(row) {
 		y := top + float64(n)*lineH
 		if y+lineH < b.Y || y > b.Y+b.H {
@@ -855,10 +856,10 @@ func (t *logText) paintPart(r *fluidui.Renderer, i int, part run, left, y float6
 // stops it: the view jumps to the end while following, so a slow wheel would never get away from there.
 func (t *logText) scrolled(from float64) {
 	follow := t.following
-	if t.y.offset < from {
+	if t.y.Offset < from {
 		follow = false
-	} else if t.y.offset > from {
-		follow = t.y.limit()-t.y.offset <= nearBottom
+	} else if t.y.Offset > from {
+		follow = t.y.Limit()-t.y.Offset <= nearBottom
 	}
 	if follow != t.following {
 		t.following = follow
@@ -875,11 +876,11 @@ func (t *logText) HandleEvent(_ fluidui.CustomElementContext, e fluidui.CustomEl
 		if e.Modifiers.Shift && e.DeltaX == 0 {
 			e.DeltaX, e.DeltaY = e.DeltaY, 0
 		}
-		before := [2]float64{t.x.offset, t.y.offset}
-		t.x.to(t.x.offset + e.DeltaX)
-		t.y.to(t.y.offset + e.DeltaY)
+		before := [2]float64{t.x.Offset, t.y.Offset}
+		t.x.ScrollTo(t.x.Offset + e.DeltaX)
+		t.y.ScrollTo(t.y.Offset + e.DeltaY)
 		t.scrolled(before[1])
-		return before != [2]float64{t.x.offset, t.y.offset}
+		return before != [2]float64{t.x.Offset, t.y.Offset}
 	case fluidui.CustomPointerLeave:
 		t.hover = -1
 		t.hint.over(t.w, "", fluidui.Rect{})
@@ -892,7 +893,7 @@ func (t *logText) HandleEvent(_ fluidui.CustomElementContext, e fluidui.CustomEl
 		case fluidui.PointerMove:
 			t.move(x, y)
 		case fluidui.PointerRelease, fluidui.PointerCancel:
-			t.dragging, t.x.dragging, t.y.dragging = false, false, false
+			t.dragging, t.x.Dragging, t.y.Dragging = false, false, false
 		}
 	}
 	return false
@@ -907,13 +908,13 @@ func (t *logText) buttonAt(x, y float64) int {
 
 func (t *logText) press(x, y float64, extend bool) {
 	switch {
-	case t.y.limit() > 0 && x > t.bounds.W-barWidth:
-		from := t.y.offset
-		t.y.press(y)
+	case t.y.Limit() > 0 && x > t.bounds.W-barWidth:
+		from := t.y.Offset
+		t.y.Press(y)
 		t.scrolled(from)
 		return
-	case t.x.limit() > 0 && y > t.bounds.H-barWidth:
-		t.x.press(x)
+	case t.x.Limit() > 0 && y > t.bounds.H-barWidth:
+		t.x.Press(x)
 		return
 	}
 	if row := t.buttonAt(x, y); row >= 0 {
@@ -937,19 +938,19 @@ func (t *logText) press(x, y float64, extend bool) {
 }
 
 func (t *logText) move(x, y float64) {
-	from := t.y.offset
+	from := t.y.Offset
 	switch {
-	case t.y.dragging:
-		t.y.drag(y)
+	case t.y.Dragging:
+		t.y.Drag(y)
 		t.scrolled(from)
-	case t.x.dragging:
-		t.x.drag(x)
+	case t.x.Dragging:
+		t.x.Drag(x)
 	case t.dragging && !t.doubled:
 		if y < 0 {
-			t.y.to(t.y.offset + y)
+			t.y.ScrollTo(t.y.Offset + y)
 			t.scrolled(from)
 		} else if y > t.bounds.H {
-			t.y.to(t.y.offset + y - t.bounds.H)
+			t.y.ScrollTo(t.y.Offset + y - t.bounds.H)
 			t.scrolled(from)
 		}
 		t.to, _ = t.posAt(x, y)
@@ -986,24 +987,24 @@ func (t *logText) keyDown(key fluidui.Key, mods fluidui.Modifiers) bool {
 		}
 		return true
 	}
-	from := t.y.offset
+	from := t.y.Offset
 	switch key {
 	case fluidui.KeyDown:
-		t.y.to(t.y.offset + 3*t.lineH())
+		t.y.ScrollTo(t.y.Offset + 3*t.lineH())
 	case fluidui.KeyUp:
-		t.y.to(t.y.offset - 3*t.lineH())
+		t.y.ScrollTo(t.y.Offset - 3*t.lineH())
 	case fluidui.KeyRight:
-		t.x.to(t.x.offset + 8*t.cell)
+		t.x.ScrollTo(t.x.Offset + 8*t.cell)
 	case fluidui.KeyLeft:
-		t.x.to(t.x.offset - 8*t.cell)
+		t.x.ScrollTo(t.x.Offset - 8*t.cell)
 	case fluidui.KeyPageDown, fluidui.KeySpace:
-		t.y.to(t.y.offset + t.y.view - t.lineH())
+		t.y.ScrollTo(t.y.Offset + t.y.View - t.lineH())
 	case fluidui.KeyPageUp:
-		t.y.to(t.y.offset - t.y.view + t.lineH())
+		t.y.ScrollTo(t.y.Offset - t.y.View + t.lineH())
 	case fluidui.KeyHome:
-		t.y.to(0)
+		t.y.ScrollTo(0)
 	case fluidui.KeyEnd:
-		t.y.to(t.y.limit())
+		t.y.ScrollTo(t.y.Limit())
 	default:
 		return false
 	}
@@ -1015,9 +1016,9 @@ func (t *logText) keyDown(key fluidui.Key, mods fluidui.Modifiers) bool {
 
 func (t *logText) AccessibilityChildren() []fluidui.AccessibilityChild {
 	var all []fluidui.AccessibilityChild
-	for i := t.rowAt(t.y.offset); i < len(t.rows); i++ {
+	for i := t.rowAt(t.y.Offset); i < len(t.rows); i++ {
 		r := t.rows[i]
-		top := t.bounds.Y + t.pad() + float64(r.first)*t.lineH() - t.y.offset
+		top := t.bounds.Y + t.pad() + float64(r.first)*t.lineH() - t.y.Offset
 		if top > t.bounds.Y+t.bounds.H {
 			break
 		}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teeaa/wails-shared/menus"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 )
@@ -123,7 +124,7 @@ func (t *table[T]) element() fluidui.Element {
 		Role: fluidui.AccessibilityTable, Label: &t.label, Children: t,
 	}}).ID(t.id()).Fill()
 	e.Widget.CursorOverride = &t.cursor
-	return t.w.withMenu(e, t.menuAt).Fill()
+	return menus.Context(e, t.menuAt).Fill()
 }
 
 // setItems replaces the rows and keeps the focus on the row that had it.
@@ -157,8 +158,8 @@ func (t *table[T]) Layout(size fluidui.ElementSize) {
 	for _, c := range t.cols.visible() {
 		width += t.cols.width(c)
 	}
-	t.x.set(width*t.zoom(), size.Width)
-	t.y.set(float64(len(t.items))*row, size.Height-header)
+	t.x.Resize(width*t.zoom(), size.Width)
+	t.y.Resize(float64(len(t.items))*row, size.Height-header)
 }
 
 // ---- Drawing ----
@@ -170,14 +171,14 @@ func (t *table[T]) Paint(r *fluidui.Renderer, c fluidui.CustomPaintContext) {
 	visible := t.cols.visible()
 	body := fluidui.Rect{X: b.X, Y: b.Y + header, W: b.W, H: b.H - header}
 	menuX := b.X + b.W - menuColumnWidth*z
-	if end := b.X + t.x.content - t.x.offset - menuColumnWidth*z; end < menuX {
+	if end := b.X + t.x.Content - t.x.Offset - menuColumnWidth*z; end < menuX {
 		menuX = end
 	}
 
 	r.Clip(body, 0, func() {
-		first := int(t.y.offset / rowH)
-		for i := first; i < len(t.items) && float64(i)*rowH < t.y.offset+body.H; i++ {
-			line := fluidui.Rect{X: b.X, Y: body.Y + float64(i)*rowH - t.y.offset, W: b.W, H: rowH}
+		first := int(t.y.Offset / rowH)
+		for i := first; i < len(t.items) && float64(i)*rowH < t.y.Offset+body.H; i++ {
+			line := fluidui.Rect{X: b.X, Y: body.Y + float64(i)*rowH - t.y.Offset, W: b.W, H: rowH}
 			t.paintRow(r, i, line, menuX, visible, pad, size)
 		}
 	})
@@ -185,7 +186,7 @@ func (t *table[T]) Paint(r *fluidui.Renderer, c fluidui.CustomPaintContext) {
 	r.Fill(fluidui.Rect{X: b.X, Y: b.Y, W: b.W, H: header}, 0, p.surface)
 	r.Fill(fluidui.Rect{X: b.X, Y: b.Y + header - 1, W: b.W, H: 1}, 0, p.line)
 	r.Clip(fluidui.Rect{X: b.X, Y: b.Y, W: menuX - b.X, H: header}, 0, func() {
-		x := b.X - t.x.offset
+		x := b.X - t.x.Offset
 		for i, col := range visible {
 			w := t.cols.width(col) * z
 			t.paintHeading(r, i, col, fluidui.Rect{X: x, Y: b.Y, W: w, H: header}, pad)
@@ -250,7 +251,7 @@ func (t *table[T]) paintRow(r *fluidui.Renderer, i int, b fluidui.Rect, menuX fl
 	r.Fill(b, 0, background)
 	r.Fill(fluidui.Rect{X: b.X, Y: b.Y + b.H - 1, W: b.W, H: 1}, 0, p.line)
 
-	x := b.X - t.x.offset
+	x := b.X - t.x.Offset
 	for ci, col := range visible {
 		w := t.cols.width(col) * z
 		if x+w > b.X && x < b.X+b.W {
@@ -366,14 +367,14 @@ func (t *table[T]) at(x, y float64) (part, fluidui.Rect) {
 	if x < 0 || y < 0 || x > w || y > h {
 		return part{}, fluidui.Rect{}
 	}
-	if t.x.limit() > 0 && y > h-barWidth {
+	if t.x.Limit() > 0 && y > h-barWidth {
 		return part{kind: partBarX}, fluidui.Rect{}
 	}
-	if t.y.limit() > 0 && x > w-barWidth && y > header {
+	if t.y.Limit() > 0 && x > w-barWidth && y > header {
 		return part{kind: partBarY}, fluidui.Rect{}
 	}
 	visible := t.cols.visible()
-	left := -t.x.offset
+	left := -t.x.Offset
 	if y < header {
 		for i, col := range visible {
 			right := left + t.cols.width(col)*z
@@ -387,12 +388,12 @@ func (t *table[T]) at(x, y float64) (part, fluidui.Rect) {
 		}
 		return part{}, fluidui.Rect{}
 	}
-	i := int((y - header + t.y.offset) / rowH)
+	i := int((y - header + t.y.Offset) / rowH)
 	if i < 0 || i >= len(t.items) {
 		return part{}, fluidui.Rect{}
 	}
-	line := fluidui.Rect{Y: header + float64(i)*rowH - t.y.offset, W: w, H: rowH}
-	menuX := math.Min(w, t.x.content-t.x.offset) - menuColumnWidth*z
+	line := fluidui.Rect{Y: header + float64(i)*rowH - t.y.Offset, W: w, H: rowH}
+	menuX := math.Min(w, t.x.Content-t.x.Offset) - menuColumnWidth*z
 	if x >= menuX {
 		if b := t.menuButton(line, menuX); b.Contains(x, y) {
 			return part{kind: partMenu, row: i}, b
@@ -478,11 +479,11 @@ func (t *table[T]) HandleEvent(ctx fluidui.CustomElementContext, e fluidui.Custo
 	header, _, _, _ := t.sizes()
 	switch e.Kind {
 	case fluidui.CustomWheel:
-		before := [2]float64{t.x.offset, t.y.offset}
-		t.x.to(t.x.offset + e.DeltaX)
-		t.y.to(t.y.offset + e.DeltaY)
+		before := [2]float64{t.x.Offset, t.y.Offset}
+		t.x.ScrollTo(t.x.Offset + e.DeltaX)
+		t.y.ScrollTo(t.y.Offset + e.DeltaY)
 		t.hint.over(t.w, "", fluidui.Rect{})
-		return before != [2]float64{t.x.offset, t.y.offset}
+		return before != [2]float64{t.x.Offset, t.y.Offset}
 	case fluidui.CustomPointerLeave:
 		t.hover = part{}
 		t.hint.over(t.w, "", fluidui.Rect{})
@@ -512,9 +513,9 @@ func (t *table[T]) press(x, y, header float64) {
 	t.hint.over(t.w, "", fluidui.Rect{})
 	switch p.kind {
 	case partBarX:
-		t.x.press(x)
+		t.x.Press(x)
 	case partBarY:
-		t.y.press(y - header)
+		t.y.Press(y - header)
 	case partDivider:
 		t.resizing, t.resizeFrom = p.column, x-t.cols.width(t.cols.visible()[p.column])*t.zoom()
 	}
@@ -522,10 +523,10 @@ func (t *table[T]) press(x, y, header float64) {
 
 func (t *table[T]) move(x, y, header float64) {
 	switch {
-	case t.x.dragging:
-		t.x.drag(x)
-	case t.y.dragging:
-		t.y.drag(y - header)
+	case t.x.Dragging:
+		t.x.Drag(x)
+	case t.y.Dragging:
+		t.y.Drag(y - header)
 	case t.resizing >= 0:
 		t.cols.resize(t.cols.visible()[t.resizing], (x-t.resizeFrom)/t.zoom())
 	default:
@@ -552,11 +553,11 @@ func (t *table[T]) move(x, y, header float64) {
 }
 
 func (t *table[T]) endDrag() (wasDragging bool) {
-	wasDragging = t.x.dragging || t.y.dragging || t.resizing >= 0
+	wasDragging = t.x.Dragging || t.y.Dragging || t.resizing >= 0
 	if t.resizing >= 0 {
 		t.cols.save()
 	}
-	t.x.dragging, t.y.dragging, t.resizing = false, false, -1
+	t.x.Dragging, t.y.Dragging, t.resizing = false, false, -1
 	return wasDragging
 }
 
@@ -673,13 +674,13 @@ func (t *table[T]) menuAt(x, y float64) []menuItem {
 func (t *table[T]) columnMenu() []menuItem {
 	items := []menuItem{menuHeading("Columns")}
 	for _, col := range t.cols.all {
-		items = append(items, menuItem{label: col.label, checkbox: true, checked: t.cols.isVisible(col), disabled: col.required, do: func() {
+		items = append(items, menuItem{Label: col.label, Kind: fluidui.MenuCheckbox, Checked: t.cols.isVisible(col), Disabled: col.required, Do: func() {
 			t.endDrag() // the column being resized may be the one that goes
 			t.cols.toggle(col.key)
 			t.w.view.Invalidate()
 		}})
 	}
-	return append(items, menuLine, menuItem{label: "Reset columns", do: func() {
+	return append(items, menuLine, menuItem{Label: "Reset columns", Do: func() {
 		t.endDrag()
 		t.cols.reset()
 		t.w.view.Invalidate()
@@ -694,7 +695,7 @@ func (t *table[T]) moveTo(i int) {
 	}
 	t.focus = max(0, min(len(t.items)-1, i))
 	_, rowH, _, _ := t.sizes()
-	t.y.reveal(float64(t.focus)*rowH, float64(t.focus+1)*rowH)
+	t.y.Reveal(float64(t.focus)*rowH, float64(t.focus+1)*rowH)
 	if err := t.w.ui.Focus(t.id()); err == nil {
 		t.w.ui.Announce(t.rowText(t.focus))
 	}
@@ -707,7 +708,7 @@ func (t *table[T]) keyDown(key fluidui.Key, mods fluidui.Modifiers) bool {
 		return false
 	}
 	_, rowH, _, _ := t.sizes()
-	page := max(1, int(t.y.view/rowH)-1)
+	page := max(1, int(t.y.View/rowH)-1)
 	current := func(do func(T)) bool {
 		if t.focus < 0 || t.focus >= len(t.items) {
 			return false
@@ -772,7 +773,7 @@ func (t *table[T]) rowText(i int) string {
 func (t *table[T]) AccessibilityChildren() []fluidui.AccessibilityChild {
 	header, rowH, _, _ := t.sizes()
 	var all []fluidui.AccessibilityChild
-	x := t.bounds.X - t.x.offset
+	x := t.bounds.X - t.x.Offset
 	for i, col := range t.cols.visible() {
 		w := t.cols.width(col) * t.zoom()
 		all = append(all, fluidui.AccessibilityChild{Key: "head:" + col.key, Node: fluidui.AccessibilityNode{
@@ -781,7 +782,7 @@ func (t *table[T]) AccessibilityChildren() []fluidui.AccessibilityChild {
 		}})
 		x += w
 	}
-	for i := int(t.y.offset / rowH); i < len(t.items) && float64(i)*rowH < t.y.offset+t.y.view; i++ {
+	for i := int(t.y.Offset / rowH); i < len(t.items) && float64(i)*rowH < t.y.Offset+t.y.View; i++ {
 		selected := fluidui.AccessibilityFalse
 		if t.selected[t.key(t.items[i])] {
 			selected = fluidui.AccessibilityTrue
@@ -789,7 +790,7 @@ func (t *table[T]) AccessibilityChildren() []fluidui.AccessibilityChild {
 		all = append(all, fluidui.AccessibilityChild{Key: fmt.Sprintf("row:%d", i), Node: fluidui.AccessibilityNode{
 			Role: fluidui.AccessibilityRow, Name: t.rowText(i), RowIndex: i + 1, RowCount: len(t.items), Selected: selected, Focused: t.focused && t.focus == i,
 			Actions: fluidui.AccessibilityActivate | fluidui.AccessibilityFocus | fluidui.AccessibilityScrollIntoView,
-			Bounds:  fluidui.Rect{X: t.bounds.X, Y: t.bounds.Y + header + float64(i)*rowH - t.y.offset, W: t.bounds.W, H: rowH},
+			Bounds:  fluidui.Rect{X: t.bounds.X, Y: t.bounds.Y + header + float64(i)*rowH - t.y.Offset, W: t.bounds.W, H: rowH},
 		}})
 	}
 	return all

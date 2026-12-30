@@ -314,8 +314,8 @@ func TestPressingWhatIsGoneDoesNothing(t *testing.T) {
 
 	m.pods.resizing = len(m.pods.cols.visible()) - 1
 	for _, item := range m.pods.columnMenu() {
-		if item.checkbox && !item.disabled {
-			item.do()
+		if item.Kind == fluidui.MenuCheckbox && !item.Disabled {
+			item.Do()
 		}
 	}
 	m.pods.move(300, 5, 32)

@@ -1,13 +1,14 @@
 package settings
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
+
+	"github.com/teeaa/wails-shared/files"
 )
 
 // AppSettings holds persistent application state that survives restarts.
@@ -26,6 +27,8 @@ type Store struct {
 	path     string
 	settings AppSettings
 	unsaved  bool // settings holds a change that is not on disk
+
+	loadErr error // see LoadError
 }
 
 // DefaultSettingsPath returns the OS-specific settings.json path inside the kermitt config directory.
@@ -58,27 +61,19 @@ func NewStoreAt(path string) *Store {
 }
 
 func (s *Store) load() {
-	data, err := os.ReadFile(s.path)
-	if err != nil {
-		return
+	err := files.LoadJSON(s.path, &s.settings)
+	if damage, ok := errors.AsType[*files.DamagedError](err); ok {
+		slog.Warn("[SETTINGS] Failed to parse persisted settings; starting fresh", "path", s.path, "backup", damage.MovedTo, "error", damage.Err)
+	} else if err != nil {
+		slog.Error("[SETTINGS] Could not read the settings, so changes are not saved", "path", s.path, "error", err)
 	}
-	var loaded AppSettings
-	if err := json.Unmarshal(data, &loaded); err != nil {
-		backup := fmt.Sprintf("%s.damaged-%s", s.path, time.Now().Format("20060102-150405"))
-		slog.Warn("[SETTINGS] Failed to parse persisted settings; starting fresh", "path", s.path, "backup", backup, "error", err)
-		if err := os.Rename(s.path, backup); err != nil {
-			slog.Error("[SETTINGS] Failed to back up damaged settings", "path", s.path, "error", err)
-		}
-		return
-	}
-	if loaded.ContextNamespaces == nil {
-		loaded.ContextNamespaces = make(map[string]string)
-	}
-	if loaded.Preferences == nil {
-		loaded.Preferences = make(map[string]string)
-	}
-	s.settings = loaded
+	s.loadErr = err
 }
+
+// LoadError says why the app started without its saved settings, or is nil. After a [*files.DamagedError] the file was
+// moved away and new settings are saved. After any other error nothing is saved, as that could replace a file that is
+// fine.
+func (s *Store) LoadError() error { return s.loadErr }
 
 // update makes a change and writes the settings to disk, during which they can be read. If writing fails, the
 // change still holds until the app quits, and the next Flush writes it too.
@@ -103,12 +98,9 @@ func (s *Store) Flush() error {
 		s.mu.Unlock()
 		return nil
 	}
-	data, err := json.MarshalIndent(s.settings, "", "  ")
 	s.unsaved = false
 	s.mu.Unlock()
-	if err == nil {
-		err = s.write(data)
-	}
+	err := s.write(s.Get())
 	if err != nil {
 		s.mu.Lock()
 		s.unsaved = true
@@ -117,15 +109,14 @@ func (s *Store) Flush() error {
 	return err
 }
 
-func (s *Store) write(data []byte) error {
+func (s *Store) write(settings AppSettings) error {
+	if _, damaged := errors.AsType[*files.DamagedError](s.loadErr); s.loadErr != nil && !damaged {
+		return fmt.Errorf("the settings could not be read when the app started, so they are not saved: %w", s.loadErr)
+	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
-	tmpPath := s.path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, s.path)
+	return files.SaveJSON(s.path, settings)
 }
 
 // Get returns a defensive copy of the current AppSettings.

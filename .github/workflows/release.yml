@@ -40,6 +40,12 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
+      - name: Set up Task
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ github.token }}
+
       - name: Install Wails v3 CLI
         shell: bash
         run: |
@@ -50,7 +56,7 @@ jobs:
         if: matrix.goos == 'darwin'
         shell: bash
         run: |
-          wails3 task darwin:package ARCH=${{ matrix.arch }} VERSION=${{ env.RELEASE_TAG }}
+          task darwin:package ARCH=${{ matrix.arch }} VERSION=${{ env.RELEASE_TAG }}
           cd bin
           ditto -c -k --keepParent kermitt.app kermitt-darwin-${{ matrix.arch }}.zip
 
@@ -58,7 +64,7 @@ jobs:
         if: matrix.goos == 'windows'
         shell: bash
         run: |
-          wails3 task windows:build ARCH=${{ matrix.arch }} VERSION=${{ env.RELEASE_TAG }}
+          task build:win ARCH=${{ matrix.arch }} VERSION=${{ env.RELEASE_TAG }}
 
       - name: Upload Binaries to GitHub Release
         uses: softprops/action-gh-release@v2

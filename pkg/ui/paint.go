@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/teeaa/wails-shared/draw"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 )
@@ -73,20 +74,10 @@ func (p palette) badgeExtra(tone statusTone) float64 {
 
 // ellipsis shortens text to a width.
 func ellipsis(r *fluidui.Renderer, s string, size float64, weight int, width float64) string {
-	if w, _ := r.Measure(s, size, weight); w <= width+.5 {
-		return s
-	}
-	runes := []rune(s)
-	low, high := 0, len(runes)
-	for low < high {
-		mid := (low + high + 1) / 2
-		if w, _ := r.Measure(string(runes[:mid])+"…", size, weight); w <= width {
-			low = mid
-		} else {
-			high = mid - 1
-		}
-	}
-	return string(runes[:low]) + "…"
+	return draw.Shorten(s, func(s string) bool {
+		w, _ := r.Measure(s, size, weight)
+		return w <= width+.5
+	})
 }
 
 const maxCuts = 4096
@@ -115,61 +106,13 @@ func (w *win) ellipsis(r *fluidui.Renderer, family fluidui.FontFamily, s string,
 }
 
 // scroller is one axis of a scrolling area that draws its own bar.
-type scroller struct {
-	offset, content, view float64
-	grab                  float64 // where on the thumb it was taken
-	dragging              bool
-}
+type scroller struct{ draw.Scrollbar }
 
 const barWidth = 11
 
-func (s *scroller) limit() float64 { return math.Max(0, s.content-s.view) }
-
-func (s *scroller) set(content, view float64) {
-	s.content, s.view = content, view
-	s.to(s.offset)
-}
-
-func (s *scroller) to(offset float64) { s.offset = math.Max(0, math.Min(s.limit(), offset)) }
-
-// reveal scrolls as little as possible to show a part of the content.
-func (s *scroller) reveal(from, to float64) {
-	if from < s.offset {
-		s.to(from)
-	} else if to > s.offset+s.view {
-		s.to(to - s.view)
-	}
-}
-
-// thumb is where the bar's handle starts and how long it is, on a track as long as the view.
-func (s *scroller) thumb() (start, length float64) {
-	if s.limit() == 0 {
-		return 0, 0
-	}
-	length = math.Max(24, s.view*s.view/s.content)
-	return (s.view - length) * s.offset / s.limit(), length
-}
-
-// press starts dragging the bar from a point on its track. Beside the handle, the handle jumps there.
-func (s *scroller) press(at float64) {
-	start, length := s.thumb()
-	s.dragging = true
-	s.grab = at - start
-	if at < start || at > start+length {
-		s.grab = length / 2
-		s.drag(at)
-	}
-}
-
-func (s *scroller) drag(at float64) {
-	if _, length := s.thumb(); s.view > length {
-		s.to((at - s.grab) / (s.view - length) * s.limit())
-	}
-}
-
 // paint draws the bar along the right edge of view, or its bottom edge.
 func (s *scroller) paint(r *fluidui.Renderer, view fluidui.Rect, horizontal bool, ink color.NRGBA) {
-	start, length := s.thumb()
+	start, length := s.Handle()
 	if length == 0 {
 		return
 	}

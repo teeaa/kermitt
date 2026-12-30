@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/teeaa/kermitt/pkg/logger"
 	"github.com/teeaa/kermitt/pkg/settings"
+	"github.com/teeaa/wails-shared/dialogs"
+	"github.com/teeaa/wails-shared/files"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1220,11 +1223,6 @@ func (b *KubeBridge) GetAppSettings() (AppSettingsDTO, error) {
 // ExportLogsToFile opens a native OS save dialog and writes the exported log content to disk.
 // Returns the chosen file path, or "" if the user cancelled.
 func (b *KubeBridge) ExportLogsToFile(defaultFilename, format, content string) (string, error) {
-	app := application.Get()
-	if app == nil || app.Dialog == nil {
-		return "", NewAppError(ErrCodeInternalError, "native file dialog is unavailable", "", false)
-	}
-
 	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(format)), ".")
 	if ext != "log" && ext != "json" && ext != "txt" {
 		ext = "log"
@@ -1235,22 +1233,18 @@ func (b *KubeBridge) ExportLogsToFile(defaultFilename, format, content string) (
 		defaultFilename = defaultFilename + "." + ext
 	}
 
-	dlg := app.Dialog.SaveFile().
-		SetMessage("Export Logs").
-		SetFilename(defaultFilename).
-		CanCreateDirectories(true)
-
+	filter := application.FileFilter{DisplayName: "Log File (*.log)", Pattern: "*.log"}
 	switch ext {
 	case "json":
-		dlg.AddFilter("JSON Log Export (*.json)", "*.json")
+		filter = application.FileFilter{DisplayName: "JSON Log Export (*.json)", Pattern: "*.json"}
 	case "txt":
-		dlg.AddFilter("Plain Text (*.txt)", "*.txt")
-	default:
-		dlg.AddFilter("Log File (*.log)", "*.log")
+		filter = application.FileFilter{DisplayName: "Plain Text (*.txt)", Pattern: "*.txt"}
 	}
-	dlg.AddFilter("All Files (*.*)", "*.*")
 
-	chosenPath, err := dlg.PromptForSingleSelection()
+	chosenPath, err := dialogs.SaveFile(application.SaveFileDialogOptions{
+		Message: "Export Logs", Filename: defaultFilename, CanCreateDirectories: true,
+		Filters: []application.FileFilter{filter, {DisplayName: "All Files (*.*)", Pattern: "*.*"}},
+	})
 	if err != nil {
 		return "", NewAppError(ErrCodeInternalError, "failed to open save dialog", err.Error(), false)
 	}
@@ -1261,7 +1255,10 @@ func (b *KubeBridge) ExportLogsToFile(defaultFilename, format, content string) (
 	if err := os.MkdirAll(filepath.Dir(chosenPath), 0o755); err != nil {
 		return "", NewAppError(ErrCodeInternalError, "failed to create destination directory", err.Error(), false)
 	}
-	if err := os.WriteFile(chosenPath, []byte(content), 0o644); err != nil {
+	if err := files.Write(chosenPath, 0o644, func(w io.Writer) error {
+		_, err := io.WriteString(w, content)
+		return err
+	}); err != nil {
 		return "", NewAppError(ErrCodeInternalError, "failed to write exported log file", err.Error(), false)
 	}
 
@@ -1271,20 +1268,12 @@ func (b *KubeBridge) ExportLogsToFile(defaultFilename, format, content string) (
 
 // PickLocalFile opens a native OS file (or directory) chooser dialog and returns the selected path.
 func (b *KubeBridge) PickLocalFile(title string, allowDirectories bool) (string, error) {
-	app := application.Get()
-	if app == nil || app.Dialog == nil {
-		return "", NewAppError(ErrCodeInternalError, "native file dialog is unavailable", "", false)
-	}
 	if title == "" {
 		title = "Select File"
 	}
-	dlg := app.Dialog.OpenFile().
-		SetTitle(title).
-		CanChooseFiles(true).
-		CanChooseDirectories(allowDirectories).
-		ShowHiddenFiles(true)
-
-	chosenPath, err := dlg.PromptForSingleSelection()
+	chosenPath, err := dialogs.OpenFile(application.OpenFileDialogOptions{
+		Title: title, CanChooseFiles: true, CanChooseDirectories: allowDirectories, CanCreateDirectories: true, ShowHiddenFiles: true,
+	})
 	if err != nil {
 		return "", NewAppError(ErrCodeInternalError, "failed to open file picker", err.Error(), false)
 	}
@@ -1293,21 +1282,10 @@ func (b *KubeBridge) PickLocalFile(title string, allowDirectories bool) (string,
 
 // PickSaveFile opens a native OS save dialog and returns the selected destination path.
 func (b *KubeBridge) PickSaveFile(title, defaultFilename string) (string, error) {
-	app := application.Get()
-	if app == nil || app.Dialog == nil {
-		return "", NewAppError(ErrCodeInternalError, "native file dialog is unavailable", "", false)
-	}
 	if title == "" {
 		title = "Save Downloaded File"
 	}
-	dlg := app.Dialog.SaveFile().
-		SetMessage(title).
-		CanCreateDirectories(true)
-	if defaultFilename != "" {
-		dlg.SetFilename(defaultFilename)
-	}
-
-	chosenPath, err := dlg.PromptForSingleSelection()
+	chosenPath, err := dialogs.SaveFile(application.SaveFileDialogOptions{Message: title, Filename: defaultFilename, CanCreateDirectories: true})
 	if err != nil {
 		return "", NewAppError(ErrCodeInternalError, "failed to open save dialog", err.Error(), false)
 	}

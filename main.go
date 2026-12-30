@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -17,6 +16,7 @@ import (
 	"github.com/teeaa/kermitt/pkg/logger"
 	"github.com/teeaa/kermitt/pkg/settings"
 	"github.com/teeaa/kermitt/pkg/ui"
+	"github.com/teeaa/wails-shared/files"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
@@ -48,13 +48,11 @@ func getWindowConfigPath() string {
 }
 
 func loadWindowSize(defaultW, defaultH int) (int, int) {
-	path := getWindowConfigPath()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return defaultW, defaultH
-	}
 	var cfg WindowConfig
-	if err := json.Unmarshal(data, &cfg); err != nil || cfg.Width < 800 || cfg.Height < 600 {
+	if err := files.LoadJSON(getWindowConfigPath(), &cfg); err != nil {
+		slog.Warn("Could not read the window size", "error", err)
+	}
+	if cfg.Width < 800 || cfg.Height < 600 {
 		return defaultW, defaultH
 	}
 	return cfg.Width, cfg.Height
@@ -64,10 +62,9 @@ func saveWindowSize(w, h int) {
 	if w < 800 || h < 600 {
 		return
 	}
-	path := getWindowConfigPath()
-	cfg := WindowConfig{Width: w, Height: h}
-	data, _ := json.MarshalIndent(cfg, "", "  ")
-	_ = os.WriteFile(path, data, 0o644)
+	if err := files.SaveJSON(getWindowConfigPath(), WindowConfig{Width: w, Height: h}); err != nil {
+		slog.Warn("Could not save the window size", "error", err)
+	}
 }
 
 func main() {

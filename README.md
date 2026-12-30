@@ -115,7 +115,7 @@ The app is not signed with an Apple developer certificate, so macOS blocks it th
 
 ## Build from source
 
-You need [Go](https://go.dev/doc/install) 1.27 or newer, a C compiler (on macOS, `xcode-select --install`) and the [Wails](https://wails.io/) 3 command line tool:
+You need [Go](https://go.dev/doc/install) 1.27 or newer, a C compiler (on macOS, `xcode-select --install`), [Task](https://taskfile.dev) 3.53.1 or newer and the [Wails](https://wails.io/) 3 command line tool:
 
 ```bash
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
@@ -124,9 +124,10 @@ go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
 Run these in the root of the repository:
 
 ```bash
-wails3 dev                    # run in development mode, with console logs
-wails3 build                  # build for your system into bin/
-wails3 task darwin:package    # build the macOS .app
+task dev        # run in development mode, with console logs
+task build      # build for your system into bin/
+task package    # build the macOS .app
+task check      # run go vet, the linter and the tests
 ```
 
 If Kermitt misbehaves, development mode is the easiest way to see what is wrong.

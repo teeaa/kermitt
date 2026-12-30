@@ -5,12 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strconv"
 	"time"
 
+	"github.com/teeaa/wails-shared/menus"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
-	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/window"
 )
 
@@ -48,10 +47,9 @@ type win struct {
 	toaster *fluidui.Toaster
 	icon    *fluidui.Bitmap
 
-	menuOptions []fluidui.SelectOption
-	menuActions map[string]func()
-	dialogs     map[string]*openDialog
-	suggested   string // the row that the arrow keys chose in the open suggestions
+	menu      []menuItem // what openMenu shows
+	dialogs   map[string]*openDialog
+	suggested string // the row that the arrow keys chose in the open suggestions
 }
 
 // content builds a window. build returns what it shows and may add regions, event handlers and closers.
@@ -99,8 +97,7 @@ func newWin(a *App) *win {
 }
 
 func (w *win) mount(root fluidui.Element) error {
-	menu := fluidui.NewContextMenu(fluidui.ContextMenuProps{OnAction: w.runMenu}).ID(menuID).Width(fluidui.Px(1)).Height(fluidui.Px(1))
-	menu.Widget.OptionsAt = func(float64, float64) []fluidui.SelectOption { return w.menuOptions }
+	menu := menus.Context(fluidui.FlexColumn(), func(float64, float64) []menuItem { return w.menu }).ID(menuID).Size(1, 1)
 	err := w.ui.AddTree(fluidui.FlexColumn(
 		root,
 		fluidui.FlexColumn(menu).Absolute(fluidui.Px(0), fluidui.Length{}, fluidui.Length{}, fluidui.Px(0)),
@@ -447,65 +444,14 @@ func (w *win) closeAll() {
 
 // ---- Menus ----
 
-type menuItem struct {
-	icon     lucide.Icon
-	label    string
-	do       func()
-	danger   bool
-	disabled bool
-	checkbox bool
-	checked  bool
-	children []menuItem
-}
+type menuItem = menus.Item
 
-// Items without an action: a line, and a heading.
 var menuLine = menuItem{}
 
-func menuHeading(text string) menuItem { return menuItem{label: text} }
-
-// setMenu makes items the menu that opens next.
-func (w *win) setMenu(items []menuItem) []fluidui.SelectOption {
-	w.menuActions = map[string]func(){}
-	w.menuOptions = w.convertMenu(items)
-	return w.menuOptions
-}
-
-func (w *win) convertMenu(items []menuItem) []fluidui.SelectOption {
-	options := make([]fluidui.SelectOption, 0, len(items))
-	for i, it := range items {
-		o := fluidui.SelectOption{Label: it.label, Disabled: it.disabled, Value: strconv.Itoa(len(w.menuActions)) + "-" + strconv.Itoa(i)}
-		o.Icons.Leading = it.icon
-		switch {
-		case it.label == "":
-			o.Kind = fluidui.MenuSeparator
-		case len(it.children) > 0:
-			w.menuActions[o.Value] = nil
-			o.Children = w.convertMenu(it.children)
-		case it.do == nil:
-			o.Kind = fluidui.MenuLabel
-		default:
-			w.menuActions[o.Value] = it.do
-		}
-		if it.checkbox {
-			o.Kind, o.Checked = fluidui.MenuCheckbox, it.checked
-		}
-		if it.danger {
-			o.Variant = fluidui.Destructive
-		}
-		options = append(options, o)
-	}
-	return options
-}
-
-func (w *win) runMenu(value string) {
-	if do := w.menuActions[value]; do != nil {
-		// After the menu has closed, so that a dialog can give the focus back to what had it before
-		w.post(do)
-	}
-}
+func menuHeading(text string) menuItem { return menuItem{Label: text, Kind: fluidui.MenuLabel} }
 
 func (w *win) openMenu(items []menuItem, x, y float64) {
-	w.setMenu(items)
+	w.menu = items
 	if err := w.ui.OpenContextMenu(menuID, x, y); err != nil {
 		slog.Error("[UI] Could not open a menu", "error", err)
 	}
@@ -516,12 +462,4 @@ func (w *win) openMenu(items []menuItem, x, y float64) {
 func (w *win) openMenuUnder(id string, items []menuItem) {
 	b, _ := w.ui.Bounds(id)
 	w.openMenu(items, b.X, b.Y+b.H+4)
-}
-
-// withMenu gives an element a menu for its right mouse button and the menu key. items gets the point.
-func (w *win) withMenu(e fluidui.Element, items func(x, y float64) []menuItem) fluidui.Element {
-	// A custom element right inside a context menu gets no size
-	menu := fluidui.NewContextMenu(fluidui.ContextMenuProps{OnAction: w.runMenu}, fluidui.FlexColumn(e).Fill())
-	menu.Widget.OptionsAt = func(x, y float64) []fluidui.SelectOption { return w.setMenu(items(x, y)) }
-	return menu
 }

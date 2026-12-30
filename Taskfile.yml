@@ -1,47 +1,18 @@
 version: '3'
 
+# Building, testing and releasing come from wails-shared. This file has only what Kermitt needs for itself.
+
 vars:
-  APP_NAME: "kermitt"
-  BIN_DIR: "bin"
-  # Target OS for build/package/run. Defaults to the host OS, and is overridden
-  # by `wails3 build GOOS=...` (or the GOOS env var) for cross-compilation. The
-  # tasks below dispatch to the matching platform Taskfile via this variable.
-  GOOS: '{{.GOOS | default OS}}'
+  APP_NAME: kermitt
 
 includes:
-  common: ./build/Taskfile.yml
-  windows: ./build/windows/Taskfile.yml
-  darwin: ./build/darwin/Taskfile.yml
-  linux: ./build/linux/Taskfile.yml
+  shared:
+    taskfile: '{{.WAILS_SHARED | default "https://raw.githubusercontent.com/teeaa/wails-shared/v0.0.1"}}/taskfiles/app.yml'
+    dir: .
+    flatten: true
 
 tasks:
-  build:
-    summary: Builds the application
+  test:backend:
+    desc: Runs the tests without those of the interface (pkg/ui), as CI does. Takes go test arguments
     cmds:
-      - task: "{{.GOOS}}:build"
-
-  package:
-    summary: Packages a production build of the application
-    cmds:
-      - task: "{{.GOOS}}:package"
-
-  run:
-    summary: Runs the application
-    cmds:
-      - task: "{{.GOOS}}:run"
-
-  dev:
-    summary: Runs the application in development mode
-    cmds:
-      - wails3 dev -config ./build/config.yml
-
-  lint:
-    summary: Lints the code with golangci-lint
-    cmds:
-      # Pinned and run through Go, so an older golangci-lint on PATH doesn't matter.
-      - go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
-
-  setup:docker:
-    summary: Builds Docker image for cross-compilation (~800MB download)
-    cmds:
-      - task: common:setup:docker
+      - go test {{.CLI_ARGS}} $(go list ./... | grep -v /pkg/ui)

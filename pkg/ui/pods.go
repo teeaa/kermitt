@@ -323,41 +323,41 @@ func (v *podsView) podMenu(p ipc.PodSummary) []menuItem {
 	var items []menuItem
 	if len(pods) > 1 {
 		items = append(items, menuHeading(fmt.Sprintf("%d pods selected", len(pods))),
-			menuItem{icon: lucide.Layers, label: "View combined logs", do: func() { m.drawer.openCombined(pods) }}, menuLine)
+			menuItem{Icon: lucide.Layers, Label: "View combined logs", Do: func() { m.drawer.openCombined(pods) }}, menuLine)
 	}
 	pinIcon, pinText := lucide.Pin, "Pin to sidebar"
 	if _, pinned := m.prefs.pinFor(m.context, p.Namespace, p.Name); pinned {
 		pinIcon, pinText = lucide.PinOff, "Unpin from sidebar"
 	}
-	previous := menuItem{icon: lucide.Rewind, label: "View previous logs", disabled: p.RestartCount == 0, do: func() { m.drawer.openPod(p, true) }}
-	if previous.disabled {
-		previous.label += " (it has not restarted)"
+	previous := menuItem{Icon: lucide.Rewind, Label: "View previous logs", Disabled: p.RestartCount == 0, Do: func() { m.drawer.openPod(p, true) }}
+	if previous.Disabled {
+		previous.Label += " (it has not restarted)"
 	}
 	return append(items,
-		menuItem{icon: lucide.FileText, label: "View logs", do: func() { m.drawer.openPod(p, false) }},
-		menuItem{icon: lucide.ExternalLink, label: "View logs in new window", do: func() {
+		menuItem{Icon: lucide.FileText, Label: "View logs", Do: func() { m.drawer.openPod(p, false) }},
+		menuItem{Icon: lucide.ExternalLink, Label: "View logs in new window", Do: func() {
 			m.openLogWindow(LogTarget{Title: p.Name, Context: m.context, Streams: []LogStream{{p.Namespace, p.Name, ""}}})
 		}},
 		previous,
 		menuLine,
-		menuItem{icon: lucide.ScanSearch, label: "View details", do: func() { m.openPodDetails(p, "containers") }},
-		menuItem{icon: lucide.Activity, label: "View events", do: func() { m.openPodDetails(p, "events") }},
-		menuItem{icon: lucide.SquareTerminal, label: "Open shell", do: func() { m.drawer.openShell(p) }},
-		menuItem{icon: lucide.FolderSync, label: "Copy files to or from pod", do: func() { m.openFiles(p.Namespace, p.Name, "", p.Containers) }},
+		menuItem{Icon: lucide.ScanSearch, Label: "View details", Do: func() { m.openPodDetails(p, "containers") }},
+		menuItem{Icon: lucide.Activity, Label: "View events", Do: func() { m.openPodDetails(p, "events") }},
+		menuItem{Icon: lucide.SquareTerminal, Label: "Open shell", Do: func() { m.drawer.openShell(p) }},
+		menuItem{Icon: lucide.FolderSync, Label: "Copy files to or from pod", Do: func() { m.openFiles(p.Namespace, p.Name, "", p.Containers) }},
 		m.forwardPodItem(p),
-		menuItem{icon: pinIcon, label: pinText, do: func() { m.prefs.togglePin(m.context, p.Namespace, p.Name) }},
+		menuItem{Icon: pinIcon, Label: pinText, Do: func() { m.prefs.togglePin(m.context, p.Namespace, p.Name) }},
 		menuLine,
 		m.copyItem(lucide.Copy, "Copy name", p.Name),
-		menuItem{icon: lucide.Network, label: "Copy IP", disabled: p.IP == "", do: func() { m.copy(p.IP, fmt.Sprintf("Copied %q", p.IP)) }},
-		menuItem{icon: lucide.Box, label: "Copy container image", do: func() { m.copyImage(p) }},
+		menuItem{Icon: lucide.Network, Label: "Copy IP", Disabled: p.IP == "", Do: func() { m.copy(p.IP, fmt.Sprintf("Copied %q", p.IP)) }},
+		menuItem{Icon: lucide.Box, Label: "Copy container image", Do: func() { m.copyImage(p) }},
 		menuLine,
-		menuItem{icon: lucide.RotateCw, label: "Restart pod", disabled: m.switching, do: func() { m.runTool("restart", p) }},
-		menuItem{icon: lucide.Trash, label: "Delete pod", danger: true, disabled: m.switching, do: func() { m.runTool("kill", p) }},
+		menuItem{Icon: lucide.RotateCw, Label: "Restart pod", Disabled: m.switching, Do: func() { m.runTool("restart", p) }},
+		menuItem{Icon: lucide.Trash, Label: "Delete pod", Danger: true, Disabled: m.switching, Do: func() { m.runTool("kill", p) }},
 	)
 }
 
 func (m *mainWindow) copyItem(glyph lucide.Icon, label, value string) menuItem {
-	return menuItem{icon: glyph, label: label, do: func() { m.copy(value, fmt.Sprintf("Copied %q", value)) }}
+	return menuItem{Icon: glyph, Label: label, Do: func() { m.copy(value, fmt.Sprintf("Copied %q", value)) }}
 }
 
 func (m *mainWindow) copyImage(p ipc.PodSummary) {

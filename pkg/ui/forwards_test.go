@@ -37,7 +37,7 @@ func TestForwardingPorts(t *testing.T) {
 		return w.Text
 	}
 
-	m.forwardPodItem(fakePods()[0]).do()
+	m.forwardPodItem(fakePods()[0]).Do()
 	m.until(t, "the pod's ports", func() bool { return value("forward-port") == "8080" && value("forward-local") == "8080" })
 	_ = m.ui.Focus("forward-local")
 	_ = m.ui.SetSelection("forward-local", 0, 4)
@@ -53,7 +53,7 @@ func TestForwardingPorts(t *testing.T) {
 	press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{})
 	m.until(t, "the forward", func() bool { return len(m.forwards) == 1 && !m.isOpen(forwardID) })
 
-	m.forwardServiceItem(ipc.ServiceSummary{Namespace: "default", Name: "web", Ports: "80:30080/TCP"}).do()
+	m.forwardServiceItem(ipc.ServiceSummary{Namespace: "default", Name: "web", Ports: "80:30080/TCP"}).Do()
 	m.until(t, "the service's port", func() bool { return value("forward-port") == "80" })
 	if got := value("forward-local"); got != "" {
 		t.Errorf("proposes port %s, which needs an administrator", got)

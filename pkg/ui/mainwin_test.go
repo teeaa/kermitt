@@ -1,10 +1,15 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
+	"github.com/teeaa/kermitt/pkg/settings"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 )
 
@@ -224,6 +229,40 @@ func TestAboutOpensWithNothingChosen(t *testing.T) {
 	}
 	press(t, m.win, fluidui.KeyEscape, fluidui.Modifiers{})
 	m.until(t, "Escape to close it", func() bool { return !m.isOpen("about") })
+}
+
+func TestSettingsThatCannotBeReadGiveAWarning(t *testing.T) {
+	for name, c := range map[string]struct {
+		write func(path string) error
+		says  string
+	}{
+		"unreadable": {func(path string) error { return os.Mkdir(path, 0o755) }, "are not saved"}, // a folder can't be read as a file
+		"damaged":    {func(path string) error { return os.WriteFile(path, []byte(`{"lastContext": `), 0o600) }, "settings.json.damaged"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if err := c.write(path); err != nil {
+				t.Fatal(err)
+			}
+			a := fakeApp(t, &fakeBridge{})
+			a.prefs = newPrefs(settings.NewStoreAt(path))
+			m := openApp(t, a)
+			m.until(t, "the warning", func() bool { return m.isOpen(settingsWarningID) && m.started })
+			if !slices.ContainsFunc(m.ui.Inspect(), func(w fluidui.WidgetInfo) bool { return strings.Contains(w.Text, c.says) }) {
+				t.Errorf("it does not say %q", c.says)
+			}
+			press(t, m.win, fluidui.KeyEnter, fluidui.Modifiers{}) // on its button
+			m.until(t, "it to close", func() bool { return !m.isOpen(settingsWarningID) })
+		})
+	}
+}
+
+func TestSettingsThatAreFineGiveNoWarning(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the start", func() bool { return m.started })
+	if len(m.dialogs) != 0 {
+		t.Error("a dialog is open")
+	}
 }
 
 func TestVersionLabel(t *testing.T) {

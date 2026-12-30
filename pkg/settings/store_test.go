@@ -1,9 +1,12 @@
 package settings
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/teeaa/wails-shared/files"
 )
 
 func TestStorePersistenceAcrossRestarts(t *testing.T) {
@@ -87,15 +90,15 @@ func TestDamagedSettingsAreBackedUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := NewStoreAt(path).SetLastNamespace("dev", "default"); err != nil {
+	store := NewStoreAt(path)
+	if damage, ok := errors.AsType[*files.DamagedError](store.LoadError()); !ok || damage.MovedTo != path+".damaged" {
+		t.Errorf("it does not say where the file went: %v", store.LoadError())
+	}
+	if err := store.SetLastNamespace("dev", "default"); err != nil {
 		t.Fatal(err)
 	}
 
-	backups, _ := filepath.Glob(path + ".damaged-*")
-	if len(backups) != 1 {
-		t.Fatalf("expected one backup, got %v", backups)
-	}
-	if got, _ := os.ReadFile(backups[0]); string(got) != damaged {
+	if got, _ := os.ReadFile(path + ".damaged"); string(got) != damaged {
 		t.Fatalf("backup holds %q, want %q", got, damaged)
 	}
 	if ns := NewStoreAt(path).GetNamespaceForContext("dev"); ns != "default" {
@@ -104,12 +107,16 @@ func TestDamagedSettingsAreBackedUp(t *testing.T) {
 }
 
 func TestFailedSaveKeepsChangeForTheNextOne(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
+	dir := filepath.Join(t.TempDir(), "kermitt")
+	path := filepath.Join(dir, "settings.json")
 	store := NewStoreAt(path)
 	if err := store.SetLastNamespace("prod", "payments"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(path+".tmp", 0o755); err != nil { // where it writes first
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil { // so that the folder can't be made again
 		t.Fatal(err)
 	}
 	if ns, err := store.SetLastContext("prod"); err == nil || ns != "payments" {
@@ -119,7 +126,7 @@ func TestFailedSaveKeepsChangeForTheNextOne(t *testing.T) {
 	if err := store.Flush(); err == nil {
 		t.Fatal("expected Flush to report that the preference is not saved")
 	}
-	if err := os.Remove(path + ".tmp"); err != nil {
+	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Flush(); err != nil {
@@ -127,5 +134,32 @@ func TestFailedSaveKeepsChangeForTheNextOne(t *testing.T) {
 	}
 	if got := NewStoreAt(path).Get(); got.LastContext != "prod" || got.Preferences["k"] != "v" {
 		t.Errorf("saved %+v", got)
+	}
+}
+
+func TestSettingsThatCannotBeReadAreNotReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	saved := `{"lastContext": "prod"}`
+	if err := os.WriteFile(path, []byte(saved), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("this system or user can read any file")
+	}
+	store := NewStoreAt(path)
+	if store.LoadError() == nil {
+		t.Error("it does not say that it could not read the file")
+	}
+	if err := store.SetLastNamespace("dev", "default"); err == nil {
+		t.Error("expected an error, as nothing was saved")
+	}
+	if ns := store.GetNamespaceForContext("dev"); ns != "default" {
+		t.Errorf("the change does not hold until the app quits: %q", ns)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != saved {
+		t.Errorf("the file now holds %q", got)
 	}
 }

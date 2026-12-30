@@ -2,11 +2,13 @@ package ui
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 
+	"github.com/teeaa/wails-shared/files"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 )
@@ -99,6 +101,24 @@ func (m *mainWindow) confirm(c confirmation) {
 		}))
 	m.open(dialog{id: id, parent: c.parent, title: c.title, width: 460, footer: "confirm-footer", focus: focus, back: func() bool { return running }}, content...)
 	open = m.stillOpen(id)
+}
+
+const settingsWarningID = "settings-warning"
+
+// warnAboutSettings tells that Kermitt started without the saved settings, if it did.
+func (m *mainWindow) warnAboutSettings() {
+	err := m.prefs.store.LoadError()
+	if err == nil {
+		return
+	}
+	title, note := "Could not read your settings", "Kermitt uses the default settings for now. Changes are not saved, so that your file stays as it is. Fix the problem below and start Kermitt again."
+	if _, ok := errors.AsType[*files.DamagedError](err); ok {
+		title, note = "Your settings are damaged", "Kermitt started with the default settings and moved the damaged file aside. To restore it, quit Kermitt, repair the file and name it settings.json again."
+	}
+	m.open(dialog{id: settingsWarningID, title: title, width: 520, footer: "settings-warning-footer", focus: "settings-warning-ok", stayOpen: true},
+		text(note, textBody, m.pal.text),
+		m.notice(err.Error(), toneBad),
+		row(spacer(), button("OK", fluidui.Default, noIcon, func() { m.close(settingsWarningID) }).ID("settings-warning-ok")).ID("settings-warning-footer"))
 }
 
 // fact is a label and a value beside it.

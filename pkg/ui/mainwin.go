@@ -96,6 +96,7 @@ func newMainWindow(w *win) *mainWindow {
 	m.view = m.newView(m.resource)
 	w.events = append(w.events, m.event)
 	w.ui.OnKey = m.shortcut
+	w.post(m.warnAboutSettings) // once the window is there to show it
 	w.closers = append(w.closers, m.drawer.stop, m.stopTimers, w.prefs.watch(func(key string) {
 		w.post(func() {
 			switch key {

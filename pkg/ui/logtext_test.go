@@ -54,7 +54,7 @@ func TestAppendingEqualsReplacingTheLines(t *testing.T) {
 					}
 					text.from, text.to = logPos{4, 0}, logPos{6, 0}
 					if !following {
-						text.y.to(5 * text.lineH())
+						text.y.ScrollTo(5 * text.lineH())
 					}
 				}
 			}

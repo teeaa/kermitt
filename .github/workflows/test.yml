@@ -36,6 +36,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Set up Task
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ github.token }}
+
       # The interface's tests (pkg/ui) run only locally.
       - name: Run Go tests
-        run: go test $(go list ./... | grep -v /pkg/ui)
+        run: task test:backend

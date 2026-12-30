@@ -8,10 +8,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
-	"github.com/wailsapp/wails/v3/pkg/fluidui"
+	"github.com/teeaa/wails-shared/uitest"
 )
 
 // fakeBridge is a cluster with a few pods. A method that it does not have panics.
@@ -241,7 +240,12 @@ func fakeApp(t testing.TB, b ipc.KubeBridgeContract) *App {
 // openMain builds the main window without a screen.
 func openMain(t *testing.T, b ipc.KubeBridgeContract) *mainWindow {
 	t.Helper()
-	w := newWin(fakeApp(t, b))
+	return openApp(t, fakeApp(t, b))
+}
+
+func openApp(t *testing.T, a *App) *mainWindow {
+	t.Helper()
+	w := newWin(a)
 	m := newMainWindow(w)
 	m.start()
 	if err := w.mount(m.element()); err != nil {
@@ -251,18 +255,15 @@ func openMain(t *testing.T, b ipc.KubeBridgeContract) *mainWindow {
 	return m
 }
 
+// windows has the window that until made for each win.
+var windows = map[*win]*uitest.Window{}
+
 // until lets the window work until something is true.
 func (w *win) until(t *testing.T, what string, is func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !is(); {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited in vain for: %s", what)
-		}
-		w.ui.Flush()
-		w.ui.Update(time.Since(startedAt))
-		w.ui.Layout(fluidui.Rect{W: 1300, H: 800})
-		time.Sleep(time.Millisecond)
+	if windows[w] == nil {
+		windows[w] = uitest.New(t, w.ui, 1300, 800)
+		t.Cleanup(func() { delete(windows, w) })
 	}
+	windows[w].WaitFor(what, is)
 }
-
-var startedAt = time.Now()

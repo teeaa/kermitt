@@ -21,7 +21,7 @@ task test:backend             # without the tests of pkg/ui, as CI does
 task lint                     # golangci-lint (.golangci.yml)
 ```
 
-- CI runs the linter (`lint.yml`, called by `test.yml`) and then the tests. The golangci-lint version comes from wails-shared. CI leaves out the tests of `pkg/ui`, so run those locally. Releases run neither, so tag only commits that passed.
+- CI runs the linter (`lint.yml`, called by `test.yml`) and then the tests. The golangci-lint version comes from wails-shared. CI leaves out the tests of `pkg/ui`, so run those locally. Releases are built locally with `task release`, which runs `task check` on the tagged commit first, so run `task check` before you tag.
 - `scripts/kermitt-test-pods.sh up|down|status|restart` manages log-producing test workloads in a real cluster. Pass `--context <name>`, otherwise it acts on the current kubectl context. `up --with-prod` adds a context `kermitt-prod` that Kermitt marks as production. When testing against a cluster, only touch pods whose names start with `kermitt-test-`.
 - The `main` branch ruleset must require the checks "Lint / golangci-lint" and "Backend tests", so renaming a CI job means updating the ruleset. Both are needed: a failed lint skips the tests, and GitHub counts a skipped check as passed. Don't add `paths` filters there.
 

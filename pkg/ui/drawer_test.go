@@ -108,7 +108,7 @@ func TestScrollingUpLeavesTheNewestLine(t *testing.T) {
 func TestDrawerFollowsAllPodsOfAWorkload(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
-	m.drawer.openWorkload("Deployment", "api", "default")
+	m.drawer.openWorkload("Deployment", "api", "default", "")
 	pane := m.drawer.active.pane
 	m.until(t, "the lines of three pods", func() bool { return len(pane.visible) == 3*len(fakeLines) })
 	if pane.title != "api (3 pods)" {
@@ -129,7 +129,7 @@ func TestDrawerFollowsNewPodsOfAWorkload(t *testing.T) {
 	b := &fakeBridge{}
 	m := openMain(t, b)
 	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
-	m.drawer.openWorkload("Deployment", "api", "default")
+	m.drawer.openWorkload("Deployment", "api", "default", "")
 	pane := m.drawer.active.pane
 	m.until(t, "the first pods", func() bool { return len(pane.streams) == 3 && !pane.any(streamConnecting) })
 	pod := func(action, name, phase string) {

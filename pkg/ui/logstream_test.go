@@ -144,10 +144,10 @@ func TestAWorkloadCanBeChangedOrClosedWhileItsPodsAreLookedUp(t *testing.T) {
 	m := openMain(t, b)
 	b.emit = m.Emit
 	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
-	m.drawer.openWorkload("Deployment", "closed", "default")
+	m.drawer.openWorkload("Deployment", "closed", "default", "")
 	closed := m.drawer.active.pane
 	m.drawer.close()
-	m.drawer.openWorkload("Deployment", "api", "default")
+	m.drawer.openWorkload("Deployment", "api", "default", "")
 	pane := m.drawer.active.pane
 	pane.span = timeRanges[1]
 	pane.restart() // as choosing a time range does

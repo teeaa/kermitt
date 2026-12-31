@@ -712,6 +712,7 @@ func (b *KubeBridge) GetContainerDetails(contextName, namespace, podName string)
 		if cs, ok := statusMap[name]; ok {
 			detail.Ready = cs.Ready
 			detail.RestartCount = cs.RestartCount
+			detail.LastTermination = mapTerminated(cs.LastTerminationState.Terminated)
 
 			if cs.State.Running != nil {
 				detail.State = ContainerState{
@@ -729,27 +730,7 @@ func (b *KubeBridge) GetContainerDetails(contextName, namespace, podName string)
 					},
 				}
 			} else if cs.State.Terminated != nil {
-				var startedAt, finishedAt *time.Time
-				if !cs.State.Terminated.StartedAt.IsZero() {
-					t := cs.State.Terminated.StartedAt.Time
-					startedAt = &t
-				}
-				if !cs.State.Terminated.FinishedAt.IsZero() {
-					t := cs.State.Terminated.FinishedAt.Time
-					finishedAt = &t
-				}
-				detail.State = ContainerState{
-					Status: "terminated",
-					Terminated: &ContainerStateTerminated{
-						ExitCode:    cs.State.Terminated.ExitCode,
-						Signal:      cs.State.Terminated.Signal,
-						Reason:      cs.State.Terminated.Reason,
-						Message:     cs.State.Terminated.Message,
-						StartedAt:   startedAt,
-						FinishedAt:  finishedAt,
-						ContainerID: cs.State.Terminated.ContainerID,
-					},
-				}
+				detail.State = ContainerState{Status: "terminated", Terminated: mapTerminated(cs.State.Terminated)}
 			} else {
 				detail.State = ContainerState{Status: "waiting"}
 			}
@@ -772,6 +753,22 @@ func (b *KubeBridge) GetContainerDetails(contextName, namespace, podName string)
 	}
 	slog.Info("GetContainerDetails returned", "namespace", namespace, "pod", podName, "count", len(details), "containers", containerNames)
 	return details, nil
+}
+
+func mapTerminated(ended *corev1.ContainerStateTerminated) *ContainerStateTerminated {
+	if ended == nil {
+		return nil
+	}
+	at := func(t metav1.Time) *time.Time {
+		if t.IsZero() {
+			return nil
+		}
+		return &t.Time
+	}
+	return &ContainerStateTerminated{
+		ExitCode: ended.ExitCode, Signal: ended.Signal, Reason: ended.Reason, Message: ended.Message,
+		StartedAt: at(ended.StartedAt), FinishedAt: at(ended.FinishedAt), ContainerID: ended.ContainerID,
+	}
 }
 
 // logConnectTimeout is enough for a container that logs nothing too, as the kubelet answers before its first line.
@@ -849,18 +846,7 @@ func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 		streamID,
 		opts,
 		func(rawLine string) {
-			line := rawLine
-			timestamp := ""
-			if idx := strings.IndexByte(rawLine, ' '); idx >= 19 {
-				possibleTS := rawLine[:idx]
-				if possibleTS[4] == '-' && possibleTS[7] == '-' {
-					if _, err := time.Parse(time.RFC3339Nano, possibleTS); err == nil {
-						timestamp = possibleTS
-						line = rawLine[idx+1:]
-					}
-				}
-			}
-
+			timestamp, line, _ := kube.SplitLogTime(rawLine)
 			payload := LogPayload{
 				StreamID:      streamID,
 				Line:          line,
@@ -891,6 +877,42 @@ func (b *KubeBridge) StartLogStream(req LogStreamRequest) (string, error) {
 
 	slog.Info("StartLogStream returned", "streamId", streamID, "pod", req.PodName)
 	return streamID, nil
+}
+
+// logWindowTimeout is long, as the server reads through the whole log to find a moment in it.
+const logWindowTimeout = time.Minute
+
+// GetLogWindow reads the lines around a moment, also from before the container's last restart.
+func (b *KubeBridge) GetLogWindow(req LogWindowRequest) (*LogWindow, error) {
+	slog.Info("GetLogWindow called", "context", req.ContextName, "namespace", req.Namespace, "pod", req.PodName, "container", req.ContainerName, "at", req.At)
+	if req.PodName == "" || req.Namespace == "" || req.MaxLines <= 0 {
+		return nil, NewAppError(ErrCodeInvalidRequest, "podName, namespace and maxLines are required", "", false)
+	}
+	if b.clientManager == nil {
+		return nil, NewAppError(ErrCodeConnectionRefused, "no active Kubernetes client manager", "", false)
+	}
+	clientset, err := b.clientManager.GetStreamingClientsetForContext(req.ContextName)
+	if err != nil {
+		slog.Error("GetLogWindow failed: unable to acquire clientset", "error", err)
+		return nil, clientError(err)
+	}
+	ctx, cancel := context.WithTimeout(b.getContext(), logWindowTimeout)
+	defer cancel()
+	read, err := kube.ReadLogWindow(ctx, clientset, kube.LogWindowOptions{
+		Namespace: req.Namespace, PodName: req.PodName, ContainerName: req.ContainerName,
+		At: req.At, Around: req.Around, MaxLines: req.MaxLines,
+	})
+	if err != nil {
+		slog.Error("GetLogWindow failed", "pod", req.PodName, "error", err)
+		return nil, resourceError(err, "read the logs of", "Pod", req.Namespace, req.PodName)
+	}
+	window := &LogWindow{Lines: make([]LogPayload, len(read.Lines)), EarlierLeft: read.EarlierLeft, LaterLeft: read.LaterLeft, Note: read.Note}
+	for i, raw := range read.Lines {
+		stamp, line, _ := kube.SplitLogTime(raw)
+		window.Lines[i] = LogPayload{PodName: req.PodName, ContainerName: read.Container, Timestamp: stamp, Line: line}
+	}
+	slog.Info("GetLogWindow returned", "pod", req.PodName, "count", len(window.Lines))
+	return window, nil
 }
 
 // StopLogStream terminates an active log stream by its session ID.
@@ -1163,7 +1185,7 @@ func (b *KubeBridge) GetJobLatestPod(contextName, kind, namespace, name string) 
 	return &summary, nil
 }
 
-// GetControllerPods returns all active matching pods belonging to a controller workload (Deployment, StatefulSet, DaemonSet, Job, or Pod).
+// GetControllerPods returns all active matching pods belonging to a controller workload (Deployment, StatefulSet, DaemonSet, Job, or Pod) or to a Service.
 func (b *KubeBridge) GetControllerPods(contextName, namespace, kind, name string) ([]PodSummary, error) {
 	slog.Info("GetControllerPods called", "context", contextName, "kind", kind, "namespace", namespace, "name", name)
 	ctx := b.getContext()

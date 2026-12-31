@@ -92,6 +92,7 @@ func (a *App) OpenLogWindow(target ui.LogTarget) error {
 	}
 	app := application.Get()
 	seq := a.logWindowSeq.Add(1)
+	content, focused := a.gui.LogContent(target)
 
 	opts := application.FluidUIWindowOptions{
 		Name:             fmt.Sprintf("log-%d-%s", seq, target.Streams[0].Pod),
@@ -101,7 +102,7 @@ func (a *App) OpenLogWindow(target ui.LogTarget) error {
 		MinWidth:         480,
 		MinHeight:        320,
 		BackgroundColour: windowBackground,
-		Content:          a.gui.LogContent(target),
+		Content:          content,
 	}
 
 	if mainWin, found := app.Window.GetByName("main"); found && mainWin != nil {
@@ -114,6 +115,7 @@ func (a *App) OpenLogWindow(target ui.LogTarget) error {
 
 	logWin := app.Window.NewFluidUIWindow(opts)
 	a.TrackWindowFocus(logWin)
+	logWin.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) { focused() })
 	logWin.Show()
 	logWin.Focus()
 	return nil

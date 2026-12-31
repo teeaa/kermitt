@@ -186,3 +186,22 @@ func TestGetControllerPods_Validation(t *testing.T) {
 		t.Error("expected error with unsupported kind")
 	}
 }
+
+func TestGetControllerPods_Service(t *testing.T) {
+	meta := func(name string, labels map[string]string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: "shop", Labels: labels}
+	}
+	clientset := fake.NewClientset(
+		&corev1.Service{ObjectMeta: meta("web", nil), Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "web"}}},
+		&corev1.Service{ObjectMeta: meta("external", nil)},
+		&corev1.Pod{ObjectMeta: meta("web-1", map[string]string{"app": "web"})},
+		&corev1.Pod{ObjectMeta: meta("db-1", map[string]string{"app": "db"})},
+	)
+	pods, err := GetControllerPods(context.Background(), clientset, "shop", "Service", "web")
+	if err != nil || len(pods) != 1 || pods[0].Name != "web-1" {
+		t.Errorf("got %v, %v", pods, err)
+	}
+	if pods, err := GetControllerPods(context.Background(), clientset, "shop", "Service", "external"); err == nil {
+		t.Errorf("a service without a selector has %d pods", len(pods))
+	}
+}

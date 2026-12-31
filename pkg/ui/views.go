@@ -90,7 +90,7 @@ func workloadView[T any](m *mainWindow, v *listView[T], columns []column[T], of 
 					m.showPods(w.namespace, w.name, "ALL")
 					m.toast("Showing the pods of " + w.name)
 				}},
-				{Icon: lucide.FileText, Label: "View logs", Do: func() { m.drawer.openWorkload(w.kind, w.name, w.namespace) }},
+				{Icon: lucide.FileText, Label: "View logs", Do: func() { m.drawer.openWorkload(w.kind, w.name, w.namespace, "") }},
 				{Icon: lucide.ScanSearch, Label: "View details", Do: func() { m.openWorkloadDetails(w, "details") }},
 				{Icon: lucide.Activity, Label: "View events", Do: func() { m.openWorkloadDetails(w, "events") }},
 				menuLine,

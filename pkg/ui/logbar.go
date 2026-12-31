@@ -71,7 +71,7 @@ func (p *logPane) bar() fluidui.Element {
 	if !single || p.streams[0].Pod != p.title || p.hidden[p.streams[0].podKey()] { // the chip is what shows a hidden pod again
 		parts = append(parts, p.chips()...)
 	}
-	if !p.previous && p.resolved {
+	if !p.previous && p.at.IsZero() && p.resolved {
 		parts = append(parts, barButton("log-add-button", "Add pod", "Show the logs of another pod here too", lucide.Plus, false, p.openAddPod))
 	}
 	parts = append(parts, spacer())
@@ -89,10 +89,12 @@ func (p *logPane) bar() fluidui.Element {
 	span := p.span.label
 	if p.previous {
 		span = "Jump"
+	} else if !p.at.IsZero() {
+		span = p.at.UTC().Format(time.TimeOnly)
 	}
 	parts = append(parts,
 		barButton("log-filter-button", filter, "Filters and highlights", lucide.SlidersHorizontal, rules > 0, p.openFilterMenu),
-		barButton("log-time-button", span, "Time range", lucide.Clock, !p.previous && p.span != timeRanges[0], p.openTime))
+		barButton("log-time-button", span, "Time range", lucide.Clock, !p.previous && (p.span != timeRanges[0] || !p.at.IsZero()), p.openTime))
 	switch following := p.text.following; {
 	case p.ended():
 		parts = append(parts, barButton("log-follow", "Bottom", "Jump to the last line", lucide.CircleArrowDown, false, p.toBottom))
@@ -363,16 +365,16 @@ func (p *logPane) openTime() {
 	if !p.previous {
 		content = append(content, text("Time range", textSmall, w.pal.muted).Padding(4, 8))
 		for _, span := range timeRanges {
-			check := row().Width(fluidui.Px(16)).NoShrink()
-			if span == p.span {
+			check, chosen := row().Width(fluidui.Px(16)).NoShrink(), span == p.span && p.at.IsZero()
+			if chosen {
 				check = icon(lucide.Check, 16, w.pal.accent)
 			}
-			content = append(content, w.pressable(row(check, text(span.label, textBody, w.pal.text)).Gap(8).Padding(0, 8).Height(fluidui.Px(28)).Radius(6), span.label, span == p.span, func() {
+			content = append(content, w.pressable(row(check, text(span.label, textBody, w.pal.text)).Gap(8).Padding(0, 8).Height(fluidui.Px(28)).Radius(6), span.label, chosen, func() {
 				w.close(timeMenuID)
 				if p.away() {
 					return
 				}
-				p.span = span
+				p.span, p.at = span, time.Time{}
 				p.restart()
 				w.toast("Time range set to " + span.label)
 			}))
@@ -484,8 +486,8 @@ func (p *logPane) openMore() {
 				p.w.toast("There are no log streams to open in a new window")
 				return
 			}
-			target := LogTarget{Title: p.title, Context: p.context, Streams: targets, Previous: p.previous, Prefixes: p.text.prefixes}
-			if p.followsPods() {
+			target := LogTarget{Title: p.title, Context: p.context, Streams: targets, Previous: p.previous, Prefixes: p.text.prefixes, At: p.at, Around: p.around}
+			if p.isWorkload() {
 				target.Kind, target.Name = p.kind, p.target
 			}
 			p.popOut(target)
@@ -557,6 +559,8 @@ func (p *logPane) body() fluidui.Element {
 			}))
 	case !p.resolved || p.any(streamConnecting):
 		return p.message(row(fluidui.NewSpinner().Width(fluidui.Px(16)).Height(fluidui.Px(16)), text("Connecting to "+p.target+"…", textBody, c.muted)).Gap(8))
+	case p.ended() && !p.at.IsZero():
+		return p.message(text(fmt.Sprintf("There are no log lines around %s. The time range shows the live logs.", clock(p.at)), textBody, c.muted))
 	case p.ended():
 		return p.message(text("There are no log lines", textBody, c.muted))
 	}
@@ -569,7 +573,7 @@ func (p *logPane) note() fluidui.Element {
 		return row()
 	}
 	label := "The logs stopped: "
-	if !p.ended() {
+	if !p.ended() || !p.at.IsZero() {
 		label = "Some logs are missing. "
 	}
 	return p.w.notice(label+p.problem, toneBad).Radius(0).Padding(6, 12)

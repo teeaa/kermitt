@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/teeaa/kermitt/pkg/agent"
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/kube"
 	"github.com/teeaa/kermitt/pkg/logger"
@@ -68,6 +69,15 @@ func saveWindowSize(w, h int) {
 }
 
 func main() {
+	// An agent runs this. It comes before the logger, which writes to the stdout that the agent reads
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if err := agent.Stdio(context.Background(), version, settings.DefaultSettingsPath()); err != nil {
+			slog.Error("The agent was cut off", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// Initialize standard log/slog logger writing to os.Stdout and in-memory ring buffer
 	logger.InitDefaultLogger()
 	slog.Debug("Starting Kermitt application with Wails v3...")
@@ -104,10 +114,13 @@ func main() {
 	notificationService := notifications.New()
 	appService.SetNotificationService(notificationService)
 
+	var agents *agent.Server
 	gui := ui.New(ui.Host{
 		Bridge: kubeBridge, Settings: settingsStore, Version: version, Icon: icon,
 		OpenLogWindow: appService.OpenLogWindow, Notify: appService.SendNotification, FocusMain: appService.FocusMainWindow,
+		Agents: func(token string) error { return agents.Set(token) },
 	})
+	agents = agent.New(kubeBridge, gui, version)
 	appService.gui = gui
 	kubeBridge.SetCustomEmitter(gui)
 	logger.Listen(func(line string) { gui.Emit(logger.EventEntry, line) })
@@ -124,6 +137,7 @@ func main() {
 		},
 		// Not after Run, which does not return on every system
 		OnShutdown: func() {
+			_ = agents.Set("")
 			if err := settingsStore.Flush(); err != nil {
 				slog.Error("Could not save the settings", "error", err)
 			}

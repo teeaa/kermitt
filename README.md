@@ -74,6 +74,27 @@ Open a shell in a container in a tab next to your logs. To copy files, browse th
 - **Alerts:** get a desktop notification when a pod fails, restarts or is replaced.
 - **Logins:** plugins that log in through the browser, such as AWS SSO, run one at a time and never while the computer sleeps. You won't come back to a pile of login tabs.
 
+## AI agents
+
+Kermitt has an [MCP](https://modelcontextprotocol.io) server, so an agent such as Claude Code can look at a problem with you. Ask it "what am I looking at?", or "show me the logs of the checkout API at 14:32".
+
+It is off until you turn it on. Open **Settings > Agents**, choose **Let AI agents on this computer connect**, then **Copy setup command** and run that once in a terminal. If Kermitt is closed, it opens when the agent first needs it.
+
+The command is for Claude Code. In another agent, add an MCP server that runs `kermitt mcp`, with the full path of the program. On macOS that is `/Applications/kermitt.app/Contents/MacOS/kermitt mcp`.
+
+| Tool | What the agent can do |
+| --- | --- |
+| `what_am_i_looking_at` | See the cluster, the list, the open tabs and the log lines on your screen |
+| `open_logs` | Open the logs of a pod, workload or service for you, also around a given time |
+| `read_logs` | Read logs without changing what you see |
+| `diagnose` | Collect container states, the last exit, events and recent errors |
+| `point_out` | Filter, highlight or search the log that you have open |
+| `find_resources` | Find contexts, namespaces, workloads, services, ingresses and nodes |
+
+An agent can't change a cluster, use a shell or read the values of secrets. If the logs are in another cluster, Kermitt asks you before it switches. Only programs on your computer that have the token can connect. What an agent reads, including log lines, goes to its AI provider.
+
+Kubernetes keeps the logs only of pods that still exist, and only of the current and the previous run of each container. Kermitt tells you when a log doesn't go back far enough.
+
 ## Themes
 
 Kermitt, Catppuccin Mocha, Tokyo Night, Nord, Dracula and a light mode. You can also change the contrast, the log font, its size, the height of table rows, the columns and the buttons on each pod.

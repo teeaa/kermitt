@@ -236,6 +236,8 @@ type ContainerDetail struct {
 	Ready        bool           `json:"ready"`
 	RestartCount int32          `json:"restartCount"`
 	State        ContainerState `json:"state"`
+	// LastTermination is how the run before the current one ended.
+	LastTermination *ContainerStateTerminated `json:"lastTermination,omitempty"`
 	// Ports lists declared container ports, e.g. "8080/TCP (http)".
 	Ports []string `json:"ports"`
 }
@@ -327,6 +329,26 @@ type LogStreamRequest struct {
 	SinceSeconds  *int64 `json:"sinceSeconds,omitempty"`
 	Previous      bool   `json:"previous,omitempty"` // those of the container's last run, which end; others are followed
 	AllLines      bool   `json:"allLines,omitempty"`
+}
+
+// LogWindowRequest asks for the lines around a moment, or for the newest ones, without following the log.
+type LogWindowRequest struct {
+	// ContextName is the context the pod is in. The request is refused if another one is active.
+	ContextName   string        `json:"contextName"`
+	Namespace     string        `json:"namespace"`
+	PodName       string        `json:"podName"`
+	ContainerName string        `json:"containerName,omitempty"`
+	At            time.Time     `json:"at"` // zero for the newest lines
+	Around        time.Duration `json:"around"`
+	MaxLines      int           `json:"maxLines"` // on each side of At
+}
+
+// LogWindow is a part of a log, oldest line first.
+type LogWindow struct {
+	Lines       []LogPayload `json:"lines"`
+	EarlierLeft bool         `json:"earlierLeft"` // lines before these were left out because of MaxLines
+	LaterLeft   bool         `json:"laterLeft"`
+	Note        string       `json:"note,omitempty"` // why the log does not go back as far as asked, if it doesn't
 }
 
 // CopyToPodRequest specifies parameters for uploading a local file/directory to a container.
@@ -603,6 +625,9 @@ type KubeBridgeContract interface {
 	// StopLogStream terminates an active log stream by its session ID.
 	StopLogStream(streamID string) error
 
+	// GetLogWindow reads the lines around a moment, also from before the container's last restart.
+	GetLogWindow(req LogWindowRequest) (*LogWindow, error)
+
 	// GetClusterOverview returns aggregate cluster metrics for the active context.
 	GetClusterOverview() (ClusterOverview, error)
 
@@ -618,7 +643,7 @@ type KubeBridgeContract interface {
 	// GetJobLatestPod returns the newest pod of a Job, or of the newest run of a CronJob.
 	GetJobLatestPod(contextName, kind, namespace, name string) (*PodSummary, error)
 
-	// GetControllerPods returns all active matching pods for a given workload controller.
+	// GetControllerPods returns all active matching pods for a given workload controller or Service.
 	GetControllerPods(contextName, namespace, kind, name string) ([]PodSummary, error)
 
 	// GetApplicationLogs returns all log lines currently stored in the in-memory application ring buffer.

@@ -385,6 +385,10 @@ func TestMutationsAndInspection_RefuseOtherContext(t *testing.T) {
 			_, err := b.ListPodFiles(ListPodFilesRequest{ContextName: "staging", Namespace: "shop", PodName: "api", ContainerName: "app", Path: "/tmp"})
 			return err
 		},
+		"GetLogWindow": func() error {
+			_, err := b.GetLogWindow(LogWindowRequest{ContextName: "staging", Namespace: "shop", PodName: "api", MaxLines: 1})
+			return err
+		},
 		"GetContainerDetails": func() error { _, err := b.GetContainerDetails("staging", "shop", "api"); return err },
 		"GetJobLatestPod":     func() error { _, err := b.GetJobLatestPod("staging", "Job", "shop", "api"); return err },
 		"GetResourceYAML":     func() error { _, err := b.GetResourceYAML("staging", "Secret", "shop", "api"); return err },
@@ -701,4 +705,39 @@ func TestGetClusterOverview_CountsOnlyFailingPodsAsFailed(t *testing.T) {
 	b.informerManager.Start()
 	waitForPods(t, b)
 	check("from the watched copy", 1)
+}
+
+func TestGetLogWindow_ReadsTheRunBeforeTheRestart(t *testing.T) {
+	const pod = `{"kind":"Pod","apiVersion":"v1","metadata":{"name":"api","namespace":"shop","creationTimestamp":"2026-01-01T09:00:00Z"},
+		"spec":{"containers":[{"name":"app"}]},"status":{"containerStatuses":[{"name":"app","restartCount":1,
+		"state":{"running":{"startedAt":"2026-01-01T10:00:00Z"}},
+		"lastState":{"terminated":{"exitCode":137,"reason":"OOMKilled","startedAt":"2026-01-01T09:00:00Z","finishedAt":"2026-01-01T09:59:59Z"}}}]}}`
+	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case !strings.HasSuffix(r.URL.Path, "/log"):
+			io.WriteString(w, pod)
+		case r.URL.Query().Get("previous") == "true":
+			io.WriteString(w, "2026-01-01T09:59:58Z out of memory\n")
+		default:
+			io.WriteString(w, "2026-01-01T10:00:01Z started\n")
+		}
+	})
+	b := newBridgeFor(t, apiContext{"prod", api})
+	window, err := b.GetLogWindow(LogWindowRequest{
+		ContextName: "prod", Namespace: "shop", PodName: "api", MaxLines: 10,
+		At: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC), Around: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(window.Lines) != 2 || window.Lines[0].Line != "out of memory" || window.Lines[1].Timestamp != "2026-01-01T10:00:01Z" || window.Lines[1].ContainerName != "app" {
+		t.Errorf("got %+v", window)
+	}
+	details, err := b.GetContainerDetails("prod", "shop", "api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := details[0].LastTermination; last == nil || last.Reason != "OOMKilled" || last.ExitCode != 137 || last.FinishedAt == nil {
+		t.Errorf("last run: %+v", last)
+	}
 }

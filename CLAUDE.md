@@ -43,6 +43,7 @@ Building, testing and releasing come from wails-shared, and so do the Go package
 - `pkg/ui`: the interface. It asks the backend through `ipc.KubeBridgeContract`, and `ui.Host` holds what it needs from the app around it (log windows, notifications).
 - `pkg/ipc`: `KubeBridge`, the backend of the interface. It owns DTOs, caching, events and error mapping.
 - `pkg/kube`: Kubernetes operations and connection management, with no knowledge of the IPC layer.
+- `pkg/agent`: the MCP server for AI agents, on `ipc.KubeBridgeContract` and the methods of `ui.App` in `pkg/ui/agent.go`.
 - `pkg/settings` (persisted `settings.json`) and `pkg/logger` (slog plus the ring buffer behind the in-app log viewer).
 
 ### Adding or changing a backend call
@@ -78,6 +79,16 @@ Exec credential plugins (AWS SSO/EKS, for example) can open browser tabs, so `Au
 - `logRouter` keeps log events that arrive while a stream is still starting, so the first lines aren't lost. Get log lines through it.
 - Long lists and logs draw only the visible rows.
 - Use `text` and `clipped` for text: the interface font would draw the x in `api-2x9k` as ×.
+
+### MCP server for agents (`pkg/agent`)
+
+- It listens on `127.0.0.1` only, with a token, and is off until the user turns it on in the settings. The token never goes to a log or the screen.
+- Tools read and navigate. Don't add one that changes a cluster, runs something in a container, or returns the values of Secrets, the contents of dialogs or the output of shells, without asking the user first.
+- Agents run `kermitt mcp` (`stdio.go`). It has the same list of tools, passes calls on to the server in the app, and opens the app on the first call. It runs beside the app, so it must not write settings, and nothing may write to its stdout.
+- `mainWindow.start` starts the server after the first load, so that an agent that opened the app finds something to see.
+- An agent can't switch clusters by itself: `App.UseContext` asks the user.
+- `App` methods for agents run on other goroutines and reach a window through `ask`, which waits for its UI thread.
+- A log pane with a time (`logPane.at`) is read once with `GetLogWindow` and follows nothing.
 
 ## Tests
 

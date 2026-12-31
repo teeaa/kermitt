@@ -137,6 +137,22 @@ func (b *fakeBridge) StartLogStream(r ipc.LogStreamRequest) (string, error) {
 	b.emit(ipc.EventLogStreamData, lines)
 	return id, nil
 }
+
+// GetLogWindow gives every pod a line each second of the first minute after 10:15.
+func (b *fakeBridge) GetLogWindow(r ipc.LogWindowRequest) (*ipc.LogWindow, error) {
+	b.called("window %s %s/%s %s", r.ContextName, r.Namespace, r.PodName, r.ContainerName)
+	if strings.HasPrefix(r.PodName, "worker") {
+		return nil, &ipc.AppError{Message: "timed out"}
+	}
+	w := &ipc.LogWindow{}
+	if strings.HasPrefix(r.PodName, "web") {
+		w.Note = "The pod is newer than that."
+	}
+	for i := range 60 {
+		w.Lines = append(w.Lines, ipc.LogPayload{PodName: r.PodName, ContainerName: r.ContainerName, Line: fakeLines[i%len(fakeLines)], Timestamp: fmt.Sprintf("2026-12-24T10:15:%02dZ", i)})
+	}
+	return w, nil
+}
 func (b *fakeBridge) StopLogStream(id string) error {
 	b.called("stop %s", id)
 	return nil
@@ -229,7 +245,7 @@ func fakeApp(t testing.TB, b ipc.KubeBridgeContract) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(Host{Bridge: b, Icon: icon, Version: "test", OpenLogWindow: func(LogTarget) error { return nil }, Notify: func(string, string, bool) error { return nil }, FocusMain: func() {}})
+	a := New(Host{Bridge: b, Icon: icon, Version: "test", OpenLogWindow: func(LogTarget) error { return nil }, Notify: func(string, string, bool) error { return nil }, FocusMain: func() {}, Agents: func(string) error { return nil }})
 	a.prefs = testPrefs(t)
 	if f, ok := b.(*fakeBridge); ok {
 		f.emit = a.Emit
@@ -247,6 +263,7 @@ func openApp(t *testing.T, a *App) *mainWindow {
 	t.Helper()
 	w := newWin(a)
 	m := newMainWindow(w)
+	a.mainOpened(m)
 	m.start()
 	if err := w.mount(m.element()); err != nil {
 		t.Fatal(err)

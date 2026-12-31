@@ -278,6 +278,11 @@ func (t *logText) layout() {
 	t.laid, t.total, t.widest = t.columns(), 0, 0
 	t.layoutRows(0)
 	t.fit()
+	if t.jumped != nil && !t.following { // it was jumped to before there was a layout, or has moved
+		if i := slices.IndexFunc(t.rows, func(r logRow) bool { return r.logLine == t.jumped }); i >= 0 {
+			t.showRow(i)
+		}
+	}
 }
 
 // layoutRows places the rows from one on under those above it.
@@ -446,6 +451,9 @@ func (t *logText) show(from, to logPos) {
 func (t *logText) showRow(row int) {
 	t.following = false
 	t.jumped = t.rows[row].logLine
+	if !t.hasLayout() {
+		return // layout comes back to it
+	}
 	top, _ := t.place(logPos{row: row})
 	t.y.ScrollTo(top - t.y.View/2)
 	if t.jumpTimer != nil {

@@ -30,7 +30,7 @@ func (m *mainWindow) openSettings() {
 	d := &settingsDialog{m: m, tab: "appearance"}
 	m.open(dialog{id: settingsID, title: "Settings", width: 600, height: max(420, m.ui.Viewport.H*.8)},
 		m.region("settings-tabs", func() fluidui.Element {
-			return row(m.segmented("Settings", []choice{{value: "appearance", label: "Appearance"}, {value: "tools", label: "Quick tools"}, {value: "alerts", label: "Alerts"}, {value: "safety", label: "Safety"}}, d.tab, func(tab string) {
+			return row(m.segmented("Settings", []choice{{value: "appearance", label: "Appearance"}, {value: "tools", label: "Quick tools"}, {value: "alerts", label: "Alerts"}, {value: "safety", label: "Safety"}, {value: "agents", label: "Agents"}}, d.tab, func(tab string) {
 				d.tab = tab
 				m.redraw("settings-tabs", "settings-body")
 			}))
@@ -53,6 +53,8 @@ func (d *settingsDialog) body() fluidui.Element {
 		sections = d.tools()
 	case "safety":
 		sections = d.safety()
+	case "agents":
+		sections = d.agents()
 	default:
 		sections = d.alerts()
 	}
@@ -281,6 +283,54 @@ func (d *settingsDialog) safety() []fluidui.Element {
 	return []fluidui.Element{d.section("Production", row(),
 		m.checkbox("Type the name before deleting something, scaling it to 0 or uploading files", m.prefs.typeToDelete(), func(on bool) { m.prefs.set(typeToDeleteKey, strconv.FormatBool(on)) }),
 		text("Kermitt guesses from a context's name whether it is production. To set it yourself, open the list of contexts and press the label beside the name.", textBody, m.pal.muted))}
+}
+
+// ---- Agents ----
+
+func (d *settingsDialog) agents() []fluidui.Element {
+	m := d.m
+	parts := []fluidui.Element{
+		m.checkbox("Let AI agents on this computer connect", m.prefs.agentsAllowed(), func(on bool) {
+			m.prefs.set(agentsKey, strconv.FormatBool(on))
+			m.RunAgentServer()
+			d.redraw()
+		}),
+		text("An agent such as Claude Code can then see what Kermitt shows, read logs, and open and mark them for you. It can't change a cluster, use a shell or read the values of Secrets.", textBody, m.pal.muted),
+		text("What an agent reads goes to its AI provider, including log lines.", textBody, m.pal.muted),
+	}
+	if !m.prefs.agentsAllowed() {
+		return []fluidui.Element{d.section("AI agents", row(), parts...)}
+	}
+	m.mu.Lock()
+	problem := m.agentProblem
+	m.mu.Unlock()
+	if problem != nil {
+		parts = append(parts, m.notice(problem.Error(), toneBad), row(button("Try again", fluidui.Outline, lucide.RotateCw, func() {
+			m.RunAgentServer()
+			d.redraw()
+		})))
+	}
+	return []fluidui.Element{
+		d.section("AI agents", row(), parts...),
+		d.section("Connect Claude Code", row(),
+			text("Run the setup command once in a terminal. Claude Code can then use Kermitt in all your projects, and opens it when needed.", textBody, m.pal.muted),
+			row(
+				button("Copy setup command", fluidui.Outline, lucide.Copy, func() {
+					command, err := agentSetup()
+					if err != nil {
+						m.toast("Could not find out where Kermitt is: " + err.Error())
+						return
+					}
+					m.copy(command, "Copied the setup command")
+				}),
+				button("New token", fluidui.Ghost, noIcon, func() {
+					m.prefs.set(agentTokenKey, "")
+					m.RunAgentServer()
+					m.toast("Made a new token. The old one no longer works")
+					d.redraw()
+				}),
+			).Gap(8)),
+	}
 }
 
 // alert tells the user about pods in the ways that they chose.

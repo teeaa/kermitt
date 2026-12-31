@@ -3,6 +3,7 @@ package ui
 
 import (
 	"sync"
+	"time"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/settings"
@@ -17,6 +18,7 @@ type Host struct {
 	OpenLogWindow func(LogTarget) error
 	Notify        func(title, message string, sound bool) error
 	FocusMain     func()
+	Agents        func(token string) error // lets AI agents with this token connect, or none if it is empty
 }
 
 // LogStream is one container whose logs a window shows. Without a container, the pod's default one.
@@ -30,7 +32,10 @@ type LogTarget struct {
 	Previous bool // the logs of the run before the last restart
 	Prefixes bool // shows the pod of each line
 
-	Kind, Name string // the workload whose new pods are added, if any
+	At     time.Time     // shows the lines around then, unless it is zero
+	Around time.Duration // how far before and after that
+
+	Kind, Name string // the workload whose pods they are, if any
 }
 
 // App is the state that all windows share.
@@ -43,6 +48,12 @@ type App struct {
 	listeners map[int]func(name string, data any)
 	nextID    int
 	active    string // the context that the backend uses
+
+	main       *mainWindow // while it is open
+	logWindows []*logPane
+	front      *logPane // the log window that had the focus last, or nil if the main window did
+
+	agentProblem error // why agents can't connect
 }
 
 func New(host Host) *App {
@@ -61,6 +72,9 @@ func (a *App) Emit(name string, data ...any) {
 	a.mu.Lock()
 	if c, ok := payload.(ipc.KubeContext); ok && name == ipc.EventContextChanged {
 		a.active = c.Name
+	}
+	if name == EventFocused {
+		a.front = nil
 	}
 	listeners := make([]func(string, any), 0, len(a.listeners))
 	for _, l := range a.listeners {

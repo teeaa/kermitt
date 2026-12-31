@@ -277,6 +277,7 @@ func (w *win) copy(text, said string) {
 // openDialog is a dialog or a popover on screen.
 type openDialog struct {
 	id     string
+	title  string // of a dialog
 	parent string // what it is in
 	field  string // of the suggestions: whose they are
 	closed func()
@@ -317,7 +318,7 @@ func (w *win) open(d dialog, children ...fluidui.Element) {
 	}
 	w.show(cmp.Or(d.parent, dialogsID), d.id, e, d.focus, d.closed)
 	if o := w.dialogs[d.id]; o != nil {
-		o.back = d.back
+		o.title, o.back = d.title, d.back
 	}
 }
 

@@ -10,7 +10,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 )
 
-// GetControllerPods finds all active matching pods belonging to a controller (Deployment, StatefulSet, DaemonSet, Job, or Pod).
+// GetControllerPods finds all active matching pods belonging to a controller (Deployment, StatefulSet, DaemonSet, Job, or Pod), or to a Service.
 func GetControllerPods(ctx context.Context, clientset kubernetes.Interface, namespace, kind, name string) ([]corev1.Pod, error) {
 	if clientset == nil {
 		return nil, fmt.Errorf("kubernetes clientset is nil")
@@ -58,6 +58,13 @@ func GetControllerPods(ctx context.Context, clientset kubernetes.Interface, name
 			}
 		}
 
+	case "service", "services", "svc":
+		svc, err := clientset.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("failed to get service %s/%s: %w", namespace, name, err)
+		}
+		labelSelector = &metav1.LabelSelector{MatchLabels: svc.Spec.Selector} // without one, it is refused below
+
 	case "pod", "pods":
 		pod, err := clientset.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
@@ -66,7 +73,7 @@ func GetControllerPods(ctx context.Context, clientset kubernetes.Interface, name
 		return []corev1.Pod{*pod}, nil
 
 	default:
-		return nil, fmt.Errorf("unsupported workload kind: %q (expected Deployment, StatefulSet, DaemonSet, Job, or Pod)", kind)
+		return nil, fmt.Errorf("unsupported workload kind: %q (expected Deployment, StatefulSet, DaemonSet, Job, Service, or Pod)", kind)
 	}
 
 	var selectorStr string

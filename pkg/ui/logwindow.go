@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"slices"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -9,9 +10,23 @@ import (
 )
 
 // LogContent is what a log window of its own shows. Its streams go on when the main window changes to
-// another cluster.
-func (a *App) LogContent(target LogTarget) application.Content {
-	return a.content(func(w *win) fluidui.Element { return w.logWindow(target).element() })
+// another cluster. focused is to be called when the window gets the focus.
+func (a *App) LogContent(target LogTarget) (content application.Content, focused func()) {
+	var pane *logPane // guarded by a.mu
+	return a.content(func(w *win) fluidui.Element {
+			p := w.logWindow(target)
+			a.logWindowOpened(p)
+			a.mu.Lock()
+			pane = p
+			a.mu.Unlock()
+			return p.element()
+		}), func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if slices.Contains(a.logWindows, pane) {
+				a.front = pane
+			}
+		}
 }
 
 func (w *win) logWindow(target LogTarget) *logPane {
@@ -26,8 +41,8 @@ func (w *win) logWindow(target LogTarget) *logPane {
 		kind, name = target.Kind, target.Name
 	}
 	p := newLogPane(w, kind, namespace, name, target.Title)
-	p.context, p.previous = target.Context, target.Previous
-	p.text.prefixes, p.text.following = target.Prefixes, !target.Previous
+	p.context, p.previous, p.at, p.around = target.Context, target.Previous, target.At, target.Around
+	p.text.prefixes, p.text.following = target.Prefixes, !target.Previous && target.At.IsZero()
 	for i, s := range target.Streams {
 		color := colorFor(s.Pod)
 		if len(target.Streams) > 1 {

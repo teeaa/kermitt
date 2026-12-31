@@ -185,6 +185,8 @@ func (d *drawer) tabIcon(t *drawerTab) (lucide.Icon, bool) {
 		return lucide.TriangleAlert, true
 	case t.pane.previous:
 		return lucide.Rewind, false
+	case !t.pane.at.IsZero():
+		return lucide.Clock, false
 	case t.pane.kind == "Pod":
 		return lucide.FileText, false
 	}
@@ -509,17 +511,50 @@ func (d *drawer) openCombined(pods []ipc.PodSummary) {
 
 func (p *logPane) addPods(pods []ipc.PodSummary) {
 	for i, pod := range pods[:min(maxStreams, len(pods))] {
-		p.add(LogStream{pod.Namespace, pod.Name, firstContainer(pod)}, streamColors[i%len(streamColors)])
+		p.add(LogStream{pod.Namespace, pod.Name, p.containerOf(pod)}, streamColors[i%len(streamColors)])
 	}
 }
 
-func (d *drawer) openWorkload(kind, name, namespace string) {
+// openAt shows the lines of some pods around a time. kind and name are the pod or workload that they belong to.
+func (d *drawer) openAt(kind, namespace, name, container string, pods []ipc.PodSummary, at time.Time, around time.Duration) {
+	id := fmt.Sprintf("at/%s/%s/%s/%s/%d/%s", strings.ToLower(kind), namespace, name, container, at.UnixNano(), around)
+	for _, t := range d.tabs {
+		if t.id == id && !t.pane.at.IsZero() { // or else the user went on to the live logs in it
+			d.show(t)
+			t.pane.showMoment()
+			return
+		}
+	}
+	p := d.add(id, kind, namespace, name, name)
+	p.at, p.around, p.container, p.text.following, p.text.prefixes = at, around, container, false, len(pods) > 1
+	p.addPods(pods)
+	p.waitFor(pods)
+	p.retitle()
+	d.showNew(p)
+	p.loadContainers()
+}
+
+// waitFor remembers the pods for which there are too many.
+func (p *logPane) waitFor(pods []ipc.PodSummary) {
+	for i, pod := range pods {
+		delete(p.others, pod.Name)
+		if i >= maxStreams {
+			p.others[pod.Name] = podWaiting
+		}
+	}
+}
+
+// openWorkload follows all pods of a workload. container is the one to show of each, or empty for the first.
+func (d *drawer) openWorkload(kind, name, namespace, container string) {
 	id := "workload/" + strings.ToLower(kind) + "/" + namespace + "/" + name
+	if container != "" {
+		id += "/" + container
+	}
 	if d.find(id) {
 		return
 	}
 	p := d.add(id, kind, namespace, name, name+" ("+kind+")")
-	p.text.prefixes, p.resolved = true, false
+	p.text.prefixes, p.resolved, p.container = true, false, container
 	d.showNew(p)
 	async(d.m.win, func() ([]ipc.PodSummary, error) {
 		return d.m.Bridge.GetControllerPods(p.context, namespace, kind, name)
@@ -538,12 +573,7 @@ func (d *drawer) openWorkload(kind, name, namespace string) {
 			say(fmt.Sprintf("%s %q in namespace %q has no pods now.", kind, name, namespace), false)
 		default:
 			p.addPods(pods)
-			for i, pod := range pods {
-				delete(p.others, pod.Name)
-				if i >= maxStreams {
-					p.others[pod.Name] = podWaiting
-				}
-			}
+			p.waitFor(pods)
 			p.retitle()
 			p.startAll()
 		}

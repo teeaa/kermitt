@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -105,7 +106,10 @@ type logPane struct {
 	target    string // the name of the pod or workload
 	title     string
 	renamed   bool
+	container string // of every pod that has it, instead of its first one
 	previous  bool
+	at        time.Time     // shows the lines around then; zero for the live logs
+	around    time.Duration // how far before and after that
 	span      timeRange
 	streams   []*podStream
 	hidden    map[string]bool // pods whose lines are not shown
@@ -124,6 +128,8 @@ type logPane struct {
 	showing  string // what the body shows now
 	counted  string // what the footer says
 	matched  string // what the search field says
+
+	agentSearch string // what an agent searched for last
 
 	changed func()                              // its title or state is different now
 	active  func() bool                         // whether the user is looking at it
@@ -163,9 +169,112 @@ func (p *logPane) add(s LogStream, color uint32) *podStream {
 }
 
 func (p *logPane) startAll() {
+	if !p.at.IsZero() {
+		p.loadWindow()
+		return
+	}
 	for _, s := range p.streams {
 		p.start(s, nil)
 	}
+}
+
+// loadWindow reads the lines around the pane's time, of all pods at once to have them in order.
+func (p *logPane) loadWindow() {
+	if len(p.streams) == 0 {
+		return
+	}
+	type part struct {
+		*ipc.LogWindow
+		lines []*logLine
+		err   error
+	}
+	at, generation, streams := p.at, p.generation, slices.Clone(p.streams)
+	requests := make([]ipc.LogWindowRequest, len(streams))
+	for i, s := range streams {
+		s.state, s.gone = streamConnecting, false
+		requests[i] = ipc.LogWindowRequest{
+			ContextName: p.context, Namespace: s.Namespace, PodName: s.Pod, ContainerName: s.Container,
+			At: at, Around: p.around, MaxLines: maxLogLines/2/len(streams) - 1, // the notes need room too
+		}
+	}
+	async(p.w, func() ([]part, error) {
+		parts := make([]part, len(streams))
+		var wg sync.WaitGroup
+		for i, r := range requests {
+			wg.Go(func() {
+				parts[i].LogWindow, parts[i].err = p.w.Bridge.GetLogWindow(r)
+				if parts[i].err != nil {
+					return
+				}
+				from := LogStream{r.Namespace, r.PodName, r.ContainerName}
+				for _, l := range parts[i].Lines {
+					parts[i].lines = append(parts[i].lines, from.line(l, streams[i].color))
+				}
+			})
+		}
+		wg.Wait()
+		return parts, nil
+	}, func(parts []part, _ error) {
+		if generation != p.generation {
+			return
+		}
+		var notes, lines []*logLine
+		cut := false
+		for i, s := range streams {
+			if !slices.Contains(p.streams, s) { // removed meanwhile
+				continue
+			}
+			if err := parts[i].err; err != nil {
+				slog.Error("[LOGS] Could not read the logs around a time", "pod", s.Pod, "error", err)
+				p.failed(s, errorText(err))
+				continue
+			}
+			s.state = streamEnded
+			cut = cut || parts[i].EarlierLeft || parts[i].LaterLeft
+			if note := parts[i].Note; note != "" {
+				if len(streams) > 1 {
+					note = s.Pod + ": " + note
+				}
+				notes = append(notes, noteLine(s.LogStream, note))
+			}
+			lines = append(lines, parts[i].lines...)
+		}
+		if cut {
+			notes = append(notes, noteLine(streams[0].LogStream, "There were too many lines, so only those nearest to "+clock(at)+" are here."))
+		}
+		slices.SortStableFunc(lines, func(a, b *logLine) int {
+			t, _ := a.time()
+			u, _ := b.time()
+			return t.Compare(u)
+		})
+		p.append(append(notes, lines...))
+		p.showMoment()
+		p.stateChanged()
+	})
+}
+
+// showMoment jumps to the line nearest to the pane's time.
+func (p *logPane) showMoment() {
+	if row := nearestRow(p.visible, p.at); row >= 0 {
+		p.text.showRow(row)
+	}
+}
+
+// clock is a time like those of the log lines, with the date if that is not today.
+func clock(t time.Time) string {
+	t = t.UTC()
+	if t.Format(time.DateOnly) != time.Now().UTC().Format(time.DateOnly) {
+		return t.Format("2 Jan 15:04:05 UTC")
+	}
+	return t.Format("15:04:05 UTC")
+}
+
+// line makes a line of the stream from what the backend read.
+func (s LogStream) line(l ipc.LogPayload, color uint32) *logLine {
+	return newLogLine(logLine{
+		streamID: l.StreamID, namespace: s.Namespace, pod: s.Pod, container: cmp.Or(l.ContainerName, s.Container),
+		timestamp: l.Timestamp, text: l.Line, isStderr: l.IsStderr, color: color,
+	})
 }
 
 func (p *logPane) start(s *podStream, started func()) {
@@ -194,14 +303,7 @@ func (p *logPane) start(s *podStream, started func()) {
 	}
 	h := logHandler{
 		line: func(l ipc.LogPayload) {
-			container := l.ContainerName
-			if container == "" {
-				container = from.Container
-			}
-			p.enqueue(stopped, newLogLine(logLine{
-				streamID: l.StreamID, namespace: from.Namespace, pod: from.Pod, container: container,
-				timestamp: l.Timestamp, text: l.Line, isStderr: l.IsStderr, color: s.color,
-			}))
+			p.enqueue(stopped, from.line(l, s.color))
 		},
 		status: func(status string) {
 			if status == ipc.StreamRestarted {
@@ -308,7 +410,7 @@ func (p *logPane) stop() {
 func (p *logPane) restart() {
 	p.stop()
 	p.lines, p.problem = nil, ""
-	p.text.following = !p.previous
+	p.text.following = !p.previous && p.at.IsZero()
 	if p.followsPods() {
 		p.streams = slices.DeleteFunc(p.streams, func(s *podStream) bool { return s.gone })
 	}
@@ -331,7 +433,7 @@ func (p *logPane) retitle() {
 	if p.renamed {
 		return
 	}
-	if !p.followsPods() {
+	if !p.isWorkload() {
 		p.title = streamsTitle(p.streams)
 		return
 	}
@@ -358,7 +460,7 @@ func (p *logPane) addPod(pod ipc.PodSummary) {
 			break
 		}
 	}
-	s := p.add(LogStream{pod.Namespace, pod.Name, firstContainer(pod)}, color)
+	s := p.add(LogStream{pod.Namespace, pod.Name, p.containerOf(pod)}, color)
 	p.start(s, func() {
 		p.text.prefixes = true
 		p.text.relayout()
@@ -382,8 +484,10 @@ const (
 
 // followsPods is whether the pane shows a workload, whose new pods are added as they start.
 func (p *logPane) followsPods() bool {
-	return p.kind != "Pod" && p.kind != "Combined" && !p.previous
+	return p.isWorkload() && !p.previous && p.at.IsZero()
 }
+
+func (p *logPane) isWorkload() bool { return p.kind != "Pod" && p.kind != "Combined" }
 
 func (p *logPane) room() bool {
 	n := 0
@@ -495,6 +599,13 @@ func firstContainer(pod ipc.PodSummary) string {
 		return pod.Containers[0]
 	}
 	return ""
+}
+
+func (p *logPane) containerOf(pod ipc.PodSummary) string {
+	if p.container != "" && slices.Contains(slices.Concat(pod.Containers, pod.InitContainers), p.container) {
+		return p.container
+	}
+	return firstContainer(pod)
 }
 
 func (p *logPane) loadContainers() {
@@ -654,6 +765,8 @@ func (p *logPane) state() (statusTone, string) {
 		return toneBad, "Failed"
 	case p.previous:
 		return toneWarn, "Previous logs"
+	case !p.at.IsZero():
+		return toneWarn, "Around " + clock(p.at)
 	case p.any(streamLive):
 		return toneOK, "Live"
 	case p.any(streamReconnecting):
@@ -675,9 +788,14 @@ func (p *logPane) stateChanged() {
 // bannerLine is a line of the pane's own between those of a container.
 func bannerLine(s LogStream, message string) *logLine {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	l := newLogLine(logLine{
-		namespace: s.Namespace, pod: s.Pod, container: s.Container, timestamp: now, banner: true, text: message + " (" + now + ")",
-	})
+	l := noteLine(s, message+" ("+now+")")
+	l.timestamp = now
+	return l
+}
+
+// noteLine is a banner that belongs to no time, so jumping to one passes it over.
+func noteLine(s LogStream, message string) *logLine {
+	l := newLogLine(logLine{namespace: s.Namespace, pod: s.Pod, container: s.Container, banner: true, text: message})
 	l.level, l.hasJSON = levelWarn, false
 	return l
 }
@@ -685,7 +803,7 @@ func bannerLine(s LogStream, message string) *logLine {
 // event ends the logs of a pod that is gone, and follows new ones of a workload.
 func (p *logPane) event(data any) {
 	e, ok := data.(ipc.ResourceChangeEvent)
-	if !ok || e.ResourceType != "pod" || e.Context != "" && e.Context != p.context {
+	if !ok || !p.at.IsZero() || e.ResourceType != "pod" || e.Context != "" && e.Context != p.context {
 		return
 	}
 	follows := p.followsPods() && e.Namespace == p.namespace

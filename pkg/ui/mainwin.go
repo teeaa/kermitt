@@ -2,6 +2,7 @@ package ui
 
 import (
 	"cmp"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -42,6 +43,7 @@ type resourceView interface {
 	refresh()     // reads it again in the background
 	lists() []any // its lists, with the one on screen first
 	key(fluidui.Key, fluidui.Modifiers) bool
+	describe() ListState
 }
 
 type mainWindow struct {
@@ -83,6 +85,7 @@ type mainWindow struct {
 func (a *App) MainContent() application.Content {
 	return a.content(func(w *win) fluidui.Element {
 		m := newMainWindow(w)
+		a.mainOpened(m)
 		m.start()
 		return m.element()
 	})
@@ -156,6 +159,7 @@ func (m *mainWindow) setErrors(all errorAlerts) {
 func (m *mainWindow) start() {
 	m.pods.setLoading()
 	async(m.win, m.Bridge.GetInitialState, func(state *ipc.InitialBootstrapState, err error) {
+		defer m.RunAgentServer() // only now, so that an agent that opened Kermitt finds something to see
 		m.report("connect to Kubernetes", err)
 		if err != nil || state == nil {
 			m.pods.loaded(nil, err)
@@ -448,9 +452,13 @@ func (m *mainWindow) selectNamespace(ns string) {
 	m.scopeChanged()
 }
 
-// switchContext connects to another cluster; done runs once it worked.
-func (m *mainWindow) switchContext(name string, done func()) {
+// switchContext connects to another cluster. done, if any, is told whether that worked.
+func (m *mainWindow) switchContext(name string, done func(error)) {
+	if done == nil {
+		done = func(error) {}
+	}
 	if m.switching {
+		done(errors.New("another switch to a cluster is still running"))
 		return
 	}
 	m.switching = true
@@ -469,6 +477,7 @@ func (m *mainWindow) switchContext(name string, done func()) {
 		m.report("switch context", err)
 		if err != nil {
 			m.redraw("topbar", "confirm-footer", "scale-footer", "files-footer") // their buttons were disabled
+			done(err)
 			return
 		}
 		// Everything on screen belongs to the previous cluster. Drop it, and what is still loading, so
@@ -488,9 +497,7 @@ func (m *mainWindow) switchContext(name string, done func()) {
 		m.loadNamespaces()
 		m.loadHealth()
 		m.scopeChanged()
-		if done != nil {
-			done()
-		}
+		done(nil)
 	})
 }
 
@@ -523,12 +530,16 @@ func (m *mainWindow) showPods(namespace, pattern, status string) {
 }
 
 func (m *mainWindow) selectPin(p pin) {
-	show := func() { m.showPods(p.Namespace, p.PodPattern, "ALL") }
+	show := func(err error) {
+		if err == nil {
+			m.showPods(p.Namespace, p.PodPattern, "ALL")
+		}
+	}
 	if p.Context != "" && p.Context != m.context {
 		m.switchContext(p.Context, show)
 		return
 	}
-	show()
+	show(nil)
 }
 
 func (m *mainWindow) toggleSidebar() {

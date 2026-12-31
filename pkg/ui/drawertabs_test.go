@@ -61,8 +61,8 @@ func TestTabsOfDifferentThingsAreNotTheSame(t *testing.T) {
 		d.openPod(previous, false)
 		d.openShell(one)
 		d.openShell(two)
-		d.openWorkload("Deployment", one.Name, one.Namespace)
-		d.openWorkload("Deployment", two.Name, two.Namespace)
+		d.openWorkload("Deployment", one.Name, one.Namespace, "")
+		d.openWorkload("Deployment", two.Name, two.Namespace, "")
 		if len(d.tabs) != 8 {
 			t.Fatalf("%d tabs", len(d.tabs))
 		}

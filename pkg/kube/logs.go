@@ -204,9 +204,11 @@ func (m *LogStreamManager) StartStream(
 	return nil
 }
 
+func newLogReader(stream io.Reader) *bufio.Reader { return bufio.NewReaderSize(stream, 64*1024) }
+
 // readLog gives the lines of a stream to onLine until it ends, without those that follower has had before.
 func readLog(ctx context.Context, stream io.Reader, follower *logFollower, onLine func(line string)) error {
-	reader := bufio.NewReaderSize(stream, 64*1024)
+	reader := newLogReader(stream)
 	for {
 		line, err := readLogLine(reader)
 		if err == nil {

@@ -162,7 +162,7 @@ func TestSwitchingDropsWhatIsKnownOfTheOldCluster(t *testing.T) {
 	m.report("load deployments", errors.New("refused"))
 	m.counts.JobCount = 7
 	m.until(t, "the pods to compare the next ones with", func() bool { return m.monitor.previous != nil })
-	m.switchContext("acme-staging", func() {
+	m.switchContext("acme-staging", func(error) {
 		if m.monitor.previous != nil {
 			t.Error("alerts would tell what happened in the old cluster while another one was on screen")
 		}

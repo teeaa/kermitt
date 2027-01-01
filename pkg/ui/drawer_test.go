@@ -450,6 +450,27 @@ func TestTabSkipsWhatTheArrowKeysReach(t *testing.T) {
 	}
 }
 
+func TestSaveAsPresetFocusesTheName(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openPod(m.pods.all[0], false)
+	pane := m.drawer.active.pane
+	pane.setRules(logRules{filters: []filterRule{{ID: "f", Type: "exclude", Pattern: "healthz", Active: true}}})
+	pane.openFilters()
+	m.settle(t)
+	for _, n := range m.ui.AccessibilityTree() {
+		if n.Name == "Save as preset…" {
+			windows[m.win].Click(n.WidgetID)
+			m.settle(t)
+			if m.ui.Focused() != "preset-name" {
+				t.Errorf("the focus is on %q", m.ui.Focused())
+			}
+			return
+		}
+	}
+	t.Fatal("no button to save a preset")
+}
+
 func TestEscapeInADialogStepsBackFirst(t *testing.T) {
 	m := openMain(t, &fakeBridge{})
 	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })

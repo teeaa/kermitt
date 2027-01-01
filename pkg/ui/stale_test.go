@@ -166,7 +166,7 @@ func TestSwitchingDropsWhatIsKnownOfTheOldCluster(t *testing.T) {
 		if m.monitor.previous != nil {
 			t.Error("alerts would tell what happened in the old cluster while another one was on screen")
 		}
-		if len(m.errors) != 0 || m.counts != (ipc.ClusterConfigCounts{}) {
+		if len(m.errors) != 0 || m.counts != ipc.UnknownCounts() || m.count("pods") != "" {
 			t.Errorf("still shows %v and %+v", m.errors, m.counts)
 		}
 	})

@@ -268,7 +268,7 @@ func (v *listView[T]) body() fluidui.Element {
 	if do != nil {
 		parts = append(parts, button(label, fluidui.Outline, noIcon, do))
 	} else if label != "" {
-		parts = append(parts, text(label, textBody, v.w.pal.muted))
+		parts = append(parts, text(label, textBody, v.w.pal.muted).TextAlign(fluidui.TextAlignCenter))
 	}
 	return stack(parts...).Fill().Align(fluidui.AlignCenter).Gap(12).Padding(64, 16)
 }
@@ -282,6 +282,10 @@ func (v *listView[T]) message() (title, button string, do func()) {
 		return fmt.Sprintf("No %s is %s", v.one, strings.ToLower(v.filter().label)), "Show all", func() { v.setStatus("ALL") }
 	case v.failed && len(v.all) == 0:
 		return "Could not load " + v.what, "Try again", v.reload
+	case v.m.started && v.m.context == "" && len(v.m.searched) > 0:
+		return "No cluster found", "Kermitt looked in " + strings.Join(v.m.searched, ", ") + ". Add a kubeconfig there, then press Refresh.", nil
+	case v.m.started && v.m.context == "":
+		return "Not connected to a cluster", "Choose a context at the top.", nil
 	case strings.TrimRight(strings.TrimSpace(v.query.Get()), "*") != "":
 		return fmt.Sprintf("No %s match %q", v.what, strings.TrimSpace(v.query.Get())), "Clear search", func() { v.search("") }
 	case !v.global && v.m.namespace != "all":

@@ -449,6 +449,9 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 		ActiveNamespace: currentNamespace,
 		Pods:            pods,
 	}
+	if len(rawConfig.Contexts) == 0 {
+		state.SearchedPaths = b.cm.KubeconfigPaths()
+	}
 	slog.Info("GetInitialState returned",
 		"duration", time.Since(start).String(),
 		"context", currentContext,

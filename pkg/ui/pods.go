@@ -128,6 +128,7 @@ func podKey(p ipc.PodSummary) string { return p.Namespace + "/" + p.Name }
 type podsView struct {
 	*listView[ipc.PodSummary]
 	scope string // the context and namespace that the rows are from
+	known bool   // the last read worked, so no rows means no pods
 }
 
 func newPodsView(m *mainWindow) *podsView {
@@ -175,6 +176,7 @@ func (v *podsView) loaded(pods []ipc.PodSummary, err error) {
 	} else {
 		v.scope = scope
 	}
+	v.known = err == nil && v.m.context != ""
 	if err == nil || v.m.context != "" {
 		v.listView.loaded(pods, err)
 		return
@@ -186,8 +188,16 @@ func (v *podsView) loaded(pods []ipc.PodSummary, err error) {
 func (v *podsView) reset() {
 	v.seq++ // drops what is still loading
 	clear(v.selected)
-	v.all = nil
+	v.all, v.known = nil, false
 	v.update()
+}
+
+// count is the number of pods, or ipc.CountUnknown.
+func (v *podsView) count() int {
+	if len(v.all) == 0 && !v.known {
+		return ipc.CountUnknown
+	}
+	return len(v.all)
 }
 
 func (v *podsView) find(pattern, status string) {

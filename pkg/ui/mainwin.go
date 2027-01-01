@@ -57,6 +57,7 @@ type mainWindow struct {
 	askedNamespaces    map[string]bool // those of pods that made it load the namespaces
 	switching          bool            // while a context switch runs, nothing may be changed in a cluster
 	started            bool
+	searched           []string // the kubeconfig files without any context, if the start found none
 	overview           *ipc.ClusterOverview
 	health             *ipc.ClusterHealthInfo
 	counts             ipc.ClusterConfigCounts
@@ -92,7 +93,7 @@ func (a *App) MainContent() application.Content {
 }
 
 func newMainWindow(w *win) *mainWindow {
-	m := &mainWindow{win: w, namespace: "all", loadingContexts: true, loadingNamespaces: true, askedNamespaces: map[string]bool{}, lastRefresh: time.Now()}
+	m := &mainWindow{win: w, namespace: "all", loadingContexts: true, loadingNamespaces: true, askedNamespaces: map[string]bool{}, counts: ipc.UnknownCounts(), lastRefresh: time.Now()}
 	m.resource = w.prefs.choice(resourceKey, "pods", "deployments", "statefulsets", "jobs", "cronjobs", "nodes", "services", "configmaps")
 	m.pods = newPodsView(m)
 	m.drawer = newDrawer(m)
@@ -167,7 +168,7 @@ func (m *mainWindow) start() {
 			m.redraw("topbar", "sidebar")
 			return
 		}
-		m.started = true
+		m.started, m.searched = true, state.SearchedPaths
 		m.context, m.namespace = state.ActiveContext, cmp.Or(state.ActiveNamespace, "default")
 		m.pods.setPods(state.Pods)
 		m.loadNamespaces()
@@ -182,6 +183,7 @@ func (m *mainWindow) scopeChanged() {
 	m.redraw("topbar", "sidebar")
 	if m.context == "" {
 		m.pods.loaded(nil, nil)
+		m.redraw("list-body") // of any view, to say that there is no cluster
 		return
 	}
 	m.loadPods(false)
@@ -489,7 +491,7 @@ func (m *mainWindow) switchContext(name string, done func(error)) {
 		m.monitor = alertMonitor{}
 		m.overview, m.health, m.namespaces = nil, nil, nil
 		m.askedNamespaces = map[string]bool{}
-		m.counts, m.errors, m.expandedError = ipc.ClusterConfigCounts{}, nil, ""
+		m.counts, m.errors, m.expandedError = ipc.UnknownCounts(), nil, ""
 		m.redraw("problems")
 		m.context, m.namespace = name, ns
 		m.setView(m.resource)

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -325,5 +326,61 @@ func TestUnknownNamespacesAreAskedForOnce(t *testing.T) {
 	m.until(t, "the other context", func() bool { return m.context == "acme-staging" })
 	if m.askedNamespaces["old"] {
 		t.Error("a namespace asked for in the previous context is not asked for in this one")
+	}
+}
+
+// noContext starts without an active context.
+type noContext struct {
+	*fakeBridge
+	searched []string
+}
+
+func (b noContext) GetInitialState() (*ipc.InitialBootstrapState, error) {
+	return &ipc.InitialBootstrapState{ActiveNamespace: "default", SearchedPaths: b.searched}, nil
+}
+
+func TestWithoutAClusterTheListSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		searched        []string
+		title, mentions string
+	}{
+		{"no kubeconfig", []string{"/home/a/.kube/config", "/etc/kube"}, "No cluster found", "/home/a/.kube/config, /etc/kube"},
+		{"no current context", nil, "Not connected to a cluster", "Choose a context"},
+	} {
+		for _, resource := range []string{"pods", "deployments", "nodes", "services"} {
+			t.Run(tc.name+", "+resource, func(t *testing.T) {
+				a := fakeApp(t, noContext{&fakeBridge{}, tc.searched})
+				a.prefs.set(resourceKey, resource)
+				m := openApp(t, a)
+				m.until(t, "the message", func() bool {
+					return m.has(tc.title) && slices.ContainsFunc(m.ui.AccessibilityTree(), func(n fluidui.AccessibilityNode) bool { return strings.Contains(n.Name, tc.mentions) })
+				})
+				for _, g := range navigation {
+					for _, it := range g.items {
+						if n := m.count(it.resource); n != "" {
+							t.Errorf("the sidebar counts %s %s", n, it.label)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPodsAreCountedOnceTheyAreRead(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return m.count("pods") == "5" && !m.pods.loading })
+	m.pods.reset()
+	if n := m.count("pods"); n != "" {
+		t.Errorf("counts %s before they are read", n)
+	}
+	m.pods.loaded(nil, errors.New("timed out"))
+	if n := m.count("pods"); n != "" {
+		t.Errorf("counts %s after a failed read", n)
+	}
+	m.pods.loaded(nil, nil)
+	if n := m.count("pods"); n != "0" {
+		t.Errorf("counts %q in an empty namespace", n)
 	}
 }

@@ -11,51 +11,56 @@ It covers what `task check` can't: the real window, a real cluster, and the two 
 
 ## Issues
 
-`IS-01` to `IS-10` and `IS-13` are fixed but not tested in the app yet. The others are open. The most important come first.
+`IS-01` to `IS-10` are fixed, and were tested in the app at commit `db2bdc6`. The fixes for `IS-13` work, but its cause is not proven. The others are open. The most important come first.
 
-Each issue keeps its ID for good: don't renumber them or use an ID again. The next free one is `IS-18`. When one is fixed, leave it here and add a line "Fixed:" with what changed.
+Each issue keeps its ID for good: don't renumber them or use an ID again. The next free one is `IS-20`. When one is fixed, leave it here and add a line "Fixed:" with what changed.
 
 ### Should be fixed
 
 - **IS-01: Combined logs are not in time order.** When several pods are loaded, each pod's older lines are added in the order they arrive. With 2 pods and "Last 5m", 674 lines had 6 places where time jumped back, by up to 236 seconds. "Jump to" a time can therefore land in the wrong place: after a jump to `-1m`, 214 lines below the target were older than it. New lines looked correctly ordered as they came in. The agent tool `read_logs` does sort its lines.\
   Where: `append` in `pkg/ui/logpane.go` adds without merging, and `nearestRow` in `pkg/ui/logexport.go` expects sorted lines.\
-  Fixed, not tested: The log pane sorts its lines by time when older ones arrive late.
+  Fixed: The log pane sorts its lines by time when older ones arrive late.
 - **IS-02: The YAML of a secret shows its values at once.** The Data tab hides them until asked, and the README says "Secret values stay hidden until you ask for them". The YAML tab shows them in base64. For a secret made with `kubectl apply` and `stringData`, it also shows them in plain text, in the `last-applied-configuration` annotation.\
   Where: `openConfigData` and `openYAML` in `pkg/ui/details.go`.\
-  Fixed, not tested: The YAML tab hides the data and the annotations of a secret until you press "Show all values".
+  Fixed: The YAML tab hides the data and the annotations of a secret until you press "Show all values".
 - **IS-03: Without a kubeconfig, the app says "No pods in default. Choose another namespace at the top to look elsewhere."** Nothing says that no cluster was found or where Kermitt looked. A new user sees this first.\
   Where: `message` in `pkg/ui/listview.go` has no case for a missing context.\
-  Fixed, not tested: The list says that no cluster was found and which files Kermitt looked in.
+  Fixed: The list says that no cluster was found and which files Kermitt looked in.
 - **IS-04: The sidebar shows "0" where the number is not known.** After a cluster switch, Nodes, Deployments and the rest show 0 for 1.3 to 2.9 seconds, then the right number. It also shows zeros beside "Not connected" while a cluster hangs, and without a kubeconfig.\
   Where: `switchContext` in `pkg/ui/mainwin.go` resets the counts to zero instead of `ipc.CountUnknown`.\
-  Fixed, not tested: The sidebar shows no number until it is known, for pods too.
+  Fixed: The sidebar shows no number until it is known, for pods too.
 
 ### Smaller
 
 - **IS-05: A shell that ends with an exit code other than 0 is shown as failed.** After `exit 3` it says "The shell failed: command terminated with exit code 3", in red. Leaving a shell after a failed command does the same. "Exit code 3" would be enough.\
   Where: `pkg/kube/exec.go` passes the exit code on as an error too.\
-  Fixed, not tested: It only says "Exit code 3", without an error.
+  Fixed: It only says "Exit code 3", without an error.
 - **IS-06: "Open a new shell" does not focus the terminal, and the keys go to the pod list instead.** Typing a command with an `l` in it, or pressing Enter, opens the log of the chosen pod. Click in the terminal first. "Make larger" takes the focus away in the same way. A shell in a new tab does get the focus.\
   Where: `start` in `pkg/ui/shell.go` does not set the focus, and `keyDown` in `pkg/ui/table.go` takes keys from wherever the focus is.\
-  Fixed, not tested: A new shell gets the focus when it starts, and "Make larger" and "Make smaller" give it back to the terminal.
+  Fixed: A new shell gets the focus when it starts, and "Make larger" and "Make smaller" give it back to the terminal.
 - **IS-07: "Save as preset…" does not focus the name field.** What you type goes nowhere until you click in it.\
   Where: `footer` in `pkg/ui/logfilter.go`.\
-  Fixed, not tested: The name field gets the focus.
+  Fixed: The name field gets the focus.
 - **IS-08: The alert "A pod is replaced" comes for every new pod.** Its description is "It is deleted and its controller starts a new one", but scaling a deployment from 2 to 27 gave "25 pod alerts". New jobs cause it too.\
   Where: `update` in `pkg/ui/alerts.go`.\
-  Fixed, not tested: The alert comes only when a new pod takes the place of a deleted one of the same controller.
+  Fixed: The alert comes only when a new pod takes the place of a deleted one of the same controller.
 - **IS-09: The namespaces are requested once per namespace at startup.** A cluster with 13 namespaces got 14 or 15 `GetNamespaces` calls within a second. This grows with the cluster.\
   Where: `event` in `pkg/ui/mainwin.go` calls `loadNamespaces` for every namespace event.\
-  Fixed, not tested: Namespaces that are already in the list no longer cause a request, and other changes within half a second share one.
+  Fixed: Namespaces that are already in the list no longer cause a request, and other changes within half a second share one.
 - **IS-10: The number of failing pods in the top bar can differ from the list.** It said "1 failing pod" above a list with 2. It is read again at most every 30 seconds.\
-  Fixed, not tested: The number is read again every time the pod list is.
+  Fixed: The number is read again every time the pod list is.
 - **IS-11: The quick tools are out of view at the default window size.** At 1350 pixels wide, the pod table ends at Memory. IP, Node and the quick tools need a sideways scroll.
 - **IS-12: The View menu has both "Toggle Full Screen" and "Enter Full Screen".** macOS adds the second one.
+- **IS-18: Ctrl+C takes long to stop a shell command that prints a lot.** The terminal first works through the output that is waiting, and that grows for as long as the command runs. After `yes` had run for 3, 8 and 16 seconds, the shell took 7, 17 and 39 seconds to end, with a CPU core busy for most of it. Memory stays flat. Closing the tab stops it at once. This may be the 18 seconds of full CPU in IS-13.\
+  Where: `listenToShells` in `pkg/ui/shell.go` makes output wait for the terminal. Where the rest of it waits is not known.
+- **IS-19: The numbers above a list show "0" when they are not known.** It says "Pods 0, Running 0, Issues 0" beside "Not connected", and without a kubeconfig. IS-04 fixed this for the sidebar only.\
+  Where: `titleElement` and `filterElement` in `pkg/ui/listview.go` count the rows, without asking whether they were read.
 
 ### Seen once, cause unknown
 
 - **IS-13: High memory and CPU use.** After 35 minutes of heavy testing, the app had a footprint of 1.8 GB, 1.4 GB of it unlabelled memory, which is where Go keeps its heap. It also used a full CPU core for about 18 seconds with no logs open. After a restart it used about 460 MB. Opening a busy log, closing it, taking screenshots and switching clusters did not bring the problem back. To look for it, leave a log window open for an hour (test P4).\
-  Fixed, not tested: Closed shells free their memory, shell output waits when the terminal can't keep up, and refreshes no longer pile up while the window is hidden. It is not proven that these caused the 1.8 GB. To test it, also open and close several shells with a lot of output, and run `yes` in one.
+  Fixed, cause not proven: Closed shells free their memory, shell output waits when the terminal can't keep up, and refreshes no longer pile up while the window is hidden. It is not proven that these caused the 1.8 GB.\
+  Tested: After several shells with a lot of output, and `yes` in one, the live Go heap stayed at 70 to 90 MB. With 720,000 lines sent to a log window, part of them while it was minimised, it stayed under 140 MB. The footprint was 530 to 740 MB in that run, and up to 1.1 GB in a longer one with many automated screenshots. Not tested: a log window open for an hour (test P4).
 
 ### Maybe intended
 
@@ -221,18 +226,18 @@ rm -r /tmp/kermitt-qa
 | # | Do this | Expected | Result |
 |---|---|---|---|
 | A1 | Start the app | Connects and lists the pods of the last namespace | Pass |
-| A2 | Look at the log during startup | The namespaces are requested once or twice | IS-09 |
+| A2 | Look at the log during startup | The namespaces are requested once or twice | Pass |
 | A3 | Switch to another cluster | The new list within about 2 seconds. Log and shell tabs close | Pass |
-| A4 | Watch the sidebar during A3 | No numbers until they are known | IS-04 |
+| A4 | Watch the sidebar during A3 | No numbers until they are known | Pass |
 | A5 | Switch to a production context | Red top bar and a PROD label | Pass |
 | A6 | Switch to a cluster that is off | "Not connected", a readable error with details, "Try again" | Pass |
 | A7 | Choose a working cluster while the other still hangs | It connects, without waiting for the first to fail | Pass |
 | A8 | Choose a namespace by typing and Enter | The list and the numbers follow | Pass |
-| A9 | Press "n failing pods" | All namespaces, filtered to Issues, with the same number | Opens; IS-10 |
+| A9 | Press "n failing pods" | All namespaces, filtered to Issues, with the same number | Pass |
 | A10 | Press the tag beside a context and choose an environment | The label changes at once and is saved. "Auto" goes back to the guess | Pass |
 | A11 | Quit and start again | Same view, cluster, namespace and settings | Pass |
 | A12 | Start with a damaged `settings.json` | A message, default settings, and the old file kept as `settings.json.damaged` | Pass |
-| A13 | Start without a kubeconfig | Says that no cluster was found and where it looked | IS-03 |
+| A13 | Start without a kubeconfig | Says that no cluster was found and where it looked | Pass |
 
 ### B. Lists
 
@@ -262,14 +267,14 @@ rm -r /tmp/kermitt-qa
 | C4 | View the data of `kermitt-test-secret` | "Hidden", with only the sizes. Also hidden from screen readers | Pass |
 | C5 | Search for a part of a hidden value | No match, as a match would give it away | Pass |
 | C6 | Show one value, then all | Only what you asked for appears | Pass |
-| C7 | Open the secret's YAML tab | The values are hidden until you ask | IS-02 |
+| C7 | Open the secret's YAML tab | The values are hidden until you ask | Pass |
 
 ### D. Logs
 
 | # | Do this | Expected | Result |
 |---|---|---|---|
 | D1 | Open a pod's log | The last 500 lines, then new ones as they come | Pass |
-| D2 | Open 2 pods together and choose "Last 5m" | All lines in time order | IS-01 |
+| D2 | Open 2 pods together and choose "Last 5m" | All lines in time order | Pass |
 | D3 | Click a pod's chip | Its lines hide and come back | Pass |
 | D4 | Add a pod, then remove it | Its chip and lines come and go | Pass |
 | D5 | View the logs of a deployment with 27 pods | 25 are followed, and the tab says "25 of 27 pods" | Pass |
@@ -278,11 +283,11 @@ rm -r /tmp/kermitt-qa
 | D8 | View previous logs of `kermitt-test-crash` | "about to crash" and "fatal". Right after a restart, Kubernetes may answer "unable to retrieve container logs" | Pass |
 | D9 | Follow `kermitt-test-crash` through a restart | "Reconnecting…", then the new lines | Pass |
 | D10 | Search with Cmd+F or Ctrl+F; Enter and Shift+Enter | A count. Next and previous match. Esc closes | Pass |
-| D11 | Jump to `-1m`, `-1m30s` and a clock time in UTC | Goes to the nearest line | Pass for one pod; IS-01 for several |
+| D11 | Jump to `-1m`, `-1m30s` and a clock time in UTC | Goes to the nearest line | Pass |
 | D12 | Jump to `nonsense` and `25:99:00` | "Could not parse timestamp" | Pass |
 | D13 | Add filters: hide, show only, regular expression | The lines and the count follow. An invalid expression is refused with a reason | Pass |
 | D14 | Add a highlight | The text is coloured | Pass |
-| D15 | Save a preset and type its name right away | The name field has the focus | IS-07 |
+| D15 | Save a preset and type its name right away | The name field has the focus | Pass |
 | D16 | Use that preset in another log, then delete it | Applied, then gone | Pass |
 | D17 | Press `{}` beside a JSON line | It unfolds with indentation | Pass |
 | D18 | Select text by dragging, then Cmd+C | Exactly that text is copied | Pass |
@@ -300,8 +305,8 @@ rm -r /tmp/kermitt-qa
 |---|---|---|---|
 | E1 | Open a shell and type | The focus is in the terminal. Commands run, and Ctrl+C stops them | Pass |
 | E2 | Run `stty size`, press "Make larger", and run it again | More rows the second time, and the earlier output is still there | Pass |
-| E3 | Type `exit 3` | Says that it ended, with exit code 3 | IS-05 |
-| E4 | Press "Open a new shell" and type | The new shell gets the text | IS-06 |
+| E3 | Type `exit 3` | Says that it ended, with exit code 3 | Pass |
+| E4 | Press "Open a new shell" and type | The new shell gets the text | Pass |
 | E5 | Ctrl+D; Shift+F6 | Ends the shell; moves the focus to the tabs | Pass |
 | E6 | Download `/etc/hostname` from `kermitt-test-burst` | The same content here | Pass |
 | E7 | Upload a folder with a subfolder and a link, and download it again | The same files both times. Says "1 link skipped" | Pass |
@@ -372,7 +377,7 @@ Mark `docker-desktop` as Production (A10) and turn on "Type the name…" in Sett
 | J8 | Turn alerts off | The other options can't be changed | Pass |
 | J9 | "Send a test alert" | The button says "Test alert sent", and a notification appears | Button: pass. Notification: look yourself |
 | J10 | Let a pod crash | One alert, "Pod failed" | Pass, in the log |
-| J11 | Scale a deployment up | No alert that says pods were replaced | IS-08 |
+| J11 | Scale a deployment up | No alert that says pods were replaced | Pass |
 
 ### K. AI agents
 

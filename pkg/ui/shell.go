@@ -187,6 +187,11 @@ func (s *shell) send(data string) {
 	}
 }
 
+// focus gives the terminal the keys, after the redraw of the control that was pressed.
+func (s *shell) focus() {
+	s.w.post(func() { _ = s.w.ui.Focus(terminalID + "-" + s.id) })
+}
+
 func (s *shell) start() {
 	s.stop()
 	attempt := s.attempt
@@ -236,6 +241,7 @@ func (s *shell) start() {
 		s.changed()
 	})
 	s.changed()
+	s.focus()
 }
 
 // stop ends the session, if there is one.
@@ -279,14 +285,10 @@ func (s *shell) event(name string, data any) {
 		}
 	case name == ipc.EventExecExitPrefix+s.session:
 		exit, _ := data.(ipc.ExecExitPayload)
-		problem := exit.Error
-		if problem == "" && exit.ExitCode == 127 {
-			problem = "The container has no shell (exit code 127)"
-		}
-		if problem == "" {
+		if exit.Error == "" {
 			s.write(fmt.Sprintf("\r\n\x1b[90mExit code %d\x1b[0m\r\n", exit.ExitCode))
 		}
-		s.end(problem)
+		s.end(exit.Error)
 	}
 }
 

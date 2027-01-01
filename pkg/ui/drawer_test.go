@@ -219,15 +219,52 @@ func TestDrawerRunsAShell(t *testing.T) {
 	if m.pods.focus != -1 {
 		t.Error("a key for the shell moved in the table")
 	}
-	b.emit(ipc.EventExecExitPrefix+"s1", ipc.ExecExitPayload{SessionID: "s1", ExitCode: 127})
+	b.emit(ipc.EventExecExitPrefix+"s1", ipc.ExecExitPayload{SessionID: "s1", ExitCode: 127, Error: "no compatible shell"})
 	m.until(t, "the end", func() bool { return s.left })
-	if !strings.Contains(s.problem, "no shell") {
+	if s.problem != "no compatible shell" {
 		t.Errorf("problem %q", s.problem)
 	}
 	press(t, m.win, fluidui.KeyF6, fluidui.Modifiers{Shift: true})
 	m.until(t, "the focus on the tab", func() bool { return m.ui.Focused() == tabsFocusID })
 	m.switchContext("acme-staging", nil)
 	m.until(t, "the drawer to close", func() bool { return m.drawer.active == nil && m.context == "acme-staging" })
+}
+
+func TestShellKeepsTheFocus(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openShell(fakePods()[0])
+	s := m.drawer.active.shell
+	terminal := terminalID + "-" + s.id
+	m.until(t, "the session", func() bool { return s.session == "s1" && m.ui.Focused() == terminal })
+	click := func(name string) {
+		t.Helper()
+		m.settle(t)
+		for _, n := range m.ui.AccessibilityTree() {
+			if n.Name == name {
+				windows[m.win].Click(n.WidgetID)
+				m.settle(t)
+				if m.ui.Focused() != terminal {
+					t.Errorf("after %q the focus is on %q", name, m.ui.Focused())
+				}
+				return
+			}
+		}
+		t.Fatalf("no button %q", name)
+	}
+	click("Make larger")
+	click("Make smaller")
+
+	b.emit(ipc.EventExecExitPrefix+"s1", ipc.ExecExitPayload{SessionID: "s1", ExitCode: 127})
+	m.until(t, "the end", func() bool { return s.left })
+	if _, state := s.state(); s.problem != "" || state != "Ended" { // 127 is also what a mistyped last command leaves
+		t.Errorf("problem %q, state %q", s.problem, state)
+	}
+	click("Open a new shell")
+	if s.session != "s1" {
+		t.Error("no new session")
+	}
 }
 
 func TestShellEndsWhenItsConnectionHangs(t *testing.T) {

@@ -194,6 +194,31 @@ func TestStartSession_FallsBackOnlyWhenBashIsMissing(t *testing.T) {
 	}
 }
 
+func TestStartSession_AnExitCodeIsNoError(t *testing.T) {
+	for _, want := range []int{3, 127} {
+		clientset, cfg := newExecStreamServer(t, 4, func(_ []string, streams map[string]httpstream.Stream) int {
+			_, _ = io.WriteString(streams[corev1.StreamTypeStdout], "$ ")
+			return want
+		})
+		exited := make(chan struct{})
+		_, err := NewExecSessionManager().StartSession(context.Background(), "default", "p", "c", nil, 100, 40, clientset, cfg, nil,
+			func(_ string, code int, err error) {
+				if code != want || err != nil {
+					t.Errorf("exited with %d: %v, want %d and no error", code, err, want)
+				}
+				close(exited)
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-exited:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the session did not end")
+		}
+	}
+}
+
 func TestStartSession_ReportsWhatPreventedTheShell(t *testing.T) {
 	refuse := func(code int, message string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { http.Error(w, message, code) }

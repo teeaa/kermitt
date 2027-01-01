@@ -343,6 +343,7 @@ func (m *ExecSessionManager) StartSession(
 			if streamErr != nil {
 				if exitErr, ok := streamErr.(interface{ ExitStatus() int }); ok {
 					finalExitCode = exitErr.ExitStatus()
+					finalErr = nil // the shell ran, and this is what its last command left
 				} else {
 					finalExitCode = 1
 				}

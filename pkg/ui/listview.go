@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 )
@@ -46,6 +47,7 @@ type listView[T any] struct {
 	status  string
 	loading bool
 	failed  bool
+	known   bool // the last read worked, so no rows means that there are none
 	seq     int
 	showing string // what the body shows now
 }
@@ -103,7 +105,7 @@ func (v *listView[T]) setLoading() (seq int) {
 }
 
 func (v *listView[T]) loaded(rows []T, err error) {
-	v.loading, v.failed = false, err != nil
+	v.loading, v.failed, v.known = false, err != nil, err == nil && v.m.context != ""
 	v.all = rows
 	ns := v.m.namespace
 	if v.global {
@@ -221,11 +223,30 @@ func (v *listView[T]) reload() {
 	v.m.view.load()
 }
 
+// count is the number of resources, or ipc.CountUnknown.
+func (v *listView[T]) count() int {
+	if len(v.all) == 0 && !v.known {
+		return ipc.CountUnknown
+	}
+	return len(v.all)
+}
+
+// ifKnown is the number for a button, which has none while the resources are not known.
+func (v *listView[T]) ifKnown(n int) *int {
+	if v.count() == ipc.CountUnknown {
+		return nil
+	}
+	return &n
+}
+
 func (v *listView[T]) titleElement() fluidui.Element {
 	if v.tabs != nil {
 		return v.tabs()
 	}
-	count := strconv.Itoa(len(v.all))
+	count := ""
+	if v.count() != ipc.CountUnknown {
+		count = strconv.Itoa(len(v.all))
+	}
 	if len(v.items) != len(v.all) {
 		count = fmt.Sprintf("%d of %d", len(v.items), len(v.all))
 	}
@@ -243,7 +264,7 @@ func (v *listView[T]) filterElement() fluidui.Element {
 					n++
 				}
 			}
-			options = append(options, choice{value: f.value, label: f.label, count: &n, alert: f.alert})
+			options = append(options, choice{value: f.value, label: f.label, count: v.ifKnown(n), alert: f.alert})
 		}
 		parts = append(parts, v.w.segmented("Status", options, v.status, v.setStatus))
 	}

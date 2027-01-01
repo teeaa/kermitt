@@ -447,3 +447,36 @@ func TestPodsAreCountedOnceTheyAreRead(t *testing.T) {
 		t.Errorf("counts %q in an empty namespace", n)
 	}
 }
+
+// listNumbers are the names of what stands above the list and has a number.
+func (m *mainWindow) listNumbers() (found []string) {
+	for _, n := range m.ui.AccessibilityTree() {
+		for _, label := range []string{"Running", "Issues", "Services", "Ingresses"} {
+			if strings.HasPrefix(n.Name, label+" ") && strings.Trim(n.Name[len(label):], " 0123456789") == "" {
+				found = append(found, n.Name)
+			}
+		}
+	}
+	return found
+}
+
+func TestNoNumbersAboveAListThatWasNotRead(t *testing.T) {
+	for _, resource := range []string{"pods", "services"} {
+		a := fakeApp(t, noContext{&fakeBridge{}, nil})
+		a.prefs.set(resourceKey, resource)
+		m := openApp(t, a)
+		m.until(t, "the message", func() bool { return m.has("Not connected to a cluster") && len(m.dirty) == 0 })
+		if got := m.listNumbers(); len(got) > 0 || m.has("0") {
+			t.Errorf("%s: shows %q, and a 0 in the title: %v", resource, got, m.has("0"))
+		}
+	}
+
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 && !m.pods.loading })
+	m.pods.reset()
+	m.pods.loaded(nil, nil)
+	m.until(t, "the numbers of an empty namespace", func() bool { return slices.Equal(m.listNumbers(), []string{"Running 0", "Issues 0"}) })
+	m.pods.reset()
+	m.pods.loaded(nil, errors.New("timed out"))
+	m.until(t, "no numbers after a failed read", func() bool { return len(m.listNumbers()) == 0 })
+}

@@ -11,7 +11,7 @@ It covers what `task check` can't: the real window, a real cluster, and the two 
 
 ## Issues
 
-`IS-01` to `IS-10` are fixed, and were tested in the app at commit `db2bdc6`. The fixes for `IS-13` work, but its cause is not proven. The others are open. The most important come first.
+`IS-01` to `IS-10` are fixed, and were tested in the app at commit `db2bdc6`. So are `IS-18` and `IS-19`, tested in the app on 1 January 2027, on top of commit `6f2ec43`. The fixes for `IS-13` work, but its cause is not proven. The others are open. The most important come first.
 
 Each issue keeps its ID for good: don't renumber them or use an ID again. The next free one is `IS-20`. When one is fixed, leave it here and add a line "Fixed:" with what changed.
 
@@ -52,9 +52,13 @@ Each issue keeps its ID for good: don't renumber them or use an ID again. The ne
 - **IS-11: The quick tools are out of view at the default window size.** At 1350 pixels wide, the pod table ends at Memory. IP, Node and the quick tools need a sideways scroll.
 - **IS-12: The View menu has both "Toggle Full Screen" and "Enter Full Screen".** macOS adds the second one.
 - **IS-18: Ctrl+C takes long to stop a shell command that prints a lot.** The terminal first works through the output that is waiting, and that grows for as long as the command runs. After `yes` had run for 3, 8 and 16 seconds, the shell took 7, 17 and 39 seconds to end, with a CPU core busy for most of it. Memory stays flat. Closing the tab stops it at once. This may be the 18 seconds of full CPU in IS-13.\
-  Where: `listenToShells` in `pkg/ui/shell.go` makes output wait for the terminal. Where the rest of it waits is not known.
+  Where: `listenToShells` in `pkg/ui/shell.go` makes output wait for the terminal. The rest waits in the connection to the cluster, up to about 11 MB. The terminal takes about 260 KB/s of `yes`, which prints about 4.5 MB/s: for each line, FluidUI's `ensureLineTabStops` goes through all lines it keeps.\
+  Fixed: After Ctrl+C, Ctrl+Z or Ctrl+\\, Kermitt skips the output that waits and shows only the end of it, until the next Enter.\
+  Tested: After `yes` had run for 3, 8 and 16 seconds, the shell took 0.9 seconds to end each time. With Ctrl+C alone, the prompt was there within a second, and the next command printed up to its last line. Not changed: a CPU core stays busy while such a command runs.
 - **IS-19: The numbers above a list show "0" when they are not known.** It says "Pods 0, Running 0, Issues 0" beside "Not connected", and without a kubeconfig. IS-04 fixed this for the sidebar only.\
-  Where: `titleElement` and `filterElement` in `pkg/ui/listview.go` count the rows, without asking whether they were read.
+  Where: `titleElement` and `filterElement` in `pkg/ui/listview.go` count the rows, without asking whether they were read.\
+  Fixed: The title, the filters and the tabs such as "Services" and "Ingresses" have no number until the list was read.\
+  Tested: With a cluster that is off and without a kubeconfig, for pods and for services.
 
 ### Seen once, cause unknown
 
@@ -228,16 +232,16 @@ rm -r /tmp/kermitt-qa
 | A1 | Start the app | Connects and lists the pods of the last namespace | Pass |
 | A2 | Look at the log during startup | The namespaces are requested once or twice | Pass |
 | A3 | Switch to another cluster | The new list within about 2 seconds. Log and shell tabs close | Pass |
-| A4 | Watch the sidebar during A3 | No numbers until they are known | Pass |
+| A4 | Watch the sidebar and the numbers above the list during A3 | No numbers until they are known | Pass |
 | A5 | Switch to a production context | Red top bar and a PROD label | Pass |
-| A6 | Switch to a cluster that is off | "Not connected", a readable error with details, "Try again" | Pass |
+| A6 | Switch to a cluster that is off | "Not connected", a readable error with details, "Try again". No numbers in the sidebar or above the list | Pass |
 | A7 | Choose a working cluster while the other still hangs | It connects, without waiting for the first to fail | Pass |
 | A8 | Choose a namespace by typing and Enter | The list and the numbers follow | Pass |
 | A9 | Press "n failing pods" | All namespaces, filtered to Issues, with the same number | Pass |
 | A10 | Press the tag beside a context and choose an environment | The label changes at once and is saved. "Auto" goes back to the guess | Pass |
 | A11 | Quit and start again | Same view, cluster, namespace and settings | Pass |
 | A12 | Start with a damaged `settings.json` | A message, default settings, and the old file kept as `settings.json.damaged` | Pass |
-| A13 | Start without a kubeconfig | Says that no cluster was found and where it looked | Pass |
+| A13 | Start without a kubeconfig | Says that no cluster was found and where it looked. No numbers in the sidebar or above the list | Pass |
 
 ### B. Lists
 
@@ -313,6 +317,7 @@ rm -r /tmp/kermitt-qa
 | E8 | Download a file that does not exist | An error with the reason, and no empty file left here | Pass |
 | E9 | Save to a folder where you may not write | An error with the reason | Pass |
 | E10 | Browse the files in the container | Folders, sizes and dates. The path follows | Pass |
+| E11 | Run `yes` for 15 seconds and press Ctrl+C | The prompt is back within about a second | Pass |
 
 ### F. Port forwards
 

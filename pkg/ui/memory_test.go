@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 	"weak"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
@@ -83,6 +85,74 @@ func TestShellOutputWaitsForTheWindow(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Error("the shell still waits for a window that has closed")
+	}
+}
+
+// Much more output can wait in the connection than the terminal shows in a second, and the shell's answer comes last.
+func TestCtrlCSkipsTheOutputThatWaits(t *testing.T) {
+	b := &fakeBridge{}
+	m := openMain(t, b)
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 })
+	m.drawer.openShell(fakePods()[0])
+	s := m.drawer.active.shell
+	m.until(t, "the session", func() bool { return s.session == "s1" })
+
+	flood := func(last string) (done chan struct{}) {
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			for range 300 {
+				b.emit(ipc.EventExecStdoutPrefix+"s1", strings.Repeat("y\r\n", maxShellOutput/3))
+			}
+			b.emit(ipc.EventExecStdoutPrefix+"s1", last)
+		}()
+		return done
+	}
+	_ = s.term.SendInput("\x03")
+	select {
+	case <-flood("\x1b[6n"): // asks the terminal where its cursor is
+	case <-time.After(5 * time.Second):
+		t.Fatal("after Ctrl+C the output still waits for the window")
+	}
+	m.until(t, "the last of the output", func() bool { return b.has(fmt.Sprintf("write s1 \x1b[%d;1R", s.rows)) })
+
+	_ = s.term.SendInput("\r")
+	done := flood("")
+	select {
+	case <-done:
+		t.Error("the output of the next command is skipped too")
+	case <-time.After(50 * time.Millisecond):
+	}
+	m.drawer.close()
+	m.until(t, "the rest", func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
+func TestLatestOutput(t *testing.T) {
+	var l latestOutput
+	if !l.add("a") || l.add("b") {
+		t.Error("the window must be told once")
+	}
+	if got := l.take(); got != "ab" {
+		t.Errorf("got %q", got)
+	}
+	l.add("\x1b[31m" + strings.Repeat("é", maxShellOutput))
+	l.add("\nend")
+	if got := l.take(); got != "\x1b[0mend" {
+		t.Errorf("got %d bytes, want only whole lines", len(got))
+	}
+	l.add(strings.Repeat("é", maxShellOutput) + "x")
+	if got := l.take(); !utf8.ValidString(got) || !strings.HasSuffix(got, "éx") || len(got) > maxShellOutput+len("\x1b[0m") {
+		t.Errorf("got %d bytes, valid: %v", len(got), utf8.ValidString(got))
+	}
+	if !l.add("c") || l.take() != "c" {
+		t.Error("output after that is not whole")
 	}
 }
 

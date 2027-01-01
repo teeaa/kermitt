@@ -56,6 +56,8 @@ type win struct {
 
 	noFrames atomic.Bool // while the window is hidden, see post
 	flushing atomic.Bool // a flush waits for the UI thread
+
+	interrupted sync.Map // the latestOutput of shells that were interrupted, by the name of their output event
 }
 
 // content builds a window. build returns what it shows and may add regions, event handlers and closers.

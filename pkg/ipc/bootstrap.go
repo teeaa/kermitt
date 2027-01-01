@@ -793,6 +793,10 @@ func MapPodToSummary(pod *corev1.Pod) PodSummary {
 	createdAt := pod.CreationTimestamp.Time
 	age := FormatAge(createdAt)
 	cpuReq, cpuLim, memReq, memLim := kube.CalculateContainerResources(pod.Spec.Containers)
+	controllerUID := ""
+	if owner := metav1.GetControllerOf(pod); owner != nil {
+		controllerUID = string(owner.UID)
+	}
 
 	return PodSummary{
 		Name:            pod.Name,
@@ -807,6 +811,7 @@ func MapPodToSummary(pod *corev1.Pod) PodSummary {
 		NodeName:        pod.Spec.NodeName,
 		Containers:      containers,
 		InitContainers:  initContainers,
+		ControllerUID:   controllerUID,
 		CPURequest:      cpuReq,
 		CPULimit:        cpuLim,
 		MemoryRequest:   memReq,

@@ -190,6 +190,7 @@ type PodSummary struct {
 	NodeName        string    `json:"nodeName"`
 	Containers      []string  `json:"containers"`
 	InitContainers  []string  `json:"initContainers,omitempty"`
+	ControllerUID   string    `json:"controllerUid,omitempty"` // empty if nothing would replace the pod
 
 	// Resource metrics & requests/limits
 	CPUUsage      string `json:"cpuUsage,omitempty"`

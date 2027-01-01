@@ -341,6 +341,17 @@ func TestMapPodToSummary_Containers(t *testing.T) {
 	}
 }
 
+func TestMapPodToSummary_Controller(t *testing.T) {
+	controls := true
+	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{UID: "other"}, {UID: "rs", Controller: &controls}}}}
+	if got := MapPodToSummary(&pod).ControllerUID; got != "rs" {
+		t.Errorf("got %q, want the owner that controls the pod", got)
+	}
+	if got := MapPodToSummary(&corev1.Pod{}).ControllerUID; got != "" {
+		t.Errorf("a pod without a controller has %q", got)
+	}
+}
+
 func TestMapPodToSummary_DefaultContainerFirst(t *testing.T) {
 	pod := corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "istio-proxy"}, {Name: "metrics"}, {Name: "app"}}}}
 	for named, want := range map[string]string{

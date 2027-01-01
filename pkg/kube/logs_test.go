@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -170,5 +171,28 @@ func TestStartStream_FailsWhenItsContextEndsAsItConnects(t *testing.T) {
 	}
 	if mgr.HasStream("s") {
 		t.Error("the stream is still registered")
+	}
+}
+
+// BenchmarkReadLog reads a followed stream and splits off the times, as is done for every line of every open log.
+func BenchmarkReadLog(b *testing.B) {
+	const lines = 1000
+	var log strings.Builder
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range lines {
+		fmt.Fprintf(&log, "%s GET /api/v1/orders/%d 200 12.5ms\n", at.Add(time.Duration(i)*time.Millisecond).Format(time.RFC3339Nano), i)
+	}
+	b.SetBytes(int64(log.Len()))
+	b.ReportAllocs()
+	for b.Loop() {
+		read := 0
+		follower := newLogFollower(LogStreamOptions{}, corev1.PodLogOptions{})
+		err := readLog(context.Background(), strings.NewReader(log.String()), follower, func(line string) {
+			SplitLogTime(line)
+			read++
+		})
+		if read != lines || !errors.Is(err, io.EOF) {
+			b.Fatalf("read %d lines: %v", read, err)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -187,6 +188,7 @@ type logLine struct {
 	pod       string
 	container string
 	timestamp string
+	at        time.Time // where it belongs in a log pane, which sets this
 	text      string
 	lower     string // text in lower case, with every byte at the same offset
 	level     logLevel

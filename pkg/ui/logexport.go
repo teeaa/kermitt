@@ -97,8 +97,9 @@ func exportFilename(target, format string, now time.Time) string {
 	return name + "-" + now.UTC().Format("2006-01-02T15-04-05") + "." + format
 }
 
+// time is when a container wrote the line. Banners have none: theirs is from the clock of this computer.
 func (l *logLine) time() (time.Time, bool) {
-	if l.timestamp == "" {
+	if l.timestamp == "" || l.banner {
 		return time.Time{}, false
 	}
 	t, err := time.Parse(time.RFC3339Nano, l.timestamp)

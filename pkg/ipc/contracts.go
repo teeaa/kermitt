@@ -134,6 +134,7 @@ type InitialBootstrapState struct {
 	ActiveContext   string       `json:"activeContext"`
 	ActiveNamespace string       `json:"activeNamespace"`
 	Pods            []PodSummary `json:"pods"`
+	SearchedPaths   []string     `json:"searchedPaths,omitempty"` // where no context was found, if there is none at all
 }
 
 // NamespaceStatus represents the lifecycle phase of a Kubernetes namespace.
@@ -189,6 +190,7 @@ type PodSummary struct {
 	NodeName        string    `json:"nodeName"`
 	Containers      []string  `json:"containers"`
 	InitContainers  []string  `json:"initContainers,omitempty"`
+	ControllerUID   string    `json:"controllerUid,omitempty"` // empty if nothing would replace the pod
 
 	// Resource metrics & requests/limits
 	CPUUsage      string `json:"cpuUsage,omitempty"`
@@ -569,6 +571,11 @@ type ClusterConfigCounts struct {
 	IngressCount     int `json:"ingressCount"`
 	ConfigMapCount   int `json:"configMapCount"`
 	SecretCount      int `json:"secretCount"`
+}
+
+// UnknownCounts are the totals before any is read.
+func UnknownCounts() ClusterConfigCounts {
+	return ClusterConfigCounts{CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown}
 }
 
 // ============================================================================

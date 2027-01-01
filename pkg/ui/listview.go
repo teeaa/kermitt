@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
 )
@@ -46,6 +47,7 @@ type listView[T any] struct {
 	status  string
 	loading bool
 	failed  bool
+	known   bool // the last read worked, so no rows means that there are none
 	seq     int
 	showing string // what the body shows now
 }
@@ -103,7 +105,7 @@ func (v *listView[T]) setLoading() (seq int) {
 }
 
 func (v *listView[T]) loaded(rows []T, err error) {
-	v.loading, v.failed = false, err != nil
+	v.loading, v.failed, v.known = false, err != nil, err == nil && v.m.context != ""
 	v.all = rows
 	ns := v.m.namespace
 	if v.global {
@@ -221,11 +223,30 @@ func (v *listView[T]) reload() {
 	v.m.view.load()
 }
 
+// count is the number of resources, or ipc.CountUnknown.
+func (v *listView[T]) count() int {
+	if len(v.all) == 0 && !v.known {
+		return ipc.CountUnknown
+	}
+	return len(v.all)
+}
+
+// ifKnown is the number for a button, which has none while the resources are not known.
+func (v *listView[T]) ifKnown(n int) *int {
+	if v.count() == ipc.CountUnknown {
+		return nil
+	}
+	return &n
+}
+
 func (v *listView[T]) titleElement() fluidui.Element {
 	if v.tabs != nil {
 		return v.tabs()
 	}
-	count := strconv.Itoa(len(v.all))
+	count := ""
+	if v.count() != ipc.CountUnknown {
+		count = strconv.Itoa(len(v.all))
+	}
 	if len(v.items) != len(v.all) {
 		count = fmt.Sprintf("%d of %d", len(v.items), len(v.all))
 	}
@@ -243,7 +264,7 @@ func (v *listView[T]) filterElement() fluidui.Element {
 					n++
 				}
 			}
-			options = append(options, choice{value: f.value, label: f.label, count: &n, alert: f.alert})
+			options = append(options, choice{value: f.value, label: f.label, count: v.ifKnown(n), alert: f.alert})
 		}
 		parts = append(parts, v.w.segmented("Status", options, v.status, v.setStatus))
 	}
@@ -268,7 +289,7 @@ func (v *listView[T]) body() fluidui.Element {
 	if do != nil {
 		parts = append(parts, button(label, fluidui.Outline, noIcon, do))
 	} else if label != "" {
-		parts = append(parts, text(label, textBody, v.w.pal.muted))
+		parts = append(parts, text(label, textBody, v.w.pal.muted).TextAlign(fluidui.TextAlignCenter))
 	}
 	return stack(parts...).Fill().Align(fluidui.AlignCenter).Gap(12).Padding(64, 16)
 }
@@ -282,6 +303,10 @@ func (v *listView[T]) message() (title, button string, do func()) {
 		return fmt.Sprintf("No %s is %s", v.one, strings.ToLower(v.filter().label)), "Show all", func() { v.setStatus("ALL") }
 	case v.failed && len(v.all) == 0:
 		return "Could not load " + v.what, "Try again", v.reload
+	case v.m.started && v.m.context == "" && len(v.m.searched) > 0:
+		return "No cluster found", "Kermitt looked in " + strings.Join(v.m.searched, ", ") + ". Add a kubeconfig there, then press Refresh.", nil
+	case v.m.started && v.m.context == "":
+		return "Not connected to a cluster", "Choose a context at the top.", nil
 	case strings.TrimRight(strings.TrimSpace(v.query.Get()), "*") != "":
 		return fmt.Sprintf("No %s match %q", v.what, strings.TrimSpace(v.query.Get())), "Clear search", func() { v.search("") }
 	case !v.global && v.m.namespace != "all":

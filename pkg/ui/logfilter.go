@@ -102,7 +102,10 @@ func (d *filterDialog) canSave() bool {
 func (d *filterDialog) footer() fluidui.Element {
 	parts := []fluidui.Element{spacer(), button("Close", fluidui.Outline, noIcon, func() { d.w.close(filtersID) })}
 	if d.tab != "presets" && d.canSave() {
-		parts = append([]fluidui.Element{button("Save as preset…", fluidui.Ghost, noIcon, func() { d.show("presets") })}, parts...)
+		parts = append([]fluidui.Element{button("Save as preset…", fluidui.Ghost, noIcon, func() {
+			d.show("presets")
+			d.w.post(func() { _ = d.w.ui.Focus("preset-name") })
+		})}, parts...)
 	}
 	return row(parts...).Gap(8)
 }

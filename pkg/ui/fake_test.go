@@ -203,6 +203,17 @@ func (b *fakeBridge) StopPortForward(id string) error {
 }
 
 func (b *fakeBridge) GetResourceYAML(_, kind, namespace, name string) (string, error) {
+	if kind == "secret" {
+		return `apiVersion: v1
+data:
+  password: aHVudGVyMg==
+kind: Secret
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"kind":"Secret","stringData":{"password":"hunter2"}}
+  name: ` + name + "\n", nil
+	}
 	return "apiVersion: v1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\n  namespace: " + namespace + "\n" + strings.Repeat("  # more\n", 60), nil
 }
 func (b *fakeBridge) GetResourceEvents(string, string, string, string) ([]ipc.ResourceEvent, error) {

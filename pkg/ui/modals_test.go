@@ -69,6 +69,39 @@ func TestSecretsStayHidden(t *testing.T) {
 	}
 }
 
+func TestSecretYAMLStaysHidden(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 }) // the window has its size then
+	m.openYAML("secret", "default", "db")
+	shows := func(want bool) func() bool {
+		return func() bool {
+			yaml, ok := m.ui.Lookup("inspector-yaml")
+			return ok && strings.Contains(yaml.Text, "aHVudGVyMg==") == want && strings.Contains(yaml.Text, "hunter2") == want
+		}
+	}
+	toggle := func() {
+		b, ok := m.ui.Lookup("yaml-reveal")
+		if !ok {
+			t.Fatal("there is no button to show the values")
+		}
+		b.OnEvent(fluidui.Event{Type: fluidui.Click})
+	}
+	m.until(t, "the manifest without its values", shows(false))
+	yaml, _ := m.ui.Lookup("inspector-yaml")
+	for _, want := range []string{"name: db", "password: Hidden", "last-applied-configuration: Hidden"} {
+		if !strings.Contains(yaml.Text, want) {
+			t.Errorf("%q is not in %q", want, yaml.Text)
+		}
+	}
+	if b, _ := m.ui.Bounds("inspector-yaml"); b.H < 300 {
+		t.Errorf("the manifest is only %v high", b.H)
+	}
+	toggle()
+	m.until(t, "the values", shows(true))
+	toggle()
+	m.until(t, "the values to be hidden again", shows(false))
+}
+
 func TestCopyingAFile(t *testing.T) {
 	b := &fakeBridge{}
 	m := openMain(t, b)

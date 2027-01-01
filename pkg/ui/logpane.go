@@ -242,11 +242,6 @@ func (p *logPane) loadWindow() {
 		if cut {
 			notes = append(notes, noteLine(streams[0].LogStream, "There were too many lines, so only those nearest to "+clock(at)+" are here."))
 		}
-		slices.SortStableFunc(lines, func(a, b *logLine) int {
-			t, _ := a.time()
-			u, _ := b.time()
-			return t.Compare(u)
-		})
 		p.append(append(notes, lines...))
 		p.showMoment()
 		p.stateChanged()
@@ -658,13 +653,21 @@ func (p *logPane) drain() {
 	}
 }
 
+// append adds lines in the order of their times, as every pod sends its older lines when its stream starts.
 func (p *logPane) append(fresh []*logLine) {
 	shown := len(p.visible)
+	inOrder := p.place(fresh)
 	p.lines = append(p.lines, fresh...)
 	for _, l := range fresh {
 		if p.shows(l) {
 			p.visible = append(p.visible, l)
 		}
+	}
+	if !inOrder {
+		p.bannersFirst(len(p.lines) - len(fresh))
+		byPlace := func(a, b *logLine) int { return a.at.Compare(b.at) }
+		slices.SortStableFunc(p.lines, byPlace)
+		slices.SortStableFunc(p.visible, byPlace)
 	}
 	over, gone := max(0, len(p.lines)-maxLogLines), 0
 	for _, l := range p.lines[:over] {
@@ -672,12 +675,55 @@ func (p *logPane) append(fresh []*logLine) {
 			gone++
 		}
 	}
-	p.text.appendLines(p.visible[shown:], gone)
+	if inOrder {
+		p.text.appendLines(p.visible[shown:], gone)
+	} else {
+		p.text.setLines(p.visible[gone:])
+	}
 	// Cleared, so that the old lines are freed before append moves the rest to a new array
 	clear(p.lines[:over])
 	clear(p.visible[:gone])
 	p.lines, p.visible = p.lines[over:], p.visible[gone:]
 	p.linesChanged()
+}
+
+// place sets where new lines belong, and reports whether that is after all others and in this order. Banners
+// and lines without a time come after the newest line so far.
+func (p *logPane) place(fresh []*logLine) (inOrder bool) {
+	var newest time.Time
+	if n := len(p.lines); n > 0 {
+		newest = p.lines[n-1].at
+	}
+	inOrder = true
+	for _, l := range fresh {
+		at, ok := l.time()
+		if !ok {
+			at = newest
+		}
+		l.at = at
+		if at.Before(newest) {
+			inOrder = false
+		} else {
+			newest = at
+		}
+	}
+	return inOrder
+}
+
+// bannersFirst keeps banners above what their container said next, which can be older than the lines of other
+// pods that the banner came after. The lines from fresh on are new.
+func (p *logPane) bannersFirst(fresh int) {
+	next := map[LogStream]time.Time{}
+	for i, l := range slices.Backward(p.lines) {
+		from := LogStream{l.namespace, l.pod, l.container}
+		if !l.banner {
+			if i >= fresh {
+				next[from] = l.at
+			}
+		} else if at, ok := next[from]; ok && at.Before(l.at) {
+			l.at = at
+		}
+	}
 }
 
 func (p *logPane) shows(l *logLine) bool {
@@ -793,7 +839,7 @@ func bannerLine(s LogStream, message string) *logLine {
 	return l
 }
 
-// noteLine is a banner that belongs to no time, so jumping to one passes it over.
+// noteLine is a banner without a time.
 func noteLine(s LogStream, message string) *logLine {
 	l := newLogLine(logLine{namespace: s.Namespace, pod: s.Pod, container: s.Container, banner: true, text: message})
 	l.level, l.hasJSON = levelWarn, false

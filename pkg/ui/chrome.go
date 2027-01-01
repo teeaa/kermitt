@@ -40,7 +40,7 @@ type navItem struct {
 func (m *mainWindow) count(resource string) string {
 	c := m.counts
 	parts := map[string][]int{
-		"pods": {len(m.pods.all)}, "jobs": {c.JobCount}, "cronjobs": {c.CronJobCount}, "deployments": {c.DeploymentCount}, "statefulsets": {c.StatefulSetCount},
+		"pods": {m.pods.count()}, "jobs": {c.JobCount}, "cronjobs": {c.CronJobCount}, "deployments": {c.DeploymentCount}, "statefulsets": {c.StatefulSetCount},
 		"nodes": {c.NodeCount}, "services": {c.ServiceCount, c.IngressCount}, "configmaps": {c.ConfigMapCount, c.SecretCount},
 	}[resource]
 	total, known := 0, 0

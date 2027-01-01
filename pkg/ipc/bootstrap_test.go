@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -613,16 +614,17 @@ func TestGetInitialState_UsesAKubeconfigThatAppearsLater(t *testing.T) {
 	if err := os.Rename(path, path+".later"); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("KUBECONFIG", string(os.PathListSeparator)+path) // as from KUBECONFIG=$KUBECONFIG:path
 	b := NewKubeBridge(kube.NewClientManager())
 	t.Cleanup(b.Close)
-	if state, err := b.GetInitialState(); err != nil || state.ActiveContext != "" {
+	if state, err := b.GetInitialState(); err != nil || state.ActiveContext != "" || !slices.Equal(state.SearchedPaths, []string{path}) {
 		t.Fatalf("got %+v, %v without a kubeconfig", state, err)
 	}
 	if err := os.Rename(path+".later", path); err != nil {
 		t.Fatal(err)
 	}
 	state, err := b.GetInitialState()
-	if err != nil || state.ActiveContext != "a" {
+	if err != nil || state.ActiveContext != "a" || state.SearchedPaths != nil {
 		t.Fatalf("got %+v, %v, want context a", state, err)
 	}
 	if _, err := b.clientManager.GetClientsetForContext("a"); err != nil {

@@ -196,7 +196,7 @@ func (t *logText) setLines(lines []*logLine) {
 			delete(t.open, l)
 		}
 	}
-	t.layout()
+	t.layoutAll()
 	if anchor >= 0 {
 		t.y.ScrollTo(float64(t.rows[anchor].first)*t.lineH() - below)
 	}
@@ -270,7 +270,7 @@ func (t *logText) drop(gone int) {
 
 func (t *logText) laidOut() bool { return t.hasLayout() && t.laid == t.columns() }
 
-func (t *logText) layout() {
+func (t *logText) layoutAll() {
 	t.laid = 0
 	if !t.hasLayout() {
 		return
@@ -278,7 +278,11 @@ func (t *logText) layout() {
 	t.laid, t.total, t.widest = t.columns(), 0, 0
 	t.layoutRows(0)
 	t.fit()
-	if t.jumped != nil && !t.following { // it was jumped to before there was a layout, or has moved
+}
+
+func (t *logText) layout() {
+	t.layoutAll()
+	if t.jumped != nil && !t.following && t.hasLayout() { // it was jumped to before there was a layout, or has moved
 		if i := slices.IndexFunc(t.rows, func(r logRow) bool { return r.logLine == t.jumped }); i >= 0 {
 			t.showRow(i)
 		}

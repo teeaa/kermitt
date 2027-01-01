@@ -2,20 +2,24 @@ package ui
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
-	"sync/atomic"
+	"strings"
+	"sync"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
+	"golang.org/x/sync/semaphore"
 )
 
 // terminalID starts the ID of every terminal; typing looks for it.
 const terminalID = "terminal"
 
-var shellCount atomic.Int64
+// maxShellOutput is how many bytes of output may wait for the UI thread. The terminal takes a while for each.
+const maxShellOutput = 32 << 10
 
 // shell is a tab with a shell in a container.
 type shell struct {
@@ -65,10 +69,87 @@ func terminalTheme(p palette) *fluidui.TerminalTheme {
 }
 
 func newShell(w *win, context, namespace, pod, container string) *shell {
+	// The toolkit keeps a removed element until another one gets its ID, so the first free one is used again
+	id := ""
+	for n, used := 1, true; used; n++ {
+		id = "shell-" + strconv.Itoa(n)
+		_, used = w.ui.Lookup(id)
+	}
 	return &shell{
 		w: w, context: context, namespace: namespace, pod: pod, container: container,
-		id: "shell-" + strconv.FormatInt(shellCount.Add(1), 10), columns: 80, rows: 24,
+		id: id, columns: 80, rows: 24,
 	}
+}
+
+func isShellEvent(name string) bool {
+	return strings.HasPrefix(name, ipc.EventExecStdoutPrefix) || strings.HasPrefix(name, ipc.EventExecExitPrefix)
+}
+
+// listenToShells gives the drawer what its shells say. Output waits for the UI thread to take what came before,
+// which slows down a command that prints faster than the terminal can show, instead of filling the memory. Several MB can
+// wait in the connection by then, so after Ctrl+C only the last of it is shown, see typed.
+func (m *mainWindow) listenToShells() (stop func()) {
+	room := semaphore.NewWeighted(maxShellOutput)
+	open, closed := context.WithCancel(context.Background())
+	cancel := m.listen(func(name string, data any) {
+		if !isShellEvent(name) {
+			return
+		}
+		output, _ := data.(string)
+		if latest, ok := m.interrupted.Load(name); ok {
+			if latest := latest.(*latestOutput); latest.add(output) {
+				m.post(func() { m.drawer.event(name, latest.take()) })
+			}
+			return
+		}
+		size := min(int64(len(output)), maxShellOutput)
+		if room.Acquire(open, size) != nil { // the window has closed
+			return
+		}
+		m.post(func() {
+			m.drawer.event(name, data)
+			room.Release(size)
+		})
+	})
+	return func() {
+		cancel()
+		closed()
+	}
+}
+
+// latestOutput is output that waits for the window, of which only the last part is kept.
+type latestOutput struct {
+	mu   sync.Mutex
+	text []byte
+	cut  bool // text is not all of it
+}
+
+// add reports whether nothing waited before, so that the window has to be told.
+func (l *latestOutput) add(output string) (first bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	first = len(l.text) == 0
+	l.text = append(l.text, output...)
+	if len(l.text) > 2*maxShellOutput { // not at every small piece, as it copies the text
+		l.cut = true
+		l.text = append(l.text[:0], l.text[len(l.text)-maxShellOutput:]...)
+	}
+	return first
+}
+
+func (l *latestOutput) take() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	text := string(l.text)
+	if l.cut {
+		// From the start of a line, as the cut may be inside a character or a control sequence
+		if _, lines, ok := strings.Cut(text, "\n"); ok {
+			text = lines
+		}
+		text = "\x1b[0m" + strings.ToValidUTF8(text, "")
+	}
+	l.text, l.cut = l.text[:0], false
+	return text
 }
 
 // element is the terminal. It must stay in the window, as it would lose its text when it is built again.
@@ -78,7 +159,7 @@ func (s *shell) element() fluidui.Element {
 	s.font = s.w.prefs.logFontSize() * zoom
 	term := fluidui.NewTerminal(fluidui.TerminalOptions{
 		Columns: s.columns, Rows: s.rows, Scrollback: 5000, FontSize: s.font, Theme: terminalTheme(s.w.pal),
-		OnInput: s.send, OnResponse: s.send,
+		OnInput: s.typed, OnResponse: s.send,
 	}).Into(&s.term).ID(terminalID + "-" + s.id).Fill().AccessibleName("Shell in " + s.pod)
 	keys := term.Widget.OnKey
 	term.Widget.OnKey = func(key fluidui.Key, mods fluidui.Modifiers) bool {
@@ -177,6 +258,20 @@ func (s *shell) do(work func()) {
 	}
 }
 
+// typed sends input. Like a real terminal, it drops output that waits when a key interrupts the command.
+func (s *shell) typed(data string) {
+	if s.session != "" {
+		output := ipc.EventExecStdoutPrefix + s.session
+		switch {
+		case data == "\x03" || data == "\x1a" || data == "\x1c": // Ctrl+C, Ctrl+Z and Ctrl+\
+			s.w.interrupted.LoadOrStore(output, &latestOutput{})
+		case strings.ContainsAny(data, "\r\n"): // the next command, which must show everything
+			s.w.interrupted.Delete(output)
+		}
+	}
+	s.send(data)
+}
+
 func (s *shell) send(data string) {
 	if session := s.session; session != "" {
 		s.do(func() {
@@ -185,6 +280,11 @@ func (s *shell) send(data string) {
 			}
 		})
 	}
+}
+
+// focus gives the terminal the keys, after the redraw of the control that was pressed.
+func (s *shell) focus() {
+	s.w.post(func() { _ = s.w.ui.Focus(terminalID + "-" + s.id) })
 }
 
 func (s *shell) start() {
@@ -236,11 +336,13 @@ func (s *shell) start() {
 		s.changed()
 	})
 	s.changed()
+	s.focus()
 }
 
 // stop ends the session, if there is one.
 func (s *shell) stop() {
 	s.attempt++
+	s.w.interrupted.Delete(ipc.EventExecStdoutPrefix + s.session)
 	s.session = ""
 	if s.work != nil {
 		close(s.work)
@@ -279,14 +381,10 @@ func (s *shell) event(name string, data any) {
 		}
 	case name == ipc.EventExecExitPrefix+s.session:
 		exit, _ := data.(ipc.ExecExitPayload)
-		problem := exit.Error
-		if problem == "" && exit.ExitCode == 127 {
-			problem = "The container has no shell (exit code 127)"
-		}
-		if problem == "" {
+		if exit.Error == "" {
 			s.write(fmt.Sprintf("\r\n\x1b[90mExit code %d\x1b[0m\r\n", exit.ExitCode))
 		}
-		s.end(problem)
+		s.end(exit.Error)
 	}
 }
 

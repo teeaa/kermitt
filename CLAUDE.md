@@ -16,6 +16,7 @@ task package                  # build the macOS .app bundle
 task check                    # tidy, vet, lint and test; stops at the first that fails
 task test                     # all tests
 task test -- -run TestAuthGate -v
+task test:benchmark           # compare benchmarks: last commit against the working tree (BASE=main for another commit)
 task test:backend             # without the tests of pkg/ui, as CI does
 
 task lint                     # golangci-lint (.golangci.yml)
@@ -92,6 +93,8 @@ Exec credential plugins (AWS SSO/EKS, for example) can open browser tabs, so `Au
 
 ## Tests
 
+- **After every change you make to the code or its dependencies, run `task test:benchmark`** once the tests pass, and report the result. It takes over a minute; run nothing else meanwhile, as that skews the times. A `~` means no measurable difference. If something is more than 5% slower or allocates more, run it again. If it still is, fix it, or tell the user what got slower and why before you call the work done.
+- Changes to code that runs for every log line, for every pod or on every key press need a benchmark (`Benchmark…` in a `_test.go` file). `task test:benchmark` finds new ones by itself.
 - `pkg/ipc` and `pkg/kube` call `testkube.IsolateKubeconfig()` in `TestMain`, because their tests build real clients and call mutating methods. Do the same in any new package whose tests create a `ClientManager`.
 - Go tests that touch window state or settings must redirect the config directory (see `isolateConfigDir` in `window_test.go`) or use `settings.NewStoreAt`.
 - `pkg/ui` tests run windows without a screen. `openMain` opens one on a `fakeBridge`, and `until` runs its UI thread until a condition holds. To see and drive the real windows, run `WAILS_FLUIDUI_MCP=127.0.0.1:8765 task dev`: the app then serves tools for screenshots and input at `/mcp`.

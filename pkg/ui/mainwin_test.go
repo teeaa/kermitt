@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/settings"
@@ -326,4 +328,155 @@ func TestUnknownNamespacesAreAskedForOnce(t *testing.T) {
 	if m.askedNamespaces["old"] {
 		t.Error("a namespace asked for in the previous context is not asked for in this one")
 	}
+}
+
+func TestNamespaceEventsLoadTheNamespacesOnce(t *testing.T) {
+	b := &oneNamespaceBridge{}
+	m := openMain(t, b)
+	m.until(t, "the start", func() bool { return !m.pods.loading && !m.loadingNamespaces })
+	m.loadPods(true)
+	m.until(t, "the namespaces of the pods", func() bool { return len(m.askedNamespaces) > 0 && !m.pods.loading && !m.loadingNamespaces })
+	before := b.asked.Load()
+	event := func(action, name string) {
+		m.event(ipc.EventResourceChanged, ipc.ResourceChangeEvent{ResourceType: "namespace", Action: action, Name: name, Context: "acme-prod"})
+	}
+
+	event("add", "default") // the watch starts with those that exist
+	if m.namespaceTimer != nil || b.asked.Load() != before {
+		t.Error("a namespace that is known is asked for")
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		event("add", name)
+	}
+	event("delete", "default")
+	m.until(t, "the namespaces", func() bool { return m.namespaceTimer == nil && !m.loadingNamespaces })
+	if got := b.asked.Load() - before; got != 1 {
+		t.Errorf("asked for the namespaces %d times for 4 changes, want 1", got)
+	}
+}
+
+// failingBridge has a number of failing pods that changes, or that the user may not see.
+type failingBridge struct {
+	fakeBridge
+	failing, asked atomic.Int32
+	forbidden      bool
+}
+
+func (b *failingBridge) GetClusterOverview() (ipc.ClusterOverview, error) {
+	b.asked.Add(1)
+	if b.forbidden {
+		return ipc.ClusterOverview{}, errors.New("forbidden")
+	}
+	return ipc.ClusterOverview{FailedPods: int(b.failing.Load())}, nil
+}
+
+func TestFailingPodsAreCountedWithTheList(t *testing.T) {
+	b := &failingBridge{}
+	b.failing.Store(1)
+	m := openMain(t, b)
+	m.until(t, "the first count", func() bool { return m.overview != nil && m.overview.FailedPods == 1 && !m.pods.loading })
+	b.failing.Store(2)
+	m.event(ipc.EventClusterRefresh, ipc.RefreshFromWatch)
+	m.until(t, "the new count", func() bool { return m.overview.FailedPods == 2 })
+}
+
+func TestACountThatIsRefusedIsNotAskedForWithEveryChange(t *testing.T) {
+	b := &failingBridge{forbidden: true}
+	m := openMain(t, b)
+	m.until(t, "the start", func() bool { return b.asked.Load() == 1 && m.health != nil && !m.pods.loading })
+	m.event(ipc.EventClusterRefresh, ipc.RefreshFromWatch)
+	m.until(t, "the pods", func() bool { return !m.pods.loading })
+	time.Sleep(20 * time.Millisecond) // for a request that should not be there
+	if got := b.asked.Load(); got != 1 {
+		t.Errorf("asked %d times, want 1", got)
+	}
+}
+
+// noContext starts without an active context.
+type noContext struct {
+	*fakeBridge
+	searched []string
+}
+
+func (b noContext) GetInitialState() (*ipc.InitialBootstrapState, error) {
+	return &ipc.InitialBootstrapState{ActiveNamespace: "default", SearchedPaths: b.searched}, nil
+}
+
+func TestWithoutAClusterTheListSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		searched        []string
+		title, mentions string
+	}{
+		{"no kubeconfig", []string{"/home/a/.kube/config", "/etc/kube"}, "No cluster found", "/home/a/.kube/config, /etc/kube"},
+		{"no current context", nil, "Not connected to a cluster", "Choose a context"},
+	} {
+		for _, resource := range []string{"pods", "deployments", "nodes", "services"} {
+			t.Run(tc.name+", "+resource, func(t *testing.T) {
+				a := fakeApp(t, noContext{&fakeBridge{}, tc.searched})
+				a.prefs.set(resourceKey, resource)
+				m := openApp(t, a)
+				m.until(t, "the message", func() bool {
+					return m.has(tc.title) && slices.ContainsFunc(m.ui.AccessibilityTree(), func(n fluidui.AccessibilityNode) bool { return strings.Contains(n.Name, tc.mentions) })
+				})
+				for _, g := range navigation {
+					for _, it := range g.items {
+						if n := m.count(it.resource); n != "" {
+							t.Errorf("the sidebar counts %s %s", n, it.label)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPodsAreCountedOnceTheyAreRead(t *testing.T) {
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return m.count("pods") == "5" && !m.pods.loading })
+	m.pods.reset()
+	if n := m.count("pods"); n != "" {
+		t.Errorf("counts %s before they are read", n)
+	}
+	m.pods.loaded(nil, errors.New("timed out"))
+	if n := m.count("pods"); n != "" {
+		t.Errorf("counts %s after a failed read", n)
+	}
+	m.pods.loaded(nil, nil)
+	if n := m.count("pods"); n != "0" {
+		t.Errorf("counts %q in an empty namespace", n)
+	}
+}
+
+// listNumbers are the names of what stands above the list and has a number.
+func (m *mainWindow) listNumbers() (found []string) {
+	for _, n := range m.ui.AccessibilityTree() {
+		for _, label := range []string{"Running", "Issues", "Services", "Ingresses"} {
+			if strings.HasPrefix(n.Name, label+" ") && strings.Trim(n.Name[len(label):], " 0123456789") == "" {
+				found = append(found, n.Name)
+			}
+		}
+	}
+	return found
+}
+
+func TestNoNumbersAboveAListThatWasNotRead(t *testing.T) {
+	for _, resource := range []string{"pods", "services"} {
+		a := fakeApp(t, noContext{&fakeBridge{}, nil})
+		a.prefs.set(resourceKey, resource)
+		m := openApp(t, a)
+		m.until(t, "the message", func() bool { return m.has("Not connected to a cluster") && len(m.dirty) == 0 })
+		if got := m.listNumbers(); len(got) > 0 || m.has("0") {
+			t.Errorf("%s: shows %q, and a 0 in the title: %v", resource, got, m.has("0"))
+		}
+	}
+
+	m := openMain(t, &fakeBridge{})
+	m.until(t, "the pods", func() bool { return len(m.pods.items) > 0 && !m.pods.loading })
+	m.pods.reset()
+	m.pods.loaded(nil, nil)
+	m.until(t, "the numbers of an empty namespace", func() bool { return slices.Equal(m.listNumbers(), []string{"Running 0", "Issues 0"}) })
+	m.pods.reset()
+	m.pods.loaded(nil, errors.New("timed out"))
+	m.until(t, "no numbers after a failed read", func() bool { return len(m.listNumbers()) == 0 })
 }

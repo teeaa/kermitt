@@ -32,8 +32,9 @@ const (
 	watchRefresh  = 30 * time.Second
 	hiddenRefresh = 5 * time.Second
 	// Longer than the backend's workloadCacheTTL, so that the read after a change is a live one
-	workloadRefresh = 3500 * time.Millisecond
-	focusRefresh    = 10 * time.Second
+	workloadRefresh  = 3500 * time.Millisecond
+	namespaceRefresh = 500 * time.Millisecond
+	focusRefresh     = 10 * time.Second
 )
 
 // resourceView is what the main area shows.
@@ -57,6 +58,7 @@ type mainWindow struct {
 	askedNamespaces    map[string]bool // those of pods that made it load the namespaces
 	switching          bool            // while a context switch runs, nothing may be changed in a cluster
 	started            bool
+	searched           []string // the kubeconfig files without any context, if the start found none
 	overview           *ipc.ClusterOverview
 	health             *ipc.ClusterHealthInfo
 	counts             ipc.ClusterConfigCounts
@@ -71,14 +73,15 @@ type mainWindow struct {
 	view     resourceView
 	drawer   *drawer
 
-	hidden        bool
-	missedRefresh bool // a full refresh came while the window was hidden
-	lastRefresh   time.Time
-	lastFocus     time.Time
-	restTimer     *time.Timer
-	hiddenTimer   *time.Timer
-	workloadTimer *time.Timer
-	podTimer      *time.Timer
+	hidden         bool
+	missedRefresh  bool // a full refresh came while the window was hidden
+	lastRefresh    time.Time
+	lastFocus      time.Time
+	restTimer      *time.Timer
+	hiddenTimer    *time.Timer
+	workloadTimer  *time.Timer
+	podTimer       *time.Timer
+	namespaceTimer *time.Timer
 }
 
 // MainContent is what the main window shows.
@@ -92,7 +95,7 @@ func (a *App) MainContent() application.Content {
 }
 
 func newMainWindow(w *win) *mainWindow {
-	m := &mainWindow{win: w, namespace: "all", loadingContexts: true, loadingNamespaces: true, askedNamespaces: map[string]bool{}, lastRefresh: time.Now()}
+	m := &mainWindow{win: w, namespace: "all", loadingContexts: true, loadingNamespaces: true, askedNamespaces: map[string]bool{}, counts: ipc.UnknownCounts(), lastRefresh: time.Now()}
 	m.resource = w.prefs.choice(resourceKey, "pods", "deployments", "statefulsets", "jobs", "cronjobs", "nodes", "services", "configmaps")
 	m.pods = newPodsView(m)
 	m.drawer = newDrawer(m)
@@ -100,7 +103,7 @@ func newMainWindow(w *win) *mainWindow {
 	w.events = append(w.events, m.event)
 	w.ui.OnKey = m.shortcut
 	w.post(m.warnAboutSettings) // once the window is there to show it
-	w.closers = append(w.closers, m.drawer.stop, m.stopTimers, w.prefs.watch(func(key string) {
+	w.closers = append(w.closers, m.drawer.stop, m.stopTimers, m.listenToShells(), m.listenToHidden(), w.prefs.watch(func(key string) {
 		w.post(func() {
 			switch key {
 			case pinsKey, sidebarKey:
@@ -167,7 +170,7 @@ func (m *mainWindow) start() {
 			m.redraw("topbar", "sidebar")
 			return
 		}
-		m.started = true
+		m.started, m.searched = true, state.SearchedPaths
 		m.context, m.namespace = state.ActiveContext, cmp.Or(state.ActiveNamespace, "default")
 		m.pods.setPods(state.Pods)
 		m.loadNamespaces()
@@ -182,6 +185,7 @@ func (m *mainWindow) scopeChanged() {
 	m.redraw("topbar", "sidebar")
 	if m.context == "" {
 		m.pods.loaded(nil, nil)
+		m.redraw("list-body") // of any view, to say that there is no cluster
 		return
 	}
 	m.loadPods(false)
@@ -227,10 +231,7 @@ func (m *mainWindow) loadNamespaces() {
 	})
 }
 
-func (m *mainWindow) loadHealth() {
-	if m.context == "" {
-		return
-	}
+func (m *mainWindow) loadOverview() {
 	scope := m.context
 	async(m.win, m.Bridge.GetClusterOverview, func(o ipc.ClusterOverview, err error) {
 		if scope == m.context && err == nil {
@@ -238,6 +239,14 @@ func (m *mainWindow) loadHealth() {
 			m.redraw("topbar")
 		}
 	})
+}
+
+func (m *mainWindow) loadHealth() {
+	if m.context == "" {
+		return
+	}
+	scope := m.context
+	m.loadOverview()
 	async(m.win, m.Bridge.GetClusterHealthInfo, func(h ipc.ClusterHealthInfo, err error) {
 		if scope == m.context && err == nil {
 			m.health = &h
@@ -279,6 +288,9 @@ func (m *mainWindow) loadPods(fromWatch bool) {
 			return
 		}
 		m.checkAlerts(context+"/"+ns, pods)
+		if m.overview != nil { // or else it is still loading, or the user may not list all pods
+			m.loadOverview() // so that the number of failing pods follows the list
+		}
 		if m.loadingNamespaces {
 			return
 		}
@@ -334,14 +346,16 @@ func (m *mainWindow) event(name string, data any) {
 		m.clusterChanged(data == ipc.RefreshFromWatch)
 	case ipc.EventResourceChanged:
 		if e, ok := data.(ipc.ResourceChangeEvent); ok && e.ResourceType == "namespace" && !m.hidden {
-			m.loadNamespaces()
+			// The watch starts by adding every namespace there is
+			known := slices.ContainsFunc(m.namespaces, func(n ipc.Namespace) bool { return n.Name == e.Name })
+			if e.Action != "add" || !known || m.loadingNamespaces {
+				m.after(&m.namespaceTimer, namespaceRefresh, m.loadNamespaces)
+			}
 		}
 	case ipc.EventPortForwardsChanged:
 		if c, ok := data.(ipc.PortForwardsChanged); ok {
 			m.forwardsChanged(c)
 		}
-	case EventHidden:
-		m.setHidden(data == true)
 	case EventFocused:
 		if time.Since(m.lastFocus) >= focusRefresh {
 			m.lastFocus = time.Now()
@@ -388,7 +402,7 @@ func stop(timer **time.Timer) {
 }
 
 func (m *mainWindow) stopTimers() {
-	for _, timer := range []**time.Timer{&m.restTimer, &m.hiddenTimer, &m.workloadTimer, &m.podTimer} {
+	for _, timer := range []**time.Timer{&m.restTimer, &m.hiddenTimer, &m.workloadTimer, &m.podTimer, &m.namespaceTimer} {
 		stop(timer)
 	}
 }
@@ -422,6 +436,17 @@ func (m *mainWindow) refreshRest() {
 	m.loadNamespaces()
 	m.loadContexts()
 	m.loadHealth()
+}
+
+// listenToHidden keeps the window working while it is hidden, which post has to know before anything is posted.
+func (m *mainWindow) listenToHidden() (stop func()) {
+	return m.listen(func(name string, data any) {
+		if name == EventHidden {
+			hidden := data == true
+			m.noFrames.Store(hidden)
+			m.post(func() { m.setHidden(hidden) })
+		}
+	})
 }
 
 func (m *mainWindow) setHidden(hidden bool) {
@@ -489,7 +514,7 @@ func (m *mainWindow) switchContext(name string, done func(error)) {
 		m.monitor = alertMonitor{}
 		m.overview, m.health, m.namespaces = nil, nil, nil
 		m.askedNamespaces = map[string]bool{}
-		m.counts, m.errors, m.expandedError = ipc.ClusterConfigCounts{}, nil, ""
+		m.counts, m.errors, m.expandedError = ipc.UnknownCounts(), nil, ""
 		m.redraw("problems")
 		m.context, m.namespace = name, ns
 		m.setView(m.resource)

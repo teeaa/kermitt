@@ -533,8 +533,7 @@ type pair struct {
 func newPair[A, B any](m *mainWindow, a *listView[A], b *listView[B], titleA, titleB string) resourceView {
 	p := &pair{m: m, both: [2]resourceView{a, b}}
 	tabs := func() fluidui.Element {
-		nA, nB := len(a.items), len(b.items)
-		return m.segmented("Resource type", []choice{{value: "0", label: titleA, count: &nA}, {value: "1", label: titleB, count: &nB}}, strconv.Itoa(p.active), func(to string) {
+		return m.segmented("Resource type", []choice{{value: "0", label: titleA, count: a.ifKnown(len(a.items))}, {value: "1", label: titleB, count: b.ifKnown(len(b.items))}}, strconv.Itoa(p.active), func(to string) {
 			if to == strconv.Itoa(p.active) {
 				return
 			}

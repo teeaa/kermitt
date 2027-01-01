@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/fluidui"
 )
 
 func TestLogStreamTitles(t *testing.T) {
@@ -56,5 +60,56 @@ func TestATabBehindAnotherCatchesUpWhenShown(t *testing.T) {
 	behind.enqueue(running, last)
 	if n := len(behind.queue); n != maxLogLines || behind.queue[n-1] != last {
 		t.Errorf("%d lines wait, want the last %d", n, maxLogLines)
+	}
+}
+
+// The pods of a combined log send their older lines one after the other.
+func TestCombinedLogsAreInTimeOrder(t *testing.T) {
+	p := newLogPane(newWin(fakeApp(t, &fakeBridge{})), "Combined", "default", "", "")
+	p.setRules(logRules{filters: []filterRule{{ID: "f", Type: "exclude", Pattern: "drop", Active: true}}})
+	p.text.Layout(fluidui.ElementSize{Width: 400, Height: 200})
+	start := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	line := func(pod, text string, second int) *logLine {
+		return newLogLine(logLine{namespace: "default", pod: pod, text: text, timestamp: start.Add(time.Duration(second) * time.Second).Format(time.RFC3339Nano)})
+	}
+	check := func(lines []*logLine, want ...string) {
+		t.Helper()
+		var got, rows []string
+		for _, l := range lines {
+			got = append(got, l.text)
+		}
+		for _, r := range p.text.rows {
+			rows = append(rows, r.logLine.text)
+		}
+		if !slices.Equal(got, want) || !slices.Equal(rows, want) {
+			t.Fatalf("lines %q and rows %q, want %q", got, rows, want)
+		}
+	}
+
+	p.append([]*logLine{line("a", "a10", 10), line("a", "a20", 20), line("a", "a30", 30)})
+	p.text.showRow(1)
+	p.append([]*logLine{line("b", "b5", 5), line("b", "drop", 15), line("b", "b20", 20), line("b", "b40", 40)})
+	check(p.visible, "b5", "a10", "a20", "b20", "a30", "b40")
+	if len(p.lines) != 7 || p.lines[2].text != "drop" {
+		t.Errorf("%d lines, the third is %q", len(p.lines), p.lines[2].text)
+	}
+	if row := nearestRow(p.visible, start.Add(25*time.Second)); p.visible[row].text != "a30" {
+		t.Errorf("jumps to %q", p.visible[row].text)
+	}
+
+	// A restart is known before the first lines of the new run arrive, when other pods may have said more
+	restarted := bannerLine(LogStream{"default", "a", ""}, "restarted")
+	p.append([]*logLine{restarted})
+	p.append([]*logLine{line("a", "a35", 35), line("b", "b50", 50)})
+	check(p.visible, "b5", "a10", "a20", "b20", "a30", restarted.text, "a35", "b40", "b50")
+
+	// A full log drops the oldest lines, and not those that came first
+	old := make([]*logLine, maxLogLines)
+	for i := range old {
+		old[i] = line("c", "c", -1)
+	}
+	p.append(old)
+	if len(p.lines) != maxLogLines || p.lines[0].text != "c" || p.visible[len(p.visible)-1].text != "b50" {
+		t.Errorf("%d lines, from %q to %q", len(p.lines), p.lines[0].text, p.visible[len(p.visible)-1].text)
 	}
 }

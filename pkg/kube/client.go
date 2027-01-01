@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -533,6 +534,12 @@ func (cm *ClientManager) GetRawConfig() (clientcmdapi.Config, error) {
 		cm.rawConfig = *rawConfig
 	}
 	return *cm.rawConfig.DeepCopy(), nil
+}
+
+// KubeconfigPaths returns the files that the contexts are read from, whether they exist or not.
+func (cm *ClientManager) KubeconfigPaths() []string {
+	// An empty one, as from KUBECONFIG=$KUBECONFIG:path, is not read
+	return slices.DeleteFunc(cm.loadingRules.GetLoadingPrecedence(), func(path string) bool { return path == "" })
 }
 
 // GetMetricsClientset returns the cached metrics.k8s.io Clientset if available.

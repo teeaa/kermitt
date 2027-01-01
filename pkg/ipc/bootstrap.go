@@ -449,6 +449,9 @@ func (b *Bootstrapper) GetInitialState(ctx context.Context) (*InitialBootstrapSt
 		ActiveNamespace: currentNamespace,
 		Pods:            pods,
 	}
+	if len(rawConfig.Contexts) == 0 {
+		state.SearchedPaths = b.cm.KubeconfigPaths()
+	}
 	slog.Info("GetInitialState returned",
 		"duration", time.Since(start).String(),
 		"context", currentContext,
@@ -790,6 +793,10 @@ func MapPodToSummary(pod *corev1.Pod) PodSummary {
 	createdAt := pod.CreationTimestamp.Time
 	age := FormatAge(createdAt)
 	cpuReq, cpuLim, memReq, memLim := kube.CalculateContainerResources(pod.Spec.Containers)
+	controllerUID := ""
+	if owner := metav1.GetControllerOf(pod); owner != nil {
+		controllerUID = string(owner.UID)
+	}
 
 	return PodSummary{
 		Name:            pod.Name,
@@ -804,6 +811,7 @@ func MapPodToSummary(pod *corev1.Pod) PodSummary {
 		NodeName:        pod.Spec.NodeName,
 		Containers:      containers,
 		InitContainers:  initContainers,
+		ControllerUID:   controllerUID,
 		CPURequest:      cpuReq,
 		CPULimit:        cpuLim,
 		MemoryRequest:   memReq,

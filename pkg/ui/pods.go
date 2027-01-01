@@ -179,14 +179,14 @@ func (v *podsView) loaded(pods []ipc.PodSummary, err error) {
 		v.listView.loaded(pods, err)
 		return
 	}
-	v.loading, v.failed, v.all = false, true, nil // start reports this error
+	v.loading, v.failed, v.known, v.all = false, true, false, nil // start reports this error
 	v.update()
 }
 
 func (v *podsView) reset() {
 	v.seq++ // drops what is still loading
 	clear(v.selected)
-	v.all = nil
+	v.all, v.known = nil, false
 	v.update()
 }
 

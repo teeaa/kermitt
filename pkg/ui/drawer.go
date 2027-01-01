@@ -255,10 +255,18 @@ func (d *drawer) tabBar() fluidui.Element {
 			parts = append(parts, iconButton("Pin to sidebar", lucide.Pin, 28, func() { m.prefs.togglePin(m.context, t.pane.namespace, t.pane.target) }))
 		}
 	}
+	resize := func(share float64) func() {
+		return func() {
+			d.setHeight(m.ui.Viewport.H*share, true)
+			if d.active != nil && d.active.shell != nil {
+				d.active.shell.focus()
+			}
+		}
+	}
 	if d.large() {
-		parts = append(parts, iconButton("Make smaller", lucide.Minimize2, 28, func() { d.setHeight(m.ui.Viewport.H*drawerUsual, true) }))
+		parts = append(parts, iconButton("Make smaller", lucide.Minimize2, 28, resize(drawerUsual)))
 	} else {
-		parts = append(parts, iconButton("Make larger", lucide.Maximize2, 28, func() { d.setHeight(m.ui.Viewport.H*drawerLarge, true) }))
+		parts = append(parts, iconButton("Make larger", lucide.Maximize2, 28, resize(drawerLarge)))
 	}
 	parts = append(parts, iconButton("Close all tabs", lucide.X, 28, d.close))
 	return stack(row(parts...).Gap(4).Padding(3, 8), line(m.pal.line, false))
@@ -339,7 +347,7 @@ func (d *drawer) show(t *drawerTab) {
 	}
 	d.arrange()
 	if t != nil && t.shell != nil {
-		d.m.post(func() { _ = d.m.ui.Focus(terminalID + "-" + t.shell.id) })
+		t.shell.focus()
 	}
 }
 
@@ -348,6 +356,7 @@ func (d *drawer) closeTab(t *drawerTab) {
 		t.pane.stop()
 	} else {
 		t.shell.stop()
+		t.shell.write("\x1bc") // a reset, which frees its text, as the toolkit keeps the terminal for a while
 		_ = d.m.ui.RemoveTree(t.shell.id)
 	}
 	d.tabs = slices.DeleteFunc(d.tabs, func(o *drawerTab) bool { return o == t })

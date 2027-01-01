@@ -284,7 +284,7 @@ func (b *KubeBridge) GetClusterConfigCounts(namespace string) (ClusterConfigCoun
 	slog.Info("GetClusterConfigCounts called", "namespace", ns)
 
 	ctx := b.getContext()
-	counts := ClusterConfigCounts{CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown, CountUnknown}
+	counts := UnknownCounts()
 	clientset, err := b.clientsetForInspect()
 	if err != nil {
 		slog.Error("GetClusterConfigCounts failed: unable to acquire clientset", "namespace", ns, "error", err)

@@ -11,40 +11,51 @@ It covers what `task check` can't: the real window, a real cluster, and the two 
 
 ## Issues
 
-None of these are fixed yet. The most important come first.
+`IS-01` to `IS-10` and `IS-13` are fixed but not tested in the app yet. The others are open. The most important come first.
 
 Each issue keeps its ID for good: don't renumber them or use an ID again. The next free one is `IS-18`. When one is fixed, leave it here and add a line "Fixed:" with what changed.
 
 ### Should be fixed
 
 - **IS-01: Combined logs are not in time order.** When several pods are loaded, each pod's older lines are added in the order they arrive. With 2 pods and "Last 5m", 674 lines had 6 places where time jumped back, by up to 236 seconds. "Jump to" a time can therefore land in the wrong place: after a jump to `-1m`, 214 lines below the target were older than it. New lines looked correctly ordered as they came in. The agent tool `read_logs` does sort its lines.\
-  Where: `append` in `pkg/ui/logpane.go` adds without merging, and `nearestRow` in `pkg/ui/logexport.go` expects sorted lines.
+  Where: `append` in `pkg/ui/logpane.go` adds without merging, and `nearestRow` in `pkg/ui/logexport.go` expects sorted lines.\
+  Fixed, not tested: The log pane sorts its lines by time when older ones arrive late.
 - **IS-02: The YAML of a secret shows its values at once.** The Data tab hides them until asked, and the README says "Secret values stay hidden until you ask for them". The YAML tab shows them in base64. For a secret made with `kubectl apply` and `stringData`, it also shows them in plain text, in the `last-applied-configuration` annotation.\
-  Where: `openConfigData` and `openYAML` in `pkg/ui/details.go`.
+  Where: `openConfigData` and `openYAML` in `pkg/ui/details.go`.\
+  Fixed, not tested: The YAML tab hides the data and the annotations of a secret until you press "Show all values".
 - **IS-03: Without a kubeconfig, the app says "No pods in default. Choose another namespace at the top to look elsewhere."** Nothing says that no cluster was found or where Kermitt looked. A new user sees this first.\
-  Where: `message` in `pkg/ui/listview.go` has no case for a missing context.
+  Where: `message` in `pkg/ui/listview.go` has no case for a missing context.\
+  Fixed, not tested: The list says that no cluster was found and which files Kermitt looked in.
 - **IS-04: The sidebar shows "0" where the number is not known.** After a cluster switch, Nodes, Deployments and the rest show 0 for 1.3 to 2.9 seconds, then the right number. It also shows zeros beside "Not connected" while a cluster hangs, and without a kubeconfig.\
-  Where: `switchContext` in `pkg/ui/mainwin.go` resets the counts to zero instead of `ipc.CountUnknown`.
+  Where: `switchContext` in `pkg/ui/mainwin.go` resets the counts to zero instead of `ipc.CountUnknown`.\
+  Fixed, not tested: The sidebar shows no number until it is known, for pods too.
 
 ### Smaller
 
 - **IS-05: A shell that ends with an exit code other than 0 is shown as failed.** After `exit 3` it says "The shell failed: command terminated with exit code 3", in red. Leaving a shell after a failed command does the same. "Exit code 3" would be enough.\
-  Where: `pkg/kube/exec.go` passes the exit code on as an error too.
+  Where: `pkg/kube/exec.go` passes the exit code on as an error too.\
+  Fixed, not tested: It only says "Exit code 3", without an error.
 - **IS-06: "Open a new shell" does not focus the terminal, and the keys go to the pod list instead.** Typing a command with an `l` in it, or pressing Enter, opens the log of the chosen pod. Click in the terminal first. "Make larger" takes the focus away in the same way. A shell in a new tab does get the focus.\
-  Where: `start` in `pkg/ui/shell.go` does not set the focus, and `keyDown` in `pkg/ui/table.go` takes keys from wherever the focus is.
+  Where: `start` in `pkg/ui/shell.go` does not set the focus, and `keyDown` in `pkg/ui/table.go` takes keys from wherever the focus is.\
+  Fixed, not tested: A new shell gets the focus when it starts, and "Make larger" and "Make smaller" give it back to the terminal.
 - **IS-07: "Save as preset…" does not focus the name field.** What you type goes nowhere until you click in it.\
-  Where: `footer` in `pkg/ui/logfilter.go`.
+  Where: `footer` in `pkg/ui/logfilter.go`.\
+  Fixed, not tested: The name field gets the focus.
 - **IS-08: The alert "A pod is replaced" comes for every new pod.** Its description is "It is deleted and its controller starts a new one", but scaling a deployment from 2 to 27 gave "25 pod alerts". New jobs cause it too.\
-  Where: `update` in `pkg/ui/alerts.go`.
+  Where: `update` in `pkg/ui/alerts.go`.\
+  Fixed, not tested: The alert comes only when a new pod takes the place of a deleted one of the same controller.
 - **IS-09: The namespaces are requested once per namespace at startup.** A cluster with 13 namespaces got 14 or 15 `GetNamespaces` calls within a second. This grows with the cluster.\
-  Where: `event` in `pkg/ui/mainwin.go` calls `loadNamespaces` for every namespace event.
-- **IS-10: The number of failing pods in the top bar can differ from the list.** It said "1 failing pod" above a list with 2. It is read again at most every 30 seconds.
+  Where: `event` in `pkg/ui/mainwin.go` calls `loadNamespaces` for every namespace event.\
+  Fixed, not tested: Namespaces that are already in the list no longer cause a request, and other changes within half a second share one.
+- **IS-10: The number of failing pods in the top bar can differ from the list.** It said "1 failing pod" above a list with 2. It is read again at most every 30 seconds.\
+  Fixed, not tested: The number is read again every time the pod list is.
 - **IS-11: The quick tools are out of view at the default window size.** At 1350 pixels wide, the pod table ends at Memory. IP, Node and the quick tools need a sideways scroll.
 - **IS-12: The View menu has both "Toggle Full Screen" and "Enter Full Screen".** macOS adds the second one.
 
 ### Seen once, cause unknown
 
-- **IS-13: High memory and CPU use.** After 35 minutes of heavy testing, the app had a footprint of 1.8 GB, 1.4 GB of it unlabelled memory, which is where Go keeps its heap. It also used a full CPU core for about 18 seconds with no logs open. After a restart it used about 460 MB. Opening a busy log, closing it, taking screenshots and switching clusters did not bring the problem back. To look for it, leave a log window open for an hour (test P4).
+- **IS-13: High memory and CPU use.** After 35 minutes of heavy testing, the app had a footprint of 1.8 GB, 1.4 GB of it unlabelled memory, which is where Go keeps its heap. It also used a full CPU core for about 18 seconds with no logs open. After a restart it used about 460 MB. Opening a busy log, closing it, taking screenshots and switching clusters did not bring the problem back. To look for it, leave a log window open for an hour (test P4).\
+  Fixed, not tested: Closed shells free their memory, shell output waits when the terminal can't keep up, and refreshes no longer pile up while the window is hidden. It is not proven that these caused the 1.8 GB. To test it, also open and close several shells with a lot of output, and run `yes` in one.
 
 ### Maybe intended
 

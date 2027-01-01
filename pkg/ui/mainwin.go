@@ -32,8 +32,9 @@ const (
 	watchRefresh  = 30 * time.Second
 	hiddenRefresh = 5 * time.Second
 	// Longer than the backend's workloadCacheTTL, so that the read after a change is a live one
-	workloadRefresh = 3500 * time.Millisecond
-	focusRefresh    = 10 * time.Second
+	workloadRefresh  = 3500 * time.Millisecond
+	namespaceRefresh = 500 * time.Millisecond
+	focusRefresh     = 10 * time.Second
 )
 
 // resourceView is what the main area shows.
@@ -72,14 +73,15 @@ type mainWindow struct {
 	view     resourceView
 	drawer   *drawer
 
-	hidden        bool
-	missedRefresh bool // a full refresh came while the window was hidden
-	lastRefresh   time.Time
-	lastFocus     time.Time
-	restTimer     *time.Timer
-	hiddenTimer   *time.Timer
-	workloadTimer *time.Timer
-	podTimer      *time.Timer
+	hidden         bool
+	missedRefresh  bool // a full refresh came while the window was hidden
+	lastRefresh    time.Time
+	lastFocus      time.Time
+	restTimer      *time.Timer
+	hiddenTimer    *time.Timer
+	workloadTimer  *time.Timer
+	podTimer       *time.Timer
+	namespaceTimer *time.Timer
 }
 
 // MainContent is what the main window shows.
@@ -229,10 +231,7 @@ func (m *mainWindow) loadNamespaces() {
 	})
 }
 
-func (m *mainWindow) loadHealth() {
-	if m.context == "" {
-		return
-	}
+func (m *mainWindow) loadOverview() {
 	scope := m.context
 	async(m.win, m.Bridge.GetClusterOverview, func(o ipc.ClusterOverview, err error) {
 		if scope == m.context && err == nil {
@@ -240,6 +239,14 @@ func (m *mainWindow) loadHealth() {
 			m.redraw("topbar")
 		}
 	})
+}
+
+func (m *mainWindow) loadHealth() {
+	if m.context == "" {
+		return
+	}
+	scope := m.context
+	m.loadOverview()
 	async(m.win, m.Bridge.GetClusterHealthInfo, func(h ipc.ClusterHealthInfo, err error) {
 		if scope == m.context && err == nil {
 			m.health = &h
@@ -281,6 +288,9 @@ func (m *mainWindow) loadPods(fromWatch bool) {
 			return
 		}
 		m.checkAlerts(context+"/"+ns, pods)
+		if m.overview != nil { // or else it is still loading, or the user may not list all pods
+			m.loadOverview() // so that the number of failing pods follows the list
+		}
 		if m.loadingNamespaces {
 			return
 		}
@@ -336,7 +346,11 @@ func (m *mainWindow) event(name string, data any) {
 		m.clusterChanged(data == ipc.RefreshFromWatch)
 	case ipc.EventResourceChanged:
 		if e, ok := data.(ipc.ResourceChangeEvent); ok && e.ResourceType == "namespace" && !m.hidden {
-			m.loadNamespaces()
+			// The watch starts by adding every namespace there is
+			known := slices.ContainsFunc(m.namespaces, func(n ipc.Namespace) bool { return n.Name == e.Name })
+			if e.Action != "add" || !known || m.loadingNamespaces {
+				m.after(&m.namespaceTimer, namespaceRefresh, m.loadNamespaces)
+			}
 		}
 	case ipc.EventPortForwardsChanged:
 		if c, ok := data.(ipc.PortForwardsChanged); ok {
@@ -390,7 +404,7 @@ func stop(timer **time.Timer) {
 }
 
 func (m *mainWindow) stopTimers() {
-	for _, timer := range []**time.Timer{&m.restTimer, &m.hiddenTimer, &m.workloadTimer, &m.podTimer} {
+	for _, timer := range []**time.Timer{&m.restTimer, &m.hiddenTimer, &m.workloadTimer, &m.podTimer, &m.namespaceTimer} {
 		stop(timer)
 	}
 }

@@ -1037,7 +1037,7 @@ func (b *KubeBridge) ClearApplicationLogs() error {
 }
 
 // GetClusterOverview counts the pods of the whole cluster by state. It counts the informer's copy when there
-// is one: listing every pod again is slow on a big cluster, and this runs up to every 30 seconds.
+// is one: listing every pod again is slow on a big cluster, and this runs with every read of the pods.
 func (b *KubeBridge) GetClusterOverview() (ClusterOverview, error) {
 	b.mu.RLock()
 	current := b.activeContext

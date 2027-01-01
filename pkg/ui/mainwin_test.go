@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/kermitt/pkg/settings"
@@ -326,6 +327,68 @@ func TestUnknownNamespacesAreAskedForOnce(t *testing.T) {
 	m.until(t, "the other context", func() bool { return m.context == "acme-staging" })
 	if m.askedNamespaces["old"] {
 		t.Error("a namespace asked for in the previous context is not asked for in this one")
+	}
+}
+
+func TestNamespaceEventsLoadTheNamespacesOnce(t *testing.T) {
+	b := &oneNamespaceBridge{}
+	m := openMain(t, b)
+	m.until(t, "the start", func() bool { return !m.pods.loading && !m.loadingNamespaces })
+	m.loadPods(true)
+	m.until(t, "the namespaces of the pods", func() bool { return len(m.askedNamespaces) > 0 && !m.pods.loading && !m.loadingNamespaces })
+	before := b.asked.Load()
+	event := func(action, name string) {
+		m.event(ipc.EventResourceChanged, ipc.ResourceChangeEvent{ResourceType: "namespace", Action: action, Name: name, Context: "acme-prod"})
+	}
+
+	event("add", "default") // the watch starts with those that exist
+	if m.namespaceTimer != nil || b.asked.Load() != before {
+		t.Error("a namespace that is known is asked for")
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		event("add", name)
+	}
+	event("delete", "default")
+	m.until(t, "the namespaces", func() bool { return m.namespaceTimer == nil && !m.loadingNamespaces })
+	if got := b.asked.Load() - before; got != 1 {
+		t.Errorf("asked for the namespaces %d times for 4 changes, want 1", got)
+	}
+}
+
+// failingBridge has a number of failing pods that changes, or that the user may not see.
+type failingBridge struct {
+	fakeBridge
+	failing, asked atomic.Int32
+	forbidden      bool
+}
+
+func (b *failingBridge) GetClusterOverview() (ipc.ClusterOverview, error) {
+	b.asked.Add(1)
+	if b.forbidden {
+		return ipc.ClusterOverview{}, errors.New("forbidden")
+	}
+	return ipc.ClusterOverview{FailedPods: int(b.failing.Load())}, nil
+}
+
+func TestFailingPodsAreCountedWithTheList(t *testing.T) {
+	b := &failingBridge{}
+	b.failing.Store(1)
+	m := openMain(t, b)
+	m.until(t, "the first count", func() bool { return m.overview != nil && m.overview.FailedPods == 1 && !m.pods.loading })
+	b.failing.Store(2)
+	m.event(ipc.EventClusterRefresh, ipc.RefreshFromWatch)
+	m.until(t, "the new count", func() bool { return m.overview.FailedPods == 2 })
+}
+
+func TestACountThatIsRefusedIsNotAskedForWithEveryChange(t *testing.T) {
+	b := &failingBridge{forbidden: true}
+	m := openMain(t, b)
+	m.until(t, "the start", func() bool { return b.asked.Load() == 1 && m.health != nil && !m.pods.loading })
+	m.event(ipc.EventClusterRefresh, ipc.RefreshFromWatch)
+	m.until(t, "the pods", func() bool { return !m.pods.loading })
+	time.Sleep(20 * time.Millisecond) // for a request that should not be there
+	if got := b.asked.Load(); got != 1 {
+		t.Errorf("asked %d times, want 1", got)
 	}
 }
 

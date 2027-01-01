@@ -12,6 +12,7 @@ import (
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
+	"sigs.k8s.io/yaml"
 )
 
 // document is text that can be selected and copied, but not edited. Without a height it fills its parent.
@@ -135,10 +136,45 @@ func (d *inspector) yamlTab(kind, namespace, name string) *inspectorTab {
 	context := d.m.context
 	return &inspectorTab{choice: choice{value: "yaml", label: "YAML"}, what: "YAML", load: func() (tabContent, error) {
 		content, err := d.m.Bridge.GetResourceYAML(context, kind, namespace, name)
+		if err != nil || kind != "secret" {
+			return tabContent{yaml: content, draw: func() fluidui.Element {
+				return stack(d.m.document("inspector-yaml", content, 0)).Fill()
+			}}, err
+		}
+		hidden, err := hideSecretValues(content)
+		shown := false
 		return tabContent{yaml: content, draw: func() fluidui.Element {
-			return stack(d.m.document("inspector-yaml", content, 0)).Fill()
+			visible := hidden
+			if shown {
+				visible = content
+			}
+			return stack(
+				row(spacer(), showAllButton(shown, func() {
+					shown = !shown
+					d.m.redraw("inspector-body")
+				}).ID("yaml-reveal")),
+				d.m.document("inspector-yaml", visible, 0),
+			).Gap(16).Fill()
 		}}, err
 	}}
+}
+
+// hideSecretValues hides the data in the manifest of a secret, and its annotations, as kubectl apply and
+// other tools keep copies of the manifest there.
+func hideSecretValues(manifest string) (string, error) {
+	var secret map[string]any
+	if err := yaml.Unmarshal([]byte(manifest), &secret); err != nil {
+		return "", err
+	}
+	metadata, _ := secret["metadata"].(map[string]any)
+	for _, values := range []any{secret["data"], metadata["annotations"]} {
+		values, _ := values.(map[string]any)
+		for key := range values {
+			values[key] = "Hidden"
+		}
+	}
+	hidden, err := yaml.Marshal(secret)
+	return string(hidden), err
 }
 
 func (d *inspector) eventsTab(kind, namespace, name string) *inspectorTab {
@@ -365,14 +401,18 @@ func (v *configValues) revealAll() fluidui.Element {
 	if !v.secret {
 		return row()
 	}
-	label, glyph := "Show all values", lucide.Eye
-	if v.shownAll {
-		label, glyph = "Hide all values", lucide.EyeOff
-	}
-	return row(button(label, fluidui.Outline, glyph, func() {
+	return row(showAllButton(v.shownAll, func() {
 		v.shownAll = !v.shownAll
 		v.m.redraw("config-reveal", "config-values")
 	}))
+}
+
+// showAllButton shows or hides the values of a secret.
+func showAllButton(shown bool, toggle func()) fluidui.Element {
+	if shown {
+		return button("Hide all values", fluidui.Outline, lucide.EyeOff, toggle)
+	}
+	return button("Show all values", fluidui.Outline, lucide.Eye, toggle)
 }
 
 func (v *configValues) list() fluidui.Element {

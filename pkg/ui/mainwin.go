@@ -103,7 +103,7 @@ func newMainWindow(w *win) *mainWindow {
 	w.events = append(w.events, m.event)
 	w.ui.OnKey = m.shortcut
 	w.post(m.warnAboutSettings) // once the window is there to show it
-	w.closers = append(w.closers, m.drawer.stop, m.stopTimers, w.prefs.watch(func(key string) {
+	w.closers = append(w.closers, m.drawer.stop, m.stopTimers, m.listenToShells(), m.listenToHidden(), w.prefs.watch(func(key string) {
 		w.post(func() {
 			switch key {
 			case pinsKey, sidebarKey:
@@ -356,8 +356,6 @@ func (m *mainWindow) event(name string, data any) {
 		if c, ok := data.(ipc.PortForwardsChanged); ok {
 			m.forwardsChanged(c)
 		}
-	case EventHidden:
-		m.setHidden(data == true)
 	case EventFocused:
 		if time.Since(m.lastFocus) >= focusRefresh {
 			m.lastFocus = time.Now()
@@ -438,6 +436,17 @@ func (m *mainWindow) refreshRest() {
 	m.loadNamespaces()
 	m.loadContexts()
 	m.loadHealth()
+}
+
+// listenToHidden keeps the window working while it is hidden, which post has to know before anything is posted.
+func (m *mainWindow) listenToHidden() (stop func()) {
+	return m.listen(func(name string, data any) {
+		if name == EventHidden {
+			hidden := data == true
+			m.noFrames.Store(hidden)
+			m.post(func() { m.setHidden(hidden) })
+		}
+	})
 }
 
 func (m *mainWindow) setHidden(hidden bool) {

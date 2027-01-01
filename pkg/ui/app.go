@@ -18,6 +18,7 @@ type Host struct {
 	OpenLogWindow func(LogTarget) error
 	Notify        func(title, message string, sound bool) error
 	FocusMain     func()
+	OnMain        func(func())             // runs a function on the main thread, which is the UI thread of every window
 	Agents        func(token string) error // lets AI agents with this token connect, or none if it is empty
 }
 

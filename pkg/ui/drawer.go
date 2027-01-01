@@ -356,6 +356,7 @@ func (d *drawer) closeTab(t *drawerTab) {
 		t.pane.stop()
 	} else {
 		t.shell.stop()
+		t.shell.write("\x1bc") // a reset, which frees its text, as the toolkit keeps the terminal for a while
 		_ = d.m.ui.RemoveTree(t.shell.id)
 	}
 	d.tabs = slices.DeleteFunc(d.tabs, func(o *drawerTab) bool { return o == t })

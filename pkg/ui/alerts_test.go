@@ -2,6 +2,7 @@ package ui
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -110,5 +111,56 @@ func TestAlertsStartOverInAnotherNamespace(t *testing.T) {
 	}
 	if title, _ := m.update("ctx/b", []ipc.PodSummary{testPod("web", "Running", 1)}, defaultAlerts); title != "Pod restarted" {
 		t.Errorf("got %q", title)
+	}
+}
+
+// failingLater has a pod that fails at some point.
+type failingLater struct {
+	*fakeBridge
+	fails atomic.Bool
+}
+
+func (b *failingLater) GetPods(string, bool) ([]ipc.PodSummary, error) {
+	pods := fakePods()
+	if b.fails.Load() {
+		pods[0].Status = "CrashLoopBackOff"
+	}
+	return pods, nil
+}
+
+// The toolkit runs nothing for a hidden or minimised window, so after the start this only does what OnMain gets.
+func TestAlertsArriveWhileTheWindowIsHidden(t *testing.T) {
+	b := &failingLater{fakeBridge: &fakeBridge{}}
+	a := fakeApp(t, b)
+	main, alerts := make(chan func()), make(chan string, 1)
+	a.OnMain = func(fn func()) {
+		select {
+		case main <- fn:
+		case <-t.Context().Done():
+		}
+	}
+	a.Notify = func(title, _ string, _ bool) error { alerts <- title; return nil }
+	m := openApp(t, a)
+	m.until(t, "the pods to compare the next ones with", func() bool { return m.monitor.previous != nil && !m.pods.loading })
+
+	m.post(func() {}) // one that came just before, when there was still a frame to expect
+	a.Emit(EventHidden, true)
+	b.fails.Store(true)
+	a.Emit(ipc.EventClusterRefresh, ipc.RefreshFromWatch)
+	for timeout := time.After(5 * time.Second); ; {
+		select {
+		case fn := <-main:
+			fn()
+			if m.hiddenTimer != nil {
+				m.hiddenTimer.Reset(0) // instead of hiddenRefresh
+			}
+		case title := <-alerts:
+			if title != "Pod failed" {
+				t.Errorf("alert %q", title)
+			}
+			return
+		case <-timeout:
+			t.Fatal("no alert")
+		}
 	}
 }

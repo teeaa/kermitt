@@ -117,7 +117,7 @@ func main() {
 	var agents *agent.Server
 	gui := ui.New(ui.Host{
 		Bridge: kubeBridge, Settings: settingsStore, Version: version, Icon: icon,
-		OpenLogWindow: appService.OpenLogWindow, Notify: appService.SendNotification, FocusMain: appService.FocusMainWindow,
+		OpenLogWindow: appService.OpenLogWindow, Notify: appService.SendNotification, FocusMain: appService.FocusMainWindow, OnMain: application.InvokeAsync,
 		Agents: func(token string) error { return agents.Set(token) },
 	})
 	agents = agent.New(kubeBridge, gui, version)

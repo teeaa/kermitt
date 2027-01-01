@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/teeaa/wails-shared/menus"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
@@ -50,6 +53,9 @@ type win struct {
 	menu      []menuItem // what openMenu shows
 	dialogs   map[string]*openDialog
 	suggested string // the row that the arrow keys chose in the open suggestions
+
+	noFrames atomic.Bool // while the window is hidden, see post
+	flushing atomic.Bool // a flush waits for the UI thread
 }
 
 // content builds a window. build returns what it shows and may add regions, event handlers and closers.
@@ -79,10 +85,24 @@ func newWin(a *App) *win {
 			w.restyle()
 		}
 	}
+	var refreshes sync.Map // those that wait for the UI thread, by whether they are from the watch
 	w.closers = append(w.closers,
 		a.prefs.watch(func(key string) { w.post(func() { w.preferenceChanged(key) }) }),
 		a.listen(func(name string, data any) {
+			if isShellEvent(name) { // see listenToShells
+				return
+			}
+			if name == ipc.EventClusterRefresh {
+				// One covers all changes until it runs. A hidden log window runs nothing, and would have
+				// thousands to do when it is shown again
+				if _, waits := refreshes.LoadOrStore(data == ipc.RefreshFromWatch, true); waits {
+					return
+				}
+			}
 			w.post(func() {
+				if name == ipc.EventClusterRefresh {
+					refreshes.Delete(data == ipc.RefreshFromWatch)
+				}
 				for _, on := range w.events {
 					on(name, data)
 				}
@@ -111,8 +131,17 @@ func (w *win) mount(root fluidui.Element) error {
 	return w.ui.SetTextScale(w.prefs.zoom())
 }
 
-// post runs fn on the UI thread.
-func (w *win) post(fn func()) { w.ui.Post(fn) }
+// post runs fn on the UI thread. The toolkit does that as part of a frame, and a hidden window has none.
+func (w *win) post(fn func()) {
+	if w.ui.Post(fn) && w.noFrames.Load() && !w.flushing.Swap(true) {
+		go w.OnMain(func() { // not from here, as OnMain may run it at once
+			w.flushing.Store(false)
+			if w.noFrames.Load() {
+				w.ui.Flush()
+			}
+		})
+	}
+}
 
 // async runs work on a goroutine of its own and gives the result to done on the UI thread.
 func async[T any](w *win, work func() (T, error), done func(T, error)) {

@@ -2,20 +2,23 @@ package ui
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"log/slog"
 	"strconv"
-	"sync/atomic"
+	"strings"
 
 	"github.com/teeaa/kermitt/pkg/ipc"
 	"github.com/wailsapp/wails/v3/pkg/fluidui"
 	"github.com/wailsapp/wails/v3/pkg/fluidui/lucide"
+	"golang.org/x/sync/semaphore"
 )
 
 // terminalID starts the ID of every terminal; typing looks for it.
 const terminalID = "terminal"
 
-var shellCount atomic.Int64
+// maxShellOutput is how many bytes of output may wait for the UI thread. The terminal takes a while for each.
+const maxShellOutput = 32 << 10
 
 // shell is a tab with a shell in a container.
 type shell struct {
@@ -65,9 +68,44 @@ func terminalTheme(p palette) *fluidui.TerminalTheme {
 }
 
 func newShell(w *win, context, namespace, pod, container string) *shell {
+	// The toolkit keeps a removed element until another one gets its ID, so the first free one is used again
+	id := ""
+	for n, used := 1, true; used; n++ {
+		id = "shell-" + strconv.Itoa(n)
+		_, used = w.ui.Lookup(id)
+	}
 	return &shell{
 		w: w, context: context, namespace: namespace, pod: pod, container: container,
-		id: "shell-" + strconv.FormatInt(shellCount.Add(1), 10), columns: 80, rows: 24,
+		id: id, columns: 80, rows: 24,
+	}
+}
+
+func isShellEvent(name string) bool {
+	return strings.HasPrefix(name, ipc.EventExecStdoutPrefix) || strings.HasPrefix(name, ipc.EventExecExitPrefix)
+}
+
+// listenToShells gives the drawer what its shells say. Output waits for the UI thread to take what came before,
+// which slows down a command that prints faster than the terminal can show, instead of filling the memory.
+func (m *mainWindow) listenToShells() (stop func()) {
+	room := semaphore.NewWeighted(maxShellOutput)
+	open, closed := context.WithCancel(context.Background())
+	cancel := m.listen(func(name string, data any) {
+		if !isShellEvent(name) {
+			return
+		}
+		output, _ := data.(string)
+		size := min(int64(len(output)), maxShellOutput)
+		if room.Acquire(open, size) != nil { // the window has closed
+			return
+		}
+		m.post(func() {
+			m.drawer.event(name, data)
+			room.Release(size)
+		})
+	})
+	return func() {
+		cancel()
+		closed()
 	}
 }
 

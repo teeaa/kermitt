@@ -110,6 +110,8 @@ Download the latest version from [Releases](https://github.com/teeaa/kermitt/rel
 | macOS (Apple silicon) | `kermitt-darwin-arm64.zip` |
 | Windows (x64) | the `.exe` file |
 
+Kermitt is free and comes without any warranty. Keep backups of what you care about, and try risky changes on a test cluster first. See [License](#license).
+
 Kermitt uses your existing kubeconfig: the files in `KUBECONFIG`, or `~/.kube/config`.
 
 ### First start on macOS
@@ -164,4 +166,4 @@ All their names start with `kermitt-test-`. With `--with-prod`, `up` also adds a
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). In short: you may use, change and share Kermitt freely, but it is provided as it is, and its author is not liable for lost data or any other damage.

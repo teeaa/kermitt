@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	github.com/clipperhouse/displaywidth v0.7.0
 	github.com/modelcontextprotocol/go-sdk v1.6.1
-	github.com/teeaa/wails-shared v0.0.1
+	github.com/teeaa/wails-shared v0.1.0
 	github.com/wailsapp/wails/v3 v3.2.0
 	golang.org/x/image v0.45.0
 	golang.org/x/sync v0.25.0
